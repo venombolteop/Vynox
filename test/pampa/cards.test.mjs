@@ -15,20 +15,8 @@ const cfg = {
   PAMPA_API_ID: '12345',
   PAMPA_API_HASH: 'a'.repeat(32),
   PAMPA_BOT_TOKEN: '12345:example-only',
-  PAMPA_ALLOWED_CHAT_IDS: '-1001234567890, 456789',
 };
 const marks = { core: '9007199254740993', guide: '9007199254740997', signal: '9007199254740999' };
-
-test('requires isolated test chats unless all chats is explicitly enabled', () => {
-  assert.throws(() => loadConfig({ ...cfg, PAMPA_ALLOWED_CHAT_IDS: '' }), /test chat IDs/);
-  assert.throws(() => loadConfig({ ...cfg, PAMPA_ALLOW_ALL_CHATS: 'yes' }), /true or false/);
-  assert.throws(() => loadConfig({ ...cfg, PAMPA_ALLOWED_CHAT_IDS: '-1001,bad' }), /Invalid ID/);
-  const config = loadConfig(cfg);
-  assert.ok(config.permits(-1001234567890));
-  assert.ok(config.permits(456789));
-  assert.ok(!config.permits(123));
-  assert.ok(loadConfig({ ...cfg, PAMPA_ALLOW_ALL_CHATS: 'true' }).permits(123));
-});
 
 test('link and media settings validate strictly but stay optional', () => {
   const base = loadConfig(cfg);

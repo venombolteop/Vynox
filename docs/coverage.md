@@ -9,7 +9,7 @@ This is a private rebuild, not an in-place update to original VenomMusic. All bo
 | Other platforms | Spotify, Apple Music, SoundCloud, JioSaavn and legacy Resso single-track metadata → confirmed playable YouTube match. No direct stream claims; unavailable pages fail with an explanation. |
 | Video | Short on-demand YouTube video via `/vplay`, 320×180, 15 fps, at most 3 minutes. No 4K or live video integration. |
 | Queue | Per-group ordering, bounded batch playlist intake, pause/resume, seek, skip/stop, shuffle/remove/clear, loop, unique skip votes, manual reconnect. Queue does not persist across process restarts. |
-| Access | All groups by default; optional allowlist, requester/admin controls, persistent admin-only play mode when selected. |
+| Access | All supported groups where the bot is a member; requester/admin controls and optional per-group admin-only play mode. |
 | UI | Pampa-style Telegram rich quotes, tables, custom emoji and callback buttons. Same-message updates; Android appearance needs a live check. |
 | Tests | Actual Node addon and FFmpeg smoke, mocked Telegram voice signaling, catalogue fixtures and queue state tests. No live microphone/media transmission was confirmed by these tests. |
 

@@ -7,8 +7,8 @@ import { join } from 'node:path';
 import { deployedRevision, markReady, ownerScope, parseCandidate, parseUpdateStatus, Updater } from '../dist/modules/update/controller.js';
 
 const sender = { type: 'user', id: 42, isBot: false };
-const dm = ownerScope({ chat: { type: 'user', id: 42 }, sender }, () => false);
-const group = ownerScope({ chat: { type: 'chat', chatType: 'supergroup', id: -123 }, sender }, id => id === -123);
+const dm = ownerScope({ chat: { type: 'user', id: 42 }, sender });
+const group = ownerScope({ chat: { type: 'chat', chatType: 'supergroup', id: -123 }, sender });
 const revision = '1234567890abcdef'.padEnd(40, 'a');
 const at = 1_800_000_000_000;
 async function fixture(run) {
@@ -19,15 +19,16 @@ async function fixture(run) {
     await run(root, new Updater(42, true, root, () => at));
   } finally { await rm(root, { recursive: true, force: true }); }
 }
-test('update scope accepts matching owner DM and allowlisted group, never anonymous or outgoing', () => {
-  assert.deepEqual(dm, { mode: 'dm', userId: 42, allowedChat: true });
-  assert.deepEqual(group, { mode: 'group', userId: 42, allowedChat: true });
+test('update scope accepts matching owner DM and any supported group, never anonymous or outgoing', () => {
+  assert.deepEqual(dm, { mode: 'dm', userId: 42 });
+  assert.deepEqual(group, { mode: 'group', userId: 42 });
   const chat = { type: 'chat', chatType: 'supergroup', id: -123 };
-  assert.equal(ownerScope({ chat, sender }, () => false), undefined);
-  assert.equal(ownerScope({ chat, sender: { type: 'chat', id: -123 } }, () => true), undefined);
-  assert.equal(ownerScope({ chat, sender: { ...sender, isBot: true } }, () => true), undefined);
-  assert.equal(ownerScope({ chat, sender, isOutgoing: true }, () => true), undefined);
-  assert.equal(ownerScope({ chat: { type: 'user', id: 43 }, sender }, () => true), undefined);
+  assert.deepEqual(ownerScope({ chat: { ...chat, id: -983 }, sender }), group);
+  assert.equal(ownerScope({ chat: { ...chat, chatType: 'channel' }, sender }), undefined);
+  assert.equal(ownerScope({ chat, sender: { type: 'chat', id: -123 } }), undefined);
+  assert.equal(ownerScope({ chat, sender: { ...sender, isBot: true } }), undefined);
+  assert.equal(ownerScope({ chat, sender, isOutgoing: true }), undefined);
+  assert.equal(ownerScope({ chat: { type: 'user', id: 43 }, sender }), undefined);
 });
 test('update refuses non-owner, alternate arguments and active playback before creating a marker', async () => {
   await fixture(async (root, u) => {

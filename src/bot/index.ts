@@ -55,7 +55,7 @@ const authorized = await bounded((async () => {
   return account.isBot || account.isDeleted ? null : account;
 })(), 10_000).catch(() => null);
 if (!authorized) void assistant.destroy().catch(() => {});
-const group = (chat: Chat | User): chat is Chat => isMusicGroup(chat, cfg.scope.allows);
+const group = (chat: Chat | User): chat is Chat => isMusicGroup(chat);
 const human = (user: Chat | User): user is User => user.type === 'user' && !user.isBot && !user.isDeleted;
 const send = (m: Message, markup: string, editable = false, photo?: TrackPhoto) => {
   const peer = m.chat.inputPeer;
@@ -91,7 +91,7 @@ const know = (chat: Chat) => {
 const logPresence = chatLifecycleLogger(tg, cfg.scope.loggerId, me.username ?? undefined, emoji, shutdown.signal);
 const presenceSeen = new PresenceDedupe();
 const absent = new Map<number, number>();
-const announce = startupAnnouncer(tg, cfg.scope.loggerId, me, authorized, cfg.scope.restricted, emoji);
+const announce = startupAnnouncer(tg, cfg.scope.loggerId, me, authorized, emoji);
 type Panel = { peer: Chat['inputPeer']; id: number; queue?: boolean };
 const panels = new Map<number, Panel>();
 const revisions = new Map<number, Promise<unknown>>();
@@ -149,10 +149,10 @@ const busyLimit = 16;
 const blocked = (chatId: number) => busy.has(chatId) || busy.size >= busyLimit;
 let requestingUpdate = false;
 const pampa = await installPampa({
-  tg, dispatcher, self: me, stateDir: cfg.stateDir, allows: cfg.scope.allows, owner: cfg.ownerId,
+  tg, dispatcher, self: me, stateDir: cfg.stateDir, owner: cfg.ownerId,
   emojiCatalog, updating: async () => requestingUpdate || await updater.waiting() || requestingUpdate,
   updateStatus: async () => (await updater.status(cfg.ownerId
-    ? { mode: 'dm', userId: cfg.ownerId, allowedChat: true } : undefined, revision)) ?? 'Updater status unavailable.',
+    ? { mode: 'dm', userId: cfg.ownerId } : undefined, revision)) ?? 'Updater status unavailable.',
 }).catch(async () => {
   clearInterval(progress);
   settings.close();
@@ -382,7 +382,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: typeof commands
 }
 dispatcher.onNewMessage(filters.command(['update', 'updatestatus']), m => {
   if (m.chat.type === 'chat' && m.chat.chatType === 'channel') return;
-  const scope = ownerScope(m, cfg.scope.allows);
+  const scope = ownerScope(m);
   if (!updater.isOwner(scope)) return;
   const match = /^\/(update|updatestatus)(?:@([a-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(m.text.trim());
   if (!match || (match[2] && match[2].toLowerCase() !== me.username?.toLowerCase())) return;
@@ -414,7 +414,7 @@ dispatcher.onNewMessage(filters.command([...commands]), m => {
   const parsed = parseCommand(m.text, me.username ?? undefined);
   if (!parsed) return;
   const actor = chat.type === 'chat' && chat.chatType === 'channel' ? undefined : m.sender;
-  const scope = commandContext(chat, actor, cfg.scope.allows);
+  const scope = commandContext(chat, actor);
   if (!scope) return;
   const quiet = () => console.warn('A command response could not be delivered.');
   if (scope === 'channel') {

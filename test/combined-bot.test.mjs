@@ -15,7 +15,7 @@ test('Pampa and music command sets do not compete for the same update or start r
     assert.ok(pampaCommands.includes(cmd), cmd);
 });
 
-test('one mtcute dispatcher routes music, Pampa commands, and callbacks with isolated scoped storage', async (t) => {
+test('one mtcute dispatcher routes music, Pampa commands, and callbacks across distinct groups with isolated storage', async (t) => {
   const stateDir = await mkdtemp(join(tmpdir(), 'venom-combined-'));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   const user = { _: 'user', id: 72, firstName: 'Test Member', accessHash: 123n };
@@ -32,7 +32,7 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks with iso
     async answerCallbackQuery() {} };
   const dispatcher = Dispatcher.for(tg);
   const pampa = await installPampa({ tg, dispatcher, stateDir, self: { id: 999, username: 'TestBot' },
-    allows: id => id === -123, updating: async () => queued,
+    updating: async () => queued,
     emojiCatalog: {'📚': {ids:['6321228382583397177']}}, updateStatus: async () => 'Not configured.' });
   t.after(() => pampa.stop());
   dispatcher.onNewMessage(filters.command([...commands]), message => { events.push(message.command[0]); });
@@ -53,6 +53,9 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks with iso
   assert.equal(events[0].replyTo, 89);
   events.length = 0;
   await message('/grouphelp', {_: 'peerChat',chatId:456});
+  assert.equal(events.length, 1);
+  assert.equal(events[0].replyTo, 89);
+  events.length = 0;
   await message('/grouphelp@otherbot', {_: 'peerChat',chatId:123});
   assert.equal(events.length, 0);
   const tap = data => dispatcher.dispatchUpdateNow({ name: 'callback_query', data: { _peers: peers, raw: {

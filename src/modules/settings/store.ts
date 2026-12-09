@@ -9,7 +9,7 @@ export class Settings {
   }
   mode(chat: number): PlayMode {
     const item = this.db.prepare('SELECT mode FROM group_settings WHERE chat=?').get(chat);
-    // Default stays compatible, but commands only run in the operator's allowlisted groups.
+    // New groups can request playback until a verified admin changes the mode.
     return item?.mode === 'admins' ? 'admins' : 'open';
   }
   setMode(chat: number, mode: PlayMode) {

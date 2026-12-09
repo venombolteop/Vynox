@@ -4,15 +4,14 @@ import { chatConfig, isMusicGroup } from '../dist/config/scope.js';
 import { startupAnnouncer } from '../dist/bot/startup.js';
 import { render, plainCard } from '../dist/ui/telegram-rich.js';
 
-test('groups are open by default and old test hints do not silently block other groups', () => {
-  const s = chatConfig({ VM_TEST_CHATS: '-1001112223334', LOGGER_ID: '-1001234567890' });
-  assert.equal(s.loggerId, -1001234567890);
-  assert.equal(s.warmChats.has(-1001112223334), true);
-  assert.equal(isMusicGroup({ type: 'chat', chatType: 'supergroup', id: -1009990001112 }, s.allows), true);
-  assert.equal(isMusicGroup({ type: 'chat', chatType: 'channel', id: -1009990001112 }, s.allows), false);
-  const restricted = chatConfig({ VM_ALLOWED_CHAT_IDS: '-1001112223334', LOGGER_ID: '-1001234567890', VM_LOGGER_CHAT_ID: '-100555' });
-  assert.equal(restricted.allows(-1009990001112), false);
-  assert.equal(restricted.loggerId, -100555);
+test('groups need no configuration, and the logger remains a separate exact destination', () => {
+  const scope = chatConfig({ LOGGER_ID: '-1001234567890', VM_LOGGER_CHAT_ID: '-100555', VM_MAX_ACTIVE_GROUPS: '0' });
+  assert.equal(scope.loggerId, -100555);
+  assert.equal(scope.max, Infinity);
+  for (const id of [-123, -999, -1009990001112]) {
+    assert.equal(isMusicGroup({ type: 'chat', chatType: 'supergroup', id }), true);
+    assert.equal(isMusicGroup({ type: 'chat', chatType: 'channel', id }), false);
+  }
   assert.equal(chatConfig({ LOGGER_ID: '-100555', VM_LOGGER_CHAT_ID: 'bad' }).loggerId, undefined);
 });
 
@@ -21,7 +20,7 @@ test('exact legacy logger receives one card with the bot and assistant statuses'
   const say = startupAnnouncer({
     getChat: async id => ({ id, chatType: 'supergroup', inputPeer: 'verified-logger' }),
     sendRichMessage: async (peer, request) => { sent.push([peer, request.content.content]); },
-  }, -1001234567890, { username: 'NextBot', isBot: true }, { username: 'VoiceAssistant', isBot: false }, false, {});
+  }, -1001234567890, { username: 'NextBot', isBot: true }, { username: 'VoiceAssistant', isBot: false }, {});
   await say({ id: -100, peer: 'wrong' });
   await Promise.all([say(), say(), say()]);
   assert.equal(sent.length, 1);
@@ -41,7 +40,7 @@ test('offline or unresolved logger does not block startup and an ambiguous send 
       assert.match(request.content.content, /Assistant.*Offline/);
       throw new Error('Transport timeout');
     },
-  }, -100222, { username: 'NextBot', isBot: true }, null, false, {}, message => logs.push(message));
+  }, -100222, { username: 'NextBot', isBot: true }, null, {}, message => logs.push(message));
   await say();
   await say({ id: -100222, peer: 'right' });
   await say({ id: -100222, peer: 'right' });

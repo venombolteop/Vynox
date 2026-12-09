@@ -66,18 +66,17 @@ test('logger serializes notices, does not leak private details or retry ambiguou
 });
 
 test('all group variants, DM previews and read-only channel posts keep permissions separated', () => {
-  const permission = () => true;
   const human = {type:'user',id:88};
-  assert.equal(commandContext(human,human,permission),'dm');
-  assert.equal(commandContext(human,{...human,id:99},permission),undefined);
+  assert.equal(commandContext(human,human),'dm');
+  assert.equal(commandContext(human,{...human,id:99}),undefined);
   for (const chatType of ['group','supergroup','gigagroup','community']) {
     const group = {...chat,chatType};
-    assert.equal(commandContext(group,human,permission),'group');
-    assert.equal(commandContext(group,human,()=>false),undefined);
-    assert.equal(commandContext(group,{type:'chat',id:group.id},permission),undefined);
+    assert.equal(commandContext(group,human),'group');
+    assert.equal(commandContext({...group,id:123},human),undefined);
+    assert.equal(commandContext(group,{type:'chat',id:group.id}),undefined);
   }
-  assert.equal(commandContext(channel,undefined,permission),'channel');
-  assert.equal(ownerScope({chat:channel,sender:human},permission),undefined);
+  assert.equal(commandContext(channel,undefined),'channel');
+  assert.equal(ownerScope({chat:channel,sender:human}),undefined);
   const preview = browseCard([{source:'api',id:'7lCDEYXw3mM',title:'<song>'}],{});
   assert.match(preview,/https:\/\/www.youtube.com\/watch\?v=7lCDEYXw3mM/);
   assert.match(preview,/&lt;song&gt;/);

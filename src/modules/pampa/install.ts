@@ -58,19 +58,20 @@ import type { AnimeCommand } from './media/anime.js';
 import { pokedexCommand, pokedexCommands } from './media/pokedex.js';
 import { helpQueryView, helpMenuView, helpModuleView, settingsView, ageView, statsView } from './ui/help.js';
 import type { Emblems } from './ui/config.js';
+import { isGroupChat } from '../../config/scope.js';
 
 export const pampaCommands = ['grouphelp', 'groupsettings', 'rewind', 'setup', 'fixgroup', 'moment', 'faqpack',
   'signal', 'alive', 'stats', 'rules', 'setrules', 'clearrules', 'id', 'info', 'chatinfo', 'adminlist', 'logs',
   ...modCommands, ...noteCommands, ...greetingCommands, ...protectionCommands, ...funCommands, ...karmaCommands,
   ...coupleCommands, ...animeCommands, ...pokedexCommands, ...waifuCommands, ...stickerCommands, 'age'] as const;
 
-export async function installPampa({ tg, dispatcher, self, stateDir, owner, allows, emojiCatalog, updateStatus, updating }: {
+export async function installPampa({ tg, dispatcher, self, stateDir, owner, emojiCatalog, updateStatus, updating }: {
   tg: TelegramClient; dispatcher: Dispatcher; self: User; stateDir: string; owner?: number;
-  allows: (id: number) => boolean; emojiCatalog?: unknown; updateStatus: () => Promise<string>; updating: () => Promise<boolean>;
+  emojiCatalog?: unknown; updateStatus: () => Promise<string>; updating: () => Promise<boolean>;
 }) {
   const botId = self.id;
-  const permits = (chat: User | Chat) => chat.type === 'user'
-    ? !chat.isBot && !chat.isDeleted : chatMode(chat) === 'group' && allows(chat.id);
+  const supportsChat = (chat: User | Chat) => chat.type === 'user'
+    ? !chat.isBot && !chat.isDeleted : isGroupChat(chat);
   const emblems: Emblems = {};
   let active = 0;
   const ageVerifier = new AgeVerifier(
@@ -158,7 +159,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, allo
 
   const sendGreeting = async (chat: Chat, kind: Greeting, date: Date, users: readonly User[],
     target: Partial<Reply>, source: 'service' | 'membership') => {
-    if (!permits(chat) || !freshGreetingEvent(date)) return;
+    if (!supportsChat(chat) || !freshGreetingEvent(date)) return;
     const setting = state.greeting(chat.id, kind);
     if (!setting.enabled) return;
     const people = greetingSeen.accept(chat.id, kind, date, users);
@@ -177,7 +178,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, allo
   // slash-prefixed text. Joining is enforced before any recognized command runs.
   dispatcher.onNewMessage(async (message) => {
     const chat = message.chat;
-    if (message.isOutgoing || chat.type !== 'chat' || chatMode(chat) !== 'group' || !permits(chat)) return;
+    if (message.isOutgoing || chat.type !== 'chat' || chatMode(chat) !== 'group' || !supportsChat(chat)) return;
     const gate = await guardSubscription({ tg, state, chat, message, publish: publishProtection });
     if (!gate.delete) return;
     const deleted = await tg.deleteMessagesById(chat.id, [message.id]).then(() => true, () => false);
@@ -188,7 +189,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, allo
   dispatcher.onNewMessage(filters.command([...pampaCommands]), async (message) => {
     const chat = message.chat;
     const mode = chatMode(chat);
-    if (!mode || message.isOutgoing || !permits(chat) || (chat.type === 'user' &&
+    if (!mode || message.isOutgoing || !supportsChat(chat) || (chat.type === 'user' &&
       (message.sender.type !== 'user' || message.sender.id !== chat.id))) return;
     const group = mode === 'group';
     const target = commandTarget(mode, message.id, (chat.type === 'chat' && chat.isForum ? message.replyToMessage?.threadId : undefined) ?? undefined);
@@ -396,7 +397,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, allo
   // Ordinary group messages: explicit #note lookups and opt-in member service events.
   dispatcher.onNewMessage(async (message) => {
     const chat = message.chat;
-    if (chat.type !== 'chat' || chatMode(chat) !== 'group' || message.isOutgoing || !permits(chat)) return;
+    if (chat.type !== 'chat' || chatMode(chat) !== 'group' || message.isOutgoing || !supportsChat(chat)) return;
     const target = commandTarget('group', message.id, (chat.isForum ? message.replyToMessage?.threadId : undefined) ?? undefined);
     const send = (view: View) => sendCard(chat.id, chat.inputPeer,
       view, target, { silent: true });
@@ -449,7 +450,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, allo
   // Telegram can deliver a participant update without a visible departure message.
   dispatcher.onChatMemberUpdate((update) => {
     const chat = update.chat;
-    if (chatMode(chat) !== 'group' || !permits(chat) || !freshGreetingEvent(update.date)) return;
+    if (chatMode(chat) !== 'group' || !supportsChat(chat) || !freshGreetingEvent(update.date)) return;
     const kind = greetingForMember(update.type);
     if (!kind || !state.greeting(chat.id, kind).enabled) return;
     const user = update.user;
@@ -476,7 +477,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, allo
       try { await query.answer(text ? { text } : undefined); }
       catch { reportDiagnostic('callback'); console.warn('Could not acknowledge a callback'); }
     };
-    if (!permits(chat) || query.user.isBot || query.user.isDeleted ||
+    if (!supportsChat(chat) || query.user.isBot || query.user.isDeleted ||
         (chat.type === 'user' && chat.id !== query.user.id)) return;
     active++;
     try {

@@ -17,24 +17,6 @@ export function loadConfig(env: Env) {
   if (apiId > 2147483647) throw new Error('Invalid PAMPA_API_ID');
   const apiHash = required(env, 'PAMPA_API_HASH', /^[\da-f]{32}$/i);
   const botToken = required(env, 'PAMPA_BOT_TOKEN', /^[1-9]\d*:[a-zA-Z\d_-]+$/);
-  const allowAllInput = env.PAMPA_ALLOW_ALL_CHATS?.trim();
-  if (allowAllInput && !['true', 'false'].includes(allowAllInput)) {
-    throw new Error('PAMPA_ALLOW_ALL_CHATS must be true or false');
-  }
-  const allowAll = allowAllInput === 'true';
-  const allowed = new Set<number>();
-  for (const raw of env.PAMPA_ALLOWED_CHAT_IDS?.split(',') ?? []) {
-    const value = raw.trim();
-    if (!value) continue;
-    const id = Number(value);
-    if (!/^-?[1-9]\d*$/.test(value) || !Number.isSafeInteger(id)) {
-      throw new Error('Invalid ID in PAMPA_ALLOWED_CHAT_IDS');
-    }
-    allowed.add(id);
-  }
-  if (!allowAll && allowed.size === 0) {
-    throw new Error('Set PAMPA_ALLOWED_CHAT_IDS to your test chat IDs');
-  }
   const startupNotify: number[] = [];
   for (const raw of env.PAMPA_STARTUP_NOTIFY?.split(',') ?? []) {
     const value = raw.trim();
@@ -87,7 +69,6 @@ export function loadConfig(env: Env) {
   return {
     apiId, apiHash, botToken, emblems,
     stateDir: env.PAMPA_STATE_DIR?.trim() || '.pampa',
-    permits: (chatId: number) => allowAll || allowed.has(chatId),
     startupNotify,
     ageVerify,
     supportUrl: link(['PAMPA_SUPPORT_URL']),

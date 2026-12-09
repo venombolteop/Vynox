@@ -8,10 +8,10 @@ type Identity = Pick<User, 'username' | 'isBot'>;
 type LogClient = Pick<TelegramClient, 'getChat' | 'sendRichMessage' | 'sendText'>;
 
 export function startupAnnouncer(tg: LogClient, destination: number | undefined, bot: Identity, assistant: Identity | null,
-  restricted: boolean, palette: EmojiPalette, warn: (message: string) => void = console.warn) {
+  palette: EmojiPalette, warn: (message: string) => void = console.warn) {
   let active = false, attempted = false, warned = false;
   let observed: { id: number; peer: InputPeerLike } | undefined;
-  const markup = startupCard(bot.username ?? undefined, assistant?.username ?? undefined, !!assistant && !assistant.isBot, restricted, palette);
+  const markup = startupCard(bot.username ?? undefined, assistant?.username ?? undefined, !!assistant && !assistant.isBot, palette);
   const announce = async (hint?: { id: number; peer: InputPeerLike }) => {
     if (!destination || attempted || (hint && hint.id !== destination)) return;
     if (active) { if (hint) observed = hint; return; }

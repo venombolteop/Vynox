@@ -18,7 +18,7 @@ const phase = {
   'recovery-needed': 'The update failed and automatic recovery could not verify readiness.',
 } as const;
 type Phase = keyof typeof phase;
-type Scope = { mode: 'dm' | 'group'; userId: number; allowedChat: boolean };
+type Scope = { mode: 'dm' | 'group'; userId: number };
 type Result = keyof typeof results;
 const results = {
   disabled: 'Updates are off on this host. Enable the systemd updater first.',
@@ -30,13 +30,13 @@ const results = {
 } as const;
 
 export function ownerScope(message: { chat: { type: string; id: number; chatType?: string }; sender: {
-  type: string; id: number; isBot?: boolean; isDeleted?: boolean }; isOutgoing?: boolean }, allows: (id: number) => boolean): Scope | undefined {
+  type: string; id: number; isBot?: boolean; isDeleted?: boolean }; isOutgoing?: boolean }): Scope | undefined {
   const { chat, sender } = message;
   if (message.isOutgoing || sender.type !== 'user' || sender.isBot || sender.isDeleted ||
     !Number.isSafeInteger(sender.id) || sender.id <= 0) return;
-  if (chat.type === 'user' && chat.id === sender.id) return { mode: 'dm', userId: sender.id, allowedChat: true };
-  if (isGroupChat(chat) && allows(chat.id))
-    return { mode: 'group', userId: sender.id, allowedChat: true };
+  if (chat.type === 'user' && chat.id === sender.id) return { mode: 'dm', userId: sender.id };
+  if (isGroupChat(chat))
+    return { mode: 'group', userId: sender.id };
 }
 async function safeRead(path: string, limit: number) {
   let file;
@@ -80,7 +80,7 @@ export class Updater {
   constructor(private readonly owner: number | undefined, private readonly enabled: boolean,
     private readonly root = defaultRoot, private readonly clock = Date.now) {}
   isOwner(scope: Scope | undefined): scope is Scope {
-    return !!this.owner && !!scope?.allowedChat && this.owner === scope.userId;
+    return !!this.owner && !!scope && this.owner === scope.userId;
   }
   private get marker() { return join(this.root, 'queue', 'request'); }
   async waiting() {
@@ -112,7 +112,7 @@ export class Updater {
     if (!candidate || revision === candidate) return;
     const last = parseUpdateStatus(await safeRead(join(this.root, 'status'), 128), this.clock());
     if (last?.revision === candidate && ['failed', 'rolled-back', 'recovery-needed'].includes(last.phase)) return;
-    return this.request({ mode: 'dm', userId: this.owner, allowedChat: true }, '', occupied);
+    return this.request({ mode: 'dm', userId: this.owner }, '', occupied);
   }
   async status(scope: Scope | undefined, revision?: string, args = '') {
     if (!this.isOwner(scope)) return;

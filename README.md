@@ -6,7 +6,7 @@ Now Playing uses a Telegram-native YouTube thumbnail when available. Its ten tex
 
 ## Where commands work
 
-- **Groups:** playback and group tools. Leave `VM_ALLOWED_CHAT_IDS` empty to use all supported groups. For `/play`, start a Voice Chat and make sure the assistant is a member and can speak. Moderation still requires the relevant Telegram permissions and a named admin.
+- **Groups:** playback and group tools. Works in all supported groups where the bot is a member. For `/play`, start a Voice Chat and make sure the assistant is a member and can speak. Moderation still requires the relevant Telegram permissions and a named admin.
 - **DM:** search or preview with `/search`, `/play <name>`, or `/playlist`; open Music Help, Group Tools or status. DM previews never join or change another group's Voice Chat.
 - **Broadcast channels:** read-only search/playlist previews, help and status if the bot can see and post in the channel. Playback, group moderation, and owner updates are not executed as channel posts.
 
@@ -82,11 +82,11 @@ npm run assistant:login
 npm start
 ```
 
-Fill in the Telegram application API ID/hash and the Next bot token. All groups are allowed by default; set `VM_ALLOWED_CHAT_IDS` only to restrict the test deployment to specified groups. Add the test bot and test assistant to the test group **before** login so the account can resolve the group. Start a Voice Chat manually and allow the assistant to speak. Do not paste login codes, credentials or session files into chat.
+Fill in the Telegram application API ID/hash and the Next bot token. For testing, add the separate test bot only to your test chats. Add the test bot and test assistant to the test group **before** login so the account can resolve the group. Start a Voice Chat manually and allow the assistant to speak. Do not paste login codes, credentials or session files into chat.
 
 For the first check, point `VM_TEST_AUDIO` at a local audio file and try `/play sample`. For search/playlists/lyrics, configure the existing Venom media API URL and optional key. If only testing local media, clear the API URL. See [the live verification checklist](docs/voice-test.md).
 
-Groups are open by default; the optional allowlist restricts access. `/start`, `/help`, `/ping` and `/status` also work in DMs. Telegram Voice Chat playback still requires the assistant to be a group member. Queue state is in memory; play mode uses local SQLite. This is not a drop-in production replacement. See the [migration coverage list](docs/coverage.md). No production rollout is performed by this repo.
+All supported groups where the bot is a member can use commands. `/start`, `/help`, `/ping` and `/status` also work in DMs. Telegram Voice Chat playback still requires the assistant to be a group member. Queue state is in memory; play mode uses local SQLite. This is not a drop-in production replacement. See the [migration coverage list](docs/coverage.md). No production rollout is performed by this repo.
 
 ## Owner-only updates
 
