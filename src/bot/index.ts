@@ -119,7 +119,7 @@ function updatePanel(chatId: number, v: PlayView) {
 }
 const settings = new Settings(join(cfg.stateDir, 'groups.sqlite'));
 const playbackLogger = new PlaybackLogger({
-  tg, stateDir: cfg.stateDir, ownerId: cfg.ownerId, destination: cfg.scope.loggerId, emoji, signal: shutdown.signal, sharing: settings,
+  tg, stateDir: cfg.stateDir, ownerId: cfg.ownerId, destination: cfg.scope.loggerId, emoji, signal: shutdown.signal,
 });
 const unavailable: VoicePort = {
   async start() { throw new Error('Playback assistant is offline. Authorize it locally, then restart Next.'); },
@@ -402,16 +402,6 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     }
   } finally { busy.delete(chat.id); }
 }
-dispatcher.onNewMessage(filters.command('playlogshare'), m => {
-  const chat = m.chat, actor = m.sender;
-  if (m.isOutgoing || !group(chat) || !human(actor) || commandContext(chat, actor) !== 'group') return;
-  const match = /^\/playlogshare(?:@([a-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(m.text.trim());
-  if (!match || (match[1] && match[1].toLowerCase() !== me.username?.toLowerCase())) return;
-  void playbackLogger.shareGroup(chat, actor, match[2] ?? '')
-    .then(result => send(m, info('Playback log sharing', result, emoji)))
-    .catch(() => console.warn('Playback log sharing setting could not be confirmed.'));
-  return PropagationAction.Stop;
-}, -2);
 dispatcher.onNewMessage(filters.command('logger'), m => {
   if (m.chat.type === 'chat' && m.chat.chatType === 'channel') return;
   const scope = ownerScope(m);

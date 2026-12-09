@@ -1,13 +1,12 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Chat, InputPeerLike, TelegramClient, User } from '@mtcute/node';
+import type { InputPeerLike, TelegramClient } from '@mtcute/node';
 import { bounded } from '../../bot/time.js';
 import type { RoomEvent } from '../../playback/rooms.js';
 import type { EmojiPalette, Icon } from '../../ui/emoji.js';
 import { buttonRow, escape, quote, table, title } from '../../ui/layout.js';
 import { renderUi } from '../../ui/telegram-rich.js';
-import type { Settings } from '../settings/store.js';
 import { linkedTrack, trackUrl } from '../../ui/track-link.js';
 
 const phases = {
@@ -28,10 +27,9 @@ const failureNotes = {
 const loopLabels = { off: 'Off', track: 'Current track', queue: 'Entire queue' } as const;
 type Context = { chatId: number; actorId: number };
 type CallbackContext = Context & { messageId: number };
-type LoggerClient = Pick<TelegramClient, 'getFullChat' | 'getChat' | 'getChatMember' | 'sendRichMessage' | 'sendText'>;
+type LoggerClient = Pick<TelegramClient, 'getFullChat' | 'getChat' | 'sendRichMessage' | 'sendText'>;
 type LoggerOptions = {
   tg: LoggerClient; stateDir: string; ownerId?: number; destination?: number; emoji: EmojiPalette;
-  sharing?: Pick<Settings, 'logShareOwner' | 'setLogShare'>;
   signal: AbortSignal; clock?: () => number; warn?: (message: string) => void;
 };
 type Ticket = Context & { messageId?: number; expires: number };
@@ -54,7 +52,7 @@ const publicHandle = (value?: string | null) => value && /^[a-z][a-z0-9_]{2,31}$
 function sourceMarkup(group?: SourceGroup) {
   if (!group) return '';
   const identity = group.identity;
-  if (!identity) return 'Private or unresolved group';
+  if (!identity) return 'Source group could not be verified';
   const handle = publicHandle(identity.username);
   const name = labelText(identity.name);
   return handle ? (name ? name + ' · ' : '') + '<a href="https://t.me/' + handle + '">@' + handle + '</a>'
@@ -170,56 +168,17 @@ export class PlaybackLogger {
     return 'VM-' + createHmac('sha256', this.refKey).update(String(chatId)).digest('hex').slice(0, 10).toUpperCase();
   }
 
-  private async membership(chatId: InputPeerLike, userId: InputPeerLike, expected: number, creator = false) {
-    try {
-      const member = await bounded(this.options.tg.getChatMember({ chatId, userId }), 4000);
-      return !!member && member.user.id === expected && !member.user.isBot && !member.user.isDeleted &&
-        (creator ? member.status === 'creator' : ['creator', 'admin', 'member'].includes(member.status));
-    } catch { return false; }
-  }
-
-  async shareGroup(chat: Chat, actor: User, arg: string) {
-    const id = this.options.destination;
-    const settings = this.options.sharing;
-    if (!settings || !destinationId(id)) return 'A private playback logger is not configured.';
-    if (this.options.signal.aborted || !destinationId(chat.id) || actor.isBot || actor.isDeleted || !positiveId(actor.id) ||
-        !await this.membership(chat.inputPeer, actor.inputPeer, actor.id, true))
-      return 'Only this group’s verified owner can change playback sharing.';
-    const mode = arg.trim().toLowerCase();
-    if (mode === 'off') {
-      settings.setLogShare(chat.id, id);
-      return 'Group name and ID sharing is off. Public group details may still be shown.';
-    }
-    if (mode !== 'on') return settings.logShareOwner(chat.id, id)
-      ? 'Group name and ID sharing is on. Use /playlogshare off to revoke.'
-      : 'Group name and ID sharing is off. /playlogshare on shares this group’s name and ID with the configured private logger.';
-    const peer = await this.target();
-    if (!peer || !await this.membership(peer, actor.inputPeer, actor.id))
-      return 'To share details, you must also be a member of the configured private logger.';
-    if (this.options.signal.aborted) return 'Bot is shutting down.';
-    settings.setLogShare(chat.id, id, actor.id);
-    return 'Group name and ID sharing is on. Requester and private track details are not shared across groups.';
-  }
-
-  private async source(chatId: number, target: InputPeerLike): Promise<SourceGroup | undefined> {
+  private async source(chatId: number): Promise<SourceGroup | undefined> {
     if (!destinationId(chatId)) return;
     const ref = this.reference(chatId);
     try {
       const chat = await bounded(this.options.tg.getChat(chatId), 2500);
-      if (chat.id !== chatId || chat.isMin || !['group', 'supergroup', 'gigagroup', 'community'].includes(chat.chatType)) return { ref };
-      const username = publicHandle(chat.username);
-      const id = this.options.destination;
-      if (username || chatId === id) return { ref, identity: { id: chatId, name: chat.title, username } };
-      if (destinationId(id)) {
-        const shareOwner = this.options.sharing?.logShareOwner(chatId, id);
-        if (positiveId(shareOwner)) {
-          const [groupOwner, loggerMember] = await Promise.all([
-            this.membership(chat.inputPeer, shareOwner, shareOwner, true),
-            this.membership(target, shareOwner, shareOwner),
-          ]);
-          if (groupOwner && loggerMember && this.options.sharing?.logShareOwner(chatId, id) === shareOwner)
-            return { ref, identity: { id: chatId, name: chat.title } };
-        }
+      if (chat.id === chatId && chat.isMember && !chat.isMin &&
+          ['group', 'supergroup', 'gigagroup', 'community'].includes(chat.chatType)) {
+        // Do not use about text, invite metadata, or links embedded in the title.
+        const name = chat.title.replace(
+          /(?:https?:\/\/|tg:\/\/|www\.|(?:t\.me|telegram\.me|telegram\.dog)\/)[^\s<>"']+/gi, '[link hidden]');
+        return { ref, identity: { id: chatId, name, username: publicHandle(chat.username) } };
       }
     } catch { /* keep the correlation reference without chat identity */ }
     return { ref };
@@ -264,7 +223,7 @@ export class PlaybackLogger {
         ['Status', this.enabled ? 'On' : 'Off', this.enabled ? 'OK' : 'WARN'],
         ['Destination', destinationId(this.options.destination) ? 'Configured logger; private access required' : 'Not configured', 'GROUP'],
         ['Event details', 'Source group, track, timing, queue and outcome', 'MUSIC'],
-        ['Privacy', 'Private group name/ID requires /playlogshare. Requesters and Telegram track names stay in their own chat.', 'INFO'],
+        ['Privacy', 'Group name and ID go only to the private logger. Requesters and Telegram track names stay in their own chat.', 'INFO'],
       ], ids) + (notice ? quote(notice, ids) : '') +
       buttonRow([
         { text: 'Enable', icon: 'OK', style: 'success', data: 'vmlog:' + token + ':on' },
@@ -319,7 +278,7 @@ export class PlaybackLogger {
       if (!deliverable()) return;
       const target = await this.target();
       if (!target || !deliverable()) return;
-      const group = await this.source(chatId, target);
+      const group = await this.source(chatId);
       if (!deliverable()) return;
       const context = group ? quote('Playback source', this.options.emoji, 'GROUP') + table([
         ['Source group', sourceMarkup(group), 'GROUP'],
