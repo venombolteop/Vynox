@@ -1,4 +1,5 @@
 import { isAbsolute, resolve } from 'node:path';
+import { welcomeLinks } from './welcome-links.js';
 import { chatConfig } from './scope.js';
 
 export function config(env = process.env) {
@@ -21,6 +22,6 @@ export function config(env = process.env) {
   const enableUpdates = autoUpdate || env.VM_ENABLE_UPDATES === '1';
   if (enableUpdates && (!ownerId || !Number.isSafeInteger(ownerId))) throw new Error('Set VM_OWNER_ID before enabling updates.');
   const mediaBase = env.VM_MEDIA_URL?.trim() || undefined;
-  return { apiId, apiHash, ownerId, enableUpdates, autoUpdate, scope, ffmpeg, sample, emoji, emojiFile: env.VM_SMART_EMOJI_FILE?.trim(), mediaBase, mediaKey: env.VM_MEDIA_KEY?.trim(),
+  return { apiId, apiHash, ownerId, welcome: welcomeLinks(env, ownerId), enableUpdates, autoUpdate, scope, ffmpeg, sample, emoji, emojiFile: env.VM_SMART_EMOJI_FILE?.trim(), mediaBase, mediaKey: env.VM_MEDIA_KEY?.trim(),
     botToken: env.VM_BOT_TOKEN?.trim(), stateDir: resolve(env.VM_STATE_DIR || 'state') };
 }

@@ -1,7 +1,9 @@
 import { buttonRow, escape, quote, table, title } from './layout.js';
 import { canonicalMusicCommand, musicAliases } from '../modules/music/access.js';
 import { detailCommand, guides, isHelpCommand, requestedDetail, type DetailPage, type HelpTopic } from './music-help.js';
-import type { EmojiPalette, Icon } from './emoji.js';
+import { premiumIcon, type EmojiPalette, type Icon } from './emoji.js';
+import type { WelcomeLinks } from '../config/welcome-links.js';
+import { displayName, type StartupIdentity } from './startup-card.js';
 
 const pages = {
   play: { label: 'Play & Search', icon: 'PLAY', description: 'Find a track and start a group Voice Chat.',
@@ -35,6 +37,11 @@ type Topic = HelpTopic;
 export type MenuPage = Topic | DetailPage | 'home' | 'help' | 'status' | 'grouphelp';
 export type MenuContext = {
   botUsername?: string; assistantOnline: boolean; mediaConfigured: boolean; owner: boolean; inGroup: boolean;
+  welcome?: {
+    actor: Pick<StartupIdentity, 'id' | 'displayName'>;
+    bot: Pick<StartupIdentity, 'id' | 'displayName'>;
+    links: WelcomeLinks;
+  };
   queue?: { upcoming: number; playing: boolean; paused: boolean; interrupted: boolean };
 };
 const topics = (owner: boolean) => (Object.keys(pages) as Topic[]).filter(page => page !== 'owner' || owner);
@@ -75,12 +82,26 @@ export function statusCard(ctx: MenuContext, ids: EmojiPalette, token?: string) 
 }
 export function homeCard(ctx: MenuContext, ids: EmojiPalette, token: string) {
   const bot = username(ctx.botUsername);
-  return title('VenomMusic Next', ids, 'MUSIC') + quote('Voice Chat music · Group tools', ids) +
+  const welcome = ctx.welcome;
+  const introduction = welcome
+    ? '<h4>' + premiumIcon('HOME', ids) + ' Hey ' + displayName(welcome.actor) + '!</h4>' +
+      '<aside><i>' + premiumIcon('MUSIC', ids) + ' I am ' + displayName(welcome.bot) +
+      '. I play music in Telegram Voice Chats and help manage your groups.</i></aside>' +
+      quote('Queue songs, find lyrics, moderate chats and make sticker packs.', ids, 'INFO')
+    : title('VenomMusic Next', ids, 'MUSIC') + quote('Voice Chat music · Group tools', ids);
+  return introduction +
     table([
       ['Start', ctx.inGroup ? 'Open Voice Chat · ' + code('/play <song>') : 'Add the bot and assistant to your group.', 'PLAY'],
       ['Assistant', ctx.assistantOnline ? 'Online' : 'Offline · playback unavailable', ctx.assistantOnline ? 'OK' : 'WARN'],
       ['Try', code(ctx.inGroup ? '/play <song>' : '/search <song>') + ' · ' + code('/grouphelp'), 'HELP'],
-    ], ids) + buttonRow([nav(token,'help','Music Help','HELP'), nav(token,'grouphelp','Group Tools','GROUP')], ids) +
+    ], ids) + buttonRow([nav(token,'help','Help','HELP')], ids) +
+    (welcome ? buttonRow([
+      { text: 'Owner', icon: 'USER', url: welcome.links.owner, style: 'success' },
+      { text: 'Repo', icon: 'SOURCE', url: welcome.links.repository },
+    ], ids) + buttonRow([
+      { text: 'Support Channel', icon: 'INFO', url: welcome.links.channel },
+      { text: 'Support Group', icon: 'GROUP', url: welcome.links.group },
+    ], ids) : '') +
     buttonRow([nav(token,'status','Status','STATUS'),
       ...(!ctx.inGroup && bot ? [{ text: 'Add to Group', icon: 'GROUP' as const, symbol: '+', url: `https://t.me/${bot}?startgroup=music` }] : []),
     ], ids);

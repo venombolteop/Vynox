@@ -106,6 +106,10 @@ Point `VM_SMART_EMOJI_FILE` at the same JSON format used by PampaRobot, e.g. `{"
 
 Titles, table fields and buttons prefer matching catalogue icons, then a nearby icon, then an optional manual ID or catalogue fallback. If the catalogue is absent or Telegram rejects a custom emoji, the bot can still send its cards with standard emoji. Telegram permissions and rendering still need a live check.
 
+## Welcome card
+
+`/start` greets the requester by name and introduces the running bot. Its Owner, Support Channel and Support Group buttons use the original VenomMusic public links by default. Override them with `VM_OWNER_PROFILE`, `VM_SUPPORT_CHANNEL` and `VM_SUPPORT_GROUP` using public Telegram handles or `https://t.me/<handle>` links. Repo points to the original public VenomMusic, not this private migration.
+
 ## Command artwork
 
 Music and Group Tools cards share the existing PampaRobot SFW gallery. New cards and callback edits use a native Telegram spoiler photo when available. Track thumbnails, profile photos and explicitly returned media take precedence. The gallery is cached, media preparation has a fifteen-second limit, and cards still work without artwork if the service is unavailable. System startup announcements and diagnostic file attachments keep their existing formats.

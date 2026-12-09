@@ -155,6 +155,7 @@ function menuContext(chat: Chat | User, actor: User): MenuContext {
   const inGroup = group(chat);
   const view = inGroup ? rooms.view(chat.id) : undefined;
   return { inGroup, owner: actor.id === cfg.ownerId, botUsername: me.username ?? undefined, assistantOnline: !!authorized,
+    welcome: { actor, bot: me, links: cfg.welcome },
     mediaConfigured: !!cfg.mediaBase, queue: view ? { upcoming: view.pending.length, playing: !!view.current,
       paused: view.paused, interrupted: !!view.interrupted } : undefined };
 }

@@ -91,3 +91,39 @@ test('premium anchors are group-only, cleaned up and never cause ambiguous card 
   } });
   assert.deepEqual(seen,['anchor',['send',90],['send',undefined],['clean',90]]);
 });
+
+test('personal welcome starts with a safe mention and keeps public rich links in home navigation', async () => {
+  const { welcomeLinks } = await import('../dist/config/welcome-links.js');
+  const { renderUi } = await import('../dist/ui/telegram-rich.js');
+  const { _normalizeInputRichMessage } = await import('../node_modules/@mtcute/core/highlevel/methods/messages/normalize-rich-message.js');
+  const welcome = {
+    actor: { id: 42, displayName: 'Real <User> & Co.' },
+    bot: { id: 456, displayName: 'Real Venom Bot' },
+    links: welcomeLinks({ VM_LOGGER_CHAT_ID: '-10011111111' }, 7048354045),
+  };
+  const markup = menuCard('home', { ...ctx, welcome }, ids, token);
+  assert.match(markup, /^<h4>.* Hey <a href="tg:\/\/user\?id=42">Real &lt;User&gt; &amp; Co\.<\/a>!/);
+  assert.match(markup, /I am <a href="tg:\/\/user\?id=456">Real Venom Bot<\/a>/);
+  assert.match(markup, /I play music in Telegram Voice Chats and help manage your groups/);
+  for (const url of ['https://t.me/ll_dark_poison_ll', 'https://t.me/TomatoFist', 'https://t.me/venom_chatting', 'https://github.com/venombolteop/VenomMusic']) {
+    assert.ok(markup.includes('type="url"'));
+    assert.ok(markup.includes('url="' + url + '"'));
+  }
+  assert.match(markup, /data="vmnav:a1b2c3d4e5f67890:help"/);
+  assert.doesNotMatch(markup, /VenomMusic-Next|10011111111|:grouphelp"|Group Tools<\/tg-button>/);
+  assert.match(markup, /<code>\/grouphelp<\/code>/);
+  const styled = await renderUi(markup, async content => content, undefined, undefined, ids);
+  assert.match(styled.content, /ʜᴇʏ <a href="tg:\/\/user\?id=42">Real &lt;User&gt; &amp; Co\.<\/a>/);
+  assert.match(styled.content, /ɪ ᴀᴍ <a href="tg:\/\/user\?id=456">Real Venom Bot<\/a>/);
+  assert.equal((await _normalizeInputRichMessage({}, { _: 'inputPeerChat', chatId: 9 }, styled, {}))._, 'inputRichMessageHTML');
+});
+
+test('welcome links accept public overrides and never include private invites or a logger address', async () => {
+  const { welcomeLinks } = await import('../dist/config/welcome-links.js');
+  const links = welcomeLinks({ VM_OWNER_PROFILE: ' @TestOwner ', VM_SUPPORT_CHANNEL: 'https://t.me/+Invite',
+    VM_SUPPORT_GROUP: 'https://t.me/DevGroup/', LOGGER_ID: '-10011111111' }, 55);
+  assert.equal(links.owner, 'https://t.me/TestOwner');
+  assert.equal(links.channel, 'https://t.me/TomatoFist');
+  assert.equal(links.group, 'https://t.me/DevGroup');
+  assert.equal(welcomeLinks({ VM_OWNER_PROFILE: 'https://t.me.evil.example/Owner' }, 55).owner, 'tg://user?id=55');
+});
