@@ -20,10 +20,10 @@ import { editableReply, render } from '../ui/telegram-rich.js';
 import { makePalette, readEmojiCatalog, premiumIcon } from '../ui/emoji.js';
 import { TrackCovers, type TrackPhoto } from '../ui/track-cover.js';
 import { browseCard, info, playerCard, searchCard } from '../ui/cards.js';
-import { homeCard, helpCard, menuCard, helpTopic, statusCard, type MenuContext } from '../ui/menus.js';
+import { homeCard, helpForInput, menuCard, statusCard, type MenuContext } from '../ui/menus.js';
 import { MenuSessions } from '../modules/menu/sessions.js';
 
-import { installPampa } from '../modules/pampa/install.js';
+import { installPampa, pampaCommands } from '../modules/pampa/install.js';
 
 process.umask(0o077);
 const cfg = config();
@@ -128,11 +128,15 @@ function menuContext(chat: Chat | User, actor: User): MenuContext {
       paused: view.paused, interrupted: !!view.interrupted } : undefined };
 }
 async function sendMenu(m: Message, actor: User, action: 'start' | 'help' | 'status', arg: string) {
+  const groupCommand = arg.trim().replace(/^\//, '').toLowerCase();
+  if (action === 'help' && pampaCommands.some(command => command === groupCommand)) {
+    await pampa.sendHelp(m, groupCommand).catch(() => console.warn('A group help card could not be delivered.'));
+    return;
+  }
   const token = menus.open(m.chat.id, actor.id);
   const ctx = menuContext(m.chat, actor);
-  const topic = action === 'help' ? helpTopic(arg, ctx.owner) : undefined;
   const markup = action === 'start' ? homeCard(ctx, emoji, token) :
-    action === 'status' ? statusCard(ctx, emoji, token) : helpCard(emoji, ctx, token, topic, !!arg && !topic);
+    action === 'status' ? statusCard(ctx, emoji, token) : helpForInput(emoji, ctx, arg, token);
   try { menus.bind(token, (await send(m, markup, true)).id); }
   catch { menus.discard(token); console.warn('A music menu could not be delivered.'); }
 }
@@ -421,7 +425,7 @@ dispatcher.onNewMessage(filters.command(commandNames), m => {
   const quiet = () => console.warn('A command response could not be delivered.');
   if (scope === 'channel') {
     const ctx: MenuContext = { assistantOnline: !!authorized, mediaConfigured: !!cfg.mediaBase, owner: false, inGroup: false };
-    if (parsed.name === 'help') void send(m, helpCard(emoji, ctx, undefined, helpTopic(parsed.args, false))).catch(quiet);
+    if (parsed.name === 'help') void send(m, helpForInput(emoji, ctx, parsed.args)).catch(quiet);
     else if (parsed.name === 'status' || parsed.name === 'ping') void send(m, statusCard(ctx, emoji)).catch(quiet);
     else if (isPreview(parsed.name)) void browse(m, parsed.name, parsed.args).catch(quiet);
     else void send(m, info('Channel commands', 'Use /search, /playlist, /help or /status here. Playback and group controls need a group Voice Chat.', emoji)).catch(quiet);

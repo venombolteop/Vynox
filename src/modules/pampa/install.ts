@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import type { InputPeerLike } from '@mtcute/core';
 import { type Dispatcher, filters, PropagationAction } from '@mtcute/dispatcher';
 import { html, type TelegramClient } from '@mtcute/node';
-import type { CallbackQuery, Chat, User } from '@mtcute/node';
+import type { CallbackQuery, Chat, Message, User } from '@mtcute/node';
 import { deliverView, rulesView } from './ui/cards.js';
 import type { Card, View } from './ui/cards.js';
 import { chatMode, commandTarget, TapGuard } from './ui/delivery.js';
@@ -685,6 +685,14 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
       for (const resource of [runtimeLogs, faqPacks, stickerPacks, rewind, state]) {
         try { resource?.close(); } catch { /* Close every store. */ }
       }
+    },
+    sendHelp: async (message: Message, input: string) => {
+      const chat = message.chat;
+      const mode = chatMode(chat);
+      if (!mode || !supportsChat(chat)) return;
+      const threadId = chat.type === 'chat' && chat.isForum ? message.replyToMessage?.threadId ?? undefined : undefined;
+      return sendCard(chat.id, chat.inputPeer, helpQueryView(input), commandTarget(mode, message.id, threadId),
+        { preferEmoji: true, decorate: false });
     },
     editHelp: async (query: CallbackQuery, topic = '') => {
       const deadline = new ImageDeadline();

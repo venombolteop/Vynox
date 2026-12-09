@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { validPage, type MenuPage } from '../../ui/menus.js';
+import { ownerOnlyPage, validPage, type MenuPage } from '../../ui/menus.js';
 
 type Session = { chat: number; actor: number; message?: number; until: number; busy?: boolean };
 export class MenuSessions {
@@ -20,12 +20,12 @@ export class MenuSessions {
   discard(token: string) { this.sessions.delete(token); }
   claim(data: string, context: { chat: number; actor: number; message: number; owner: boolean }):
     { token: string; page: MenuPage; release(): void } | null {
-    const match = /^vmnav:([a-f0-9]{16}):([a-z]+)$/.exec(data);
+    const match = /^vmnav:([a-f0-9]{16}):([a-z_]+)$/.exec(data);
     if (!match || !validPage(match[2]!)) return null;
     const token = match[1]!, page = match[2]!;
     const item = this.sessions.get(token);
     if (!item || item.busy || item.until <= this.now() || item.chat !== context.chat ||
-        item.actor !== context.actor || item.message !== context.message || (page === 'owner' && !context.owner)) return null;
+        item.actor !== context.actor || item.message !== context.message || (ownerOnlyPage(page) && !context.owner)) return null;
     item.busy = true;
     return { token, page, release: () => { item.busy = false; } };
   }

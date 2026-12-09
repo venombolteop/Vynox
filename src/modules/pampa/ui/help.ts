@@ -7,6 +7,7 @@ import { ageSourceLabel } from '../media/age.js';
 import type { AgeStatus } from '../media/age.js';
 import { pemoji } from './emoji-db.js';
 import type { SystemInfo } from '../diagnostics/sysinfo.js';
+import { groupGuideContext } from './guide-context.js';
 import { helpExamples } from './help-examples.js';
 
 type Usage = readonly [string, string];
@@ -261,7 +262,7 @@ export function helpMenuView(page = 0): View {
   return {
     titleHtml: `${pemoji('📚')} ${smallCaps('Group Tools Help')}`,
     quote: `${title} · ${current + 1} / ${helpPages.length}`,
-    lines: ['Pick a topic below. Try /grouphelp packkang for a specific command.'],
+    lines: ['Pick a topic or use /grouphelp packkang. For music, use /help.'],
     buttons: [...grid,
       prevNext(menuTarget(pageIndex(current - 1, helpPages.length)), menuTarget(pageIndex(current + 1, helpPages.length))),
       [homeButton(), statsButton(), closeButton()]],
@@ -308,6 +309,13 @@ export function helpQueryView(input: string): View {
   };
 }
 
+function guideContextSection(id: string): NonNullable<View['detailSections']> {
+  const guide = groupGuideContext[id];
+  if (!guide) return [];
+  return [{ title: 'Before you run it', iconEmoji: 'ℹ️', titleStyle: 'quote', columns: ['DETAIL', 'CHECK'],
+    rows: [['Works in', guide[0]], ['Permissions', guide[1]], ['Good to know', guide[2]]] }];
+}
+
 export function helpModuleView(id: string, command?: string): View {
   // Old help cards still open a relevant topic after the menu is reorganized.
   const index = helpModules.findIndex(entry => entry.id === (id === 'community' ? 'karma' : id));
@@ -319,12 +327,12 @@ export function helpModuleView(id: string, command?: string): View {
   return {
     titleHtml: `${pemoji(item.emoji)} ${smallCaps(item.label)}`,
     lines: [command ? `Usage for /${command}` : `${helpPages[menuPage]!.title} · ${index + 1} / ${helpModules.length}`],
-    detailSections: item.sections.flatMap(({ title, emoji, rows }) => {
+    detailSections: [...item.sections.flatMap(({ title, emoji, rows }) => {
       const visible = command ? rows.filter(([syntax]) => namesIn(syntax).includes(command)) : rows;
       if (!visible.length) return [];
-      return [{ title, iconEmoji: emoji, titleStyle: 'quote', columns: ['COMMAND', 'USAGE'],
+      return [{ title, iconEmoji: emoji, titleStyle: 'quote' as const, columns: ['COMMAND', 'USAGE'] as const,
         rows: [...visible, ...examplesFor(visible, command)] }];
-    }),
+    }), ...guideContextSection(item.id)],
     buttons: [
       ...(command ? [[helpButton('Full topic', '📚', moduleTarget(item.id))]] : []),
       prevNext(moduleTarget(prev.id), moduleTarget(next.id)),

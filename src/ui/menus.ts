@@ -1,5 +1,6 @@
 import { buttonRow, escape, quote, table, title } from './layout.js';
 import { canonicalMusicCommand, musicAliases } from '../modules/music/access.js';
+import { detailCommand, guides, isHelpCommand, requestedDetail, type DetailPage, type HelpTopic } from './music-help.js';
 import type { EmojiPalette, Icon } from './emoji.js';
 
 const pages = {
@@ -29,8 +30,8 @@ const pages = {
       ['/updatestatus', 'Check the host updater and release status.'],
       ['Auto-update', 'Checks main and applies changes only when no playback or queue is active.']] },
 } as const satisfies Record<string, { label: string; icon: Icon; description: string; commands: readonly (readonly [string, string])[] }>;
-type Topic = keyof typeof pages;
-export type MenuPage = Topic | 'home' | 'help' | 'status' | 'grouphelp';
+type Topic = HelpTopic;
+export type MenuPage = Topic | DetailPage | 'home' | 'help' | 'status' | 'grouphelp';
 export type MenuContext = {
   botUsername?: string; assistantOnline: boolean; mediaConfigured: boolean; owner: boolean; inGroup: boolean;
   queue?: { upcoming: number; playing: boolean; paused: boolean; interrupted: boolean };
@@ -45,11 +46,15 @@ const helpRoutes: Readonly<Record<string, Topic>> = {
   owner: 'owner', update: 'owner', updatestatus: 'owner',
 };
 export const validPage = (value: string): value is MenuPage =>
-  value === 'home' || value === 'help' || value === 'status' || value === 'grouphelp' || Object.hasOwn(pages, value);
+  value === 'home' || value === 'help' || value === 'status' || value === 'grouphelp' || Object.hasOwn(pages, value) || detailCommand(value) !== undefined;
+export function ownerOnlyPage(page: MenuPage) {
+  const command = detailCommand(page);
+  return page === 'owner' || (!!command && guides[command].topic === 'owner');
+}
 export function helpTopic(value: string, owner: boolean): Topic | undefined {
   const key = value.trim().replace(/^\//, '').toLowerCase().split(/\s+/, 1)[0] ?? '';
   const command = canonicalMusicCommand(key) ?? key;
-  const topic = Object.hasOwn(helpRoutes, command) ? helpRoutes[command] : undefined;
+  const topic = isHelpCommand(command) ? guides[command].topic : Object.hasOwn(helpRoutes, command) ? helpRoutes[command] : undefined;
   return topic === 'owner' && !owner ? undefined : topic;
 }
 const navGlyphs: Partial<Record<Icon, string>> = { GROUP: '◉', BACK: '‹', NEXT: '›' };
@@ -95,6 +100,11 @@ export function helpCard(ids: EmojiPalette, ctx?: MenuContext, token?: string, t
   }
   const item = pages[topic];
   const page = list.indexOf(topic);
+  const commandsHere = Object.entries(guides).filter(([, guide]) => guide.topic === topic)
+    .map(([name, guide]) => nav(token ?? '', `cmd_${name}` as DetailPage, '/' + name, guide.icon));
+  const commandRows = [];
+  for (let i = 0; i < commandsHere.length; i += 2)
+    commandRows.push(buttonRow(commandsHere.slice(i, i + 2), ids));
   return title(item.label, ids, item.icon) + quote(item.description, ids) +
     table(item.commands.map(([cmd, desc]) => {
       const names = [...cmd.matchAll(/\/([a-z]+)/g)].map(match => match[1]);
@@ -103,12 +113,43 @@ export function helpCard(ids: EmojiPalette, ctx?: MenuContext, token?: string, t
       return [cmd, escape(desc) + shortcut, item.icon];
     }), ids, ['COMMAND', 'WHAT IT DOES']) +
     quote(`Music Help · ${page + 1} / ${list.length}`, ids, 'HELP') +
-    (token ? buttonRow([
+    (token ? commandRows.join('') + buttonRow([
       ...(page > 0 ? [nav(token,list[page - 1]!,'Previous','BACK')] : []),
       ...(page + 1 < list.length ? [nav(token,list[page + 1]!,'Next','NEXT')] : []),
     ], ids) + buttonRow([nav(token,'help','All Topics','HELP'),nav(token,'home','Home','HOME')], ids) : '');
 }
+export function commandGuide(page: DetailPage, ctx: MenuContext, ids: EmojiPalette, token?: string) {
+  const command = detailCommand(page);
+  if (!command || ownerOnlyPage(page) && !ctx.owner) return helpCard(ids, ctx, token);
+  const guide = guides[command];
+  const names = Object.keys(guides).filter((name) => isHelpCommand(name) && guides[name].topic === guide.topic);
+  const offset = names.indexOf(command);
+  const siblings = (direction: -1 | 1) => names[offset + direction];
+  const aliases = Object.entries(musicAliases).filter(([, target]) => target === command).map(([alias]) => code('/' + alias));
+  return title(guide.title, ids, guide.icon) + quote(guide.what, ids) +
+    table([['Syntax', code(guide.syntax), 'HELP'], ['Works in', escape(guide.where), 'GROUP'],
+      ['Permissions', escape(guide.permissions), 'USER'], ...(aliases.length ? [['Aliases', aliases.join(' · '), 'INFO'] as const] : [])],
+    ids, ['DETAIL', 'USAGE']) +
+    quote('Copy & try', ids, 'PLAY') +
+    table(guide.examples.map(([line, reason], i) => [String(i + 1).padStart(2, '0'), code(line) + '<br/>' + escape(reason), 'INFO']), ids, ['#', 'EXAMPLE']) +
+    quote('Good to know', ids, 'INFO') +
+    table(guide.notes.map((note, i) => [String(i + 1).padStart(2, '0'), escape(note), 'INFO']), ids, ['#', 'NOTES']) +
+    (token ? buttonRow([
+      ...(siblings(-1) ? [nav(token, `cmd_${siblings(-1)}` as DetailPage, 'Previous', 'BACK')] : []),
+      ...(siblings(1) ? [nav(token, `cmd_${siblings(1)}` as DetailPage, 'Next', 'NEXT')] : []),
+    ], ids) + buttonRow([nav(token,guide.topic,'Back to Topic','BACK'), nav(token,'home','Home','HOME')], ids) : '');
+}
+
+export function helpForInput(ids: EmojiPalette, ctx: MenuContext, arg: string, token?: string) {
+  const detail = requestedDetail(arg, ctx.owner);
+  if (detail) return commandGuide(detail, ctx, ids, token);
+  const topic = helpTopic(arg, ctx.owner);
+  return helpCard(ids, ctx, token, topic, !!arg.trim() && !topic);
+}
+
 export function menuCard(page: MenuPage, ctx: MenuContext, ids: EmojiPalette, token: string) {
-  return page === 'home' ? homeCard(ctx, ids, token) : page === 'status' ? statusCard(ctx, ids, token) :
-    helpCard(ids, ctx, token, page === 'help' || page === 'grouphelp' ? undefined : page);
+  if (page === 'home') return homeCard(ctx, ids, token);
+  if (page === 'status') return statusCard(ctx, ids, token);
+  if (detailCommand(page)) return commandGuide(page as DetailPage, ctx, ids, token);
+  return helpCard(ids, ctx, token, Object.hasOwn(pages, page) ? page as Topic : undefined);
 }

@@ -122,10 +122,11 @@ test('usage alternates centered italic quotes and tables, with Prev Next Back Ho
     const { content, attachments } = renderView(view, marks);
     assert.ok(module.sections.length >= 2);
     const chunks = [...content.matchAll(/<aside><i>.*?<\/i><\/aside><table bordered striped compact>[\s\S]*?<\/table>/g)];
-    assert.equal(chunks.length, module.sections.length, module.id);
+    assert.equal(chunks.length, module.sections.length + 1, module.id);
     assert.equal((content.match(/<aside>/g) ?? []).length, chunks.length, 'no unpaired quote');
     assert.equal((content.match(/<table/g) ?? []).length, chunks.length, 'no unpaired table');
-    assert.ok(chunks.every(chunk => chunk[0].includes('<th>COMMAND</th><th>USAGE</th>')));
+    assert.ok(chunks.slice(0, -1).every(chunk => chunk[0].includes('<th>COMMAND</th><th>USAGE</th>')));
+    assert.match(chunks.at(-1)[0], /Before you run it.*Permissions/);
     assert.equal(attachments, undefined);
     assert.equal(helpTarget(view, 'Prev'), 'pampa:help:module:' + helpModules.at(index - 1).id);
     assert.equal(helpTarget(view, 'Next'), 'pampa:help:module:' + helpModules[(index + 1) % helpModules.length].id);

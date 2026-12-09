@@ -26,7 +26,7 @@ Open `/start` and choose **Music Help** or **Group Tools**. Use `/help` for musi
 
 `/settings` is for music; `/groupsettings` is for group tools. Admin rights must be granted to **the Next bot**, not the playback assistant. Settings, notes, filters and packs start under Next's state and Telegram identity; the standalone PampaRobot data, session, permissions and log links are not moved. Use the Next updater only. [Full coverage and test checklist](docs/coverage.md#pampa-group-tools).
 
-Use **`/end`** to stop music and clear its queue. **`/stop <keyword>`** is for group filters, as is `/stopfilter <keyword>`. Other music shortcuts include `/next` (skip), `/np` (Now Playing), `/q` (queue), `/unpause`, `/repeat`, and `/lyricsget`. The corresponding `/help` pages list more aliases. They keep the same permissions and never control a different chat.
+Use **`/end`** to stop music and clear its queue. **`/stop <keyword>`** is for group filters, as is `/stopfilter <keyword>`. Other music shortcuts include `/next` (skip), `/np` (Now Playing), `/q` (queue), `/unpause`, `/repeat`, and `/lyricsget`. Open `/help <command>` (for example `/help end` or `/help np`) for syntax, permissions, copyable examples, and limitations. `/help ban` jumps to group moderation; `/grouphelp` opens the full group directory. They keep the same permissions and never control a different chat.
 
 ## Test build
 
