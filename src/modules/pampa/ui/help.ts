@@ -241,7 +241,10 @@ const pageIndex = (page: number, count: number) =>
   Number.isSafeInteger(page) ? ((page % count) + count) % count : 0;
 
 function helpButton(label: string, iconEmoji: string, callback: string, style: 'primary' | 'success' | 'danger' = 'primary') {
-  return { label, iconEmoji, icon: 'guide' as const, callback, style };
+  const symbols: Record<string, string> = { Prev: '‹', Next: '›', Back: '‹', Mutes: '◌' };
+  const symbol = symbols[label];
+  return { label, symbol, iconEmoji: symbol ? undefined : iconEmoji,
+    icon: 'guide' as const, callback, style };
 }
 const backButton = (page = 0) => helpButton('Back', '↩️', menuTarget(page));
 const homeButton = () => helpButton('Home', '🏠', menuTarget(0), 'success');
@@ -257,7 +260,7 @@ export function helpMenuView(page = 0): View {
   return {
     titleHtml: `${pemoji('📚')} ${smallCaps('Group Tools Help')}`,
     quote: `${title} · ${current + 1} / ${helpPages.length}`,
-    lines: ['Choose a topic, or jump to a command with /grouphelp packkang.'],
+    lines: ['Pick a topic below. Try /grouphelp packkang for a specific command.'],
     buttons: [...grid,
       prevNext(menuTarget(pageIndex(current - 1, helpPages.length)), menuTarget(pageIndex(current + 1, helpPages.length))),
       [homeButton(), statsButton(), closeButton()]],

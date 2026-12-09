@@ -17,6 +17,7 @@ import { Settings } from '../modules/settings/store.js';
 import { currentLyrics } from '../modules/lyrics/view.js';
 import { editableReply, render } from '../ui/telegram-rich.js';
 import { makePalette, readEmojiCatalog, premiumIcon } from '../ui/emoji.js';
+import { TrackCovers, type TrackPhoto } from '../ui/track-cover.js';
 import { info, playerCard, searchCard } from '../ui/cards.js';
 import { homeCard, helpCard, menuCard, helpTopic, statusCard, type MenuContext } from '../ui/menus.js';
 import { MenuSessions } from '../modules/menu/sessions.js';
@@ -35,6 +36,7 @@ const client = (name: string) => new TelegramClient({ apiId: cfg.apiId, apiHash:
   storage: join(cfg.stateDir, name + '.session') });
 const tg = client('bot');
 const shutdown = new AbortController();
+const covers = new TrackCovers(tg, fetch, Date.now, shutdown.signal);
 const media = new Media(cfg, fetch, track => downloadTelegram(tg, track, shutdown.signal), shutdown.signal);
 const assistant = client('assistant');
 const boot = performance.now();
@@ -54,7 +56,7 @@ const authorized = await bounded((async () => {
 if (!authorized) void assistant.destroy().catch(() => {});
 const group = (chat: Chat | User): chat is Chat => isMusicGroup(chat, cfg.scope.allows);
 const human = (user: Chat | User): user is User => user.type === 'user' && !user.isBot && !user.isDeleted;
-const send = (m: Message, markup: string, editable = false) => {
+const send = (m: Message, markup: string, editable = false, photo?: TrackPhoto) => {
   const peer = m.chat.inputPeer;
   const groupChat = m.chat.type === 'chat';
   const threadId = m.chat.type === 'chat' && m.chat.isForum ? m.replyToMessage?.threadId ?? undefined : undefined;
@@ -67,15 +69,15 @@ const send = (m: Message, markup: string, editable = false) => {
     preferAnchor: groupChat && editable && markup.includes('<tg-emoji'),
     send: replyTo => bounded(render(markup,
       content => tg.sendRichMessage(peer, { content, ...options(replyTo) }),
-      text => tg.sendText(peer, text, options(replyTo))), 18000),
+      text => tg.sendText(peer, text, options(replyTo)), photo), 18000),
     anchor: async () => (await bounded(tg.sendText(peer, html(premiumIcon('MUSIC', emoji)),
       { threadId, silent: true, abortSignal: AbortSignal.timeout(2500) }), 2700)).id,
     clean: id => tg.deleteMessagesById(m.chat.id, [id]),
   });
 };
-const editPanel = (peer: Chat['inputPeer'], id: number, markup: string) => bounded(render(markup,
+const editPanel = (peer: Chat['inputPeer'], id: number, markup: string, photo?: TrackPhoto) => bounded(render(markup,
   richMessage => tg.editMessage({ chatId: peer, message: id, richMessage }),
-  text => tg.editMessage({ chatId: peer, message: id, text })), 14000);
+  text => tg.editMessage({ chatId: peer, message: id, text }), photo), 14000);
 function keepRecent<K, V>(map: Map<K, V>, key: K, value: V, limit = 128) {
   map.delete(key);
   map.set(key, value);
@@ -97,7 +99,11 @@ function updatePanel(chatId: number, v: PlayView) {
     const newest = rooms.view(chatId);
     // An older track-end notification must never overwrite a newer song.
     if (v.run !== newest.run || v.paused !== newest.paused) return;
-    await editPanel(panel.peer, panel.id, playerCard(newest, emoji, panel.queue)).catch(() => {});
+    const photo = panel.queue ? undefined : await covers.get(chatId, panel.peer, newest.current);
+    if (panels.get(chatId) !== panel) return;
+    const latest = rooms.view(chatId);
+    if (latest.run !== newest.run || latest.paused !== newest.paused) return;
+    await editPanel(panel.peer, panel.id, playerCard(latest, emoji, panel.queue), panel.queue ? undefined : photo).catch(() => {});
   });
   revisions.set(chatId, task);
   void task.finally(() => { if (revisions.get(chatId) === task) revisions.delete(chatId); });
@@ -194,8 +200,12 @@ async function handle(m: Message, chat: Chat, actor: User, name: typeof commands
     await send(m, card); return;
   }
   if (name === 'now' || name === 'queue') {
-    const sent = await send(m, playerCard(rooms.view(chat.id), emoji, name === 'queue'), true);
-    if (name === 'now' && rooms.view(chat.id).current) keepRecent(panels, chat.id, { peer: chat.inputPeer, id: sent.id });
+    const before = rooms.view(chat.id);
+    const cover = name === 'now' ? await covers.get(chat.id, chat.inputPeer, before.current) : undefined;
+    const latest = rooms.view(chat.id);
+    const sent = await send(m, playerCard(latest, emoji, name === 'queue'), true, latest.run === before.run ? cover : undefined);
+    if (name === 'now' && rooms.view(chat.id).current && rooms.view(chat.id).run === latest.run)
+      keepRecent(panels, chat.id, { peer: chat.inputPeer, id: sent.id });
     return;
   }
   if (name === 'voteskip') {
@@ -441,7 +451,10 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vm):/.test(query.dataStr
       panel.queue = op === 'queue';
       updatePanel(chat.id, latest);
     } else {
-      await edit(playerCard(latest, emoji, op === 'queue')).catch(() => {});
+      const photo = op === 'now' ? await covers.get(chat.id, chat.inputPeer, latest.current) : undefined;
+      const current = rooms.view(chat.id);
+      if (current.run === latest.run)
+        await editPanel(chat.inputPeer, query.messageId, playerCard(current, emoji, op === 'queue'), photo).catch(() => {});
     }
     return;
   }

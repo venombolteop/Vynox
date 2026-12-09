@@ -7,7 +7,6 @@ export const standard = {
   USER: '👤', CLOCK: '⏳', LYRICS: '🎙', UPDATE: '🔄', VOTES: '🗳',
   HOME: '🏠', HELP: '📖', GROUP: '👥', BOT: '🤖', SOURCE: '🎼', SEARCH: '🔎', SETTINGS: '⚙️',
   BACK: '⬅️', NEXT: '➡️', STATUS: '📊', INFO: 'ℹ️', OK: '✅', WARN: '⚠️', ERROR: '❌',
-  PROGRESS_ON: '🟩', PROGRESS_OFF: '⬛',
 } as const;
 export type Icon = keyof typeof standard;
 type Entry = Readonly<{ glyph: string; id: string }>;
@@ -41,14 +40,12 @@ export function makePalette(raw: unknown, explicit: EmojiPalette = {}): { palett
       if (id && !db.has(key(glyph))) db.set(key(glyph), Object.freeze({ id, glyph }));
     }
   }
-  const stable = ['🔹', '⚡', '✨', '🎵'].map(glyph => db.get(key(glyph))).find(Boolean) ??
-    [...db].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)[0]?.[1];
   const palette: Partial<Record<Icon, string | Entry>> = {};
   for (const role of Object.keys(standard) as Icon[]) {
     const exact = db.get(key(standard[role]));
     const nearby = aliases[role]?.map(glyph => db.get(key(glyph))).find(Boolean);
     const manual = explicit[role];
-    const selected = exact ?? nearby ?? (validEmojiId(manual) ? manual : role.startsWith('PROGRESS_') ? undefined : stable);
+    const selected = validEmojiId(manual) ? manual : exact ?? nearby;
     if (selected) palette[role] = selected;
   }
   return { entries: db.size, palette: Object.freeze(palette) };
@@ -81,13 +78,8 @@ export function premiumIcon(role: Icon, palette: EmojiPalette = {}) {
   return validEmojiId(chosen) ? `<tg-emoji emoji-id="${chosen}">${glyph}</tg-emoji>` : glyph;
 }
 
-/** A progress bar must not use the same fallback emoji for filled and empty cells. */
-export function progressIcons(filled: number, palette: EmojiPalette) {
-  const on = palette.PROGRESS_ON, off = palette.PROGRESS_OFF;
-  const idOf = (v: typeof on) => typeof v === 'object' ? v.id : v;
-  const a = idOf(on), b = idOf(off);
-  const count = Math.min(10, Math.max(0, Math.round(filled)));
-  return validEmojiId(a) && validEmojiId(b) && a !== b ?
-    premiumIcon('PROGRESS_ON', palette).repeat(count) + premiumIcon('PROGRESS_OFF', palette).repeat(10 - count) :
-    '▰'.repeat(count) + '▱'.repeat(10 - count);
+/** Text segments stay visible in Telegram dark mode, without emoji-pack artwork. */
+export function progressIcons(filled: number) {
+  const count = Number.isFinite(filled) ? Math.min(10, Math.max(0, Math.floor(filled))) : 0;
+  return '▰'.repeat(count) + '▱'.repeat(10 - count);
 }

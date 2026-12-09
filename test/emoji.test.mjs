@@ -17,9 +17,9 @@ test('Pampa-compatible catalogue uses exact and nearby glyphs, ignoring lossy or
   const { palette, entries } = makePalette(db, { PLAY: ids.manual, PAUSE: ids.manual });
   assert.equal(entries, 5);
   assert.match(premiumIcon('MUSIC', palette), new RegExp(ids.music + '">🎵'));
-  assert.match(premiumIcon('PAUSE', palette), new RegExp(ids.pause + '">⏸️'));
-  // PLAY can use the catalogue's 🎵 as a nearby fallback before a manual ID.
-  assert.match(premiumIcon('PLAY', palette), new RegExp(ids.music));
+  assert.match(premiumIcon('PAUSE', palette), new RegExp(ids.manual));
+  assert.match(premiumIcon('PLAY', palette), new RegExp(ids.manual));
+  assert.equal(premiumIcon('GROUP', palette), '👥');
   assert.equal(premiumIcon('MUSIC', makePalette({}, {}).palette), '🎧');
   assert.match(premiumIcon('PLAY', makePalette({}, { PLAY: ids.manual }).palette), new RegExp(ids.manual));
 });
@@ -29,9 +29,9 @@ test('cards, tables, rich callbacks and update cards all use the same loaded pal
     current: { source: 'sample', id: 'a', title: 'A', requestedBy: 42, label: 'Name', seconds: 10 } };
   const card = playerCard(view, palette);
   assert.match(card, new RegExp('<h4><tg-emoji emoji-id="' + ids.music));
-  assert.match(card, new RegExp('<td><tg-emoji emoji-id="' + ids.clock));
-  assert.match(card, new RegExp('data="vm:1234567890abcdef:pause"><tg-emoji emoji-id="' + ids.pause));
-  assert.match(helpCard(palette), /<td><tg-emoji/);
+  assert.match(card, /<td>👤/);
+  assert.match(card, /data="vm:1234567890abcdef:pause">Ⅱ Pause/);
+  assert.match(helpCard(palette), /<td>[^<]+<b>/);
   assert.match(lyricsCard('Song', 'Line', palette), new RegExp(ids.lyrics));
   assert.match(updateCard('queued', palette), new RegExp(ids.update));
 });

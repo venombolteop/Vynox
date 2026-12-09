@@ -2,6 +2,8 @@
 
 A separate TypeScript rebuild of VenomMusic for Telegram Voice Chat. Uses **mtcute for MTProto** and **NTgCalls for native audio**. It does not use the HTTP Bot API or a Python playback worker.
 
+Now Playing uses a Telegram-native YouTube thumbnail when available. Its ten text segments stay readable without a custom emoji pack. Local files and Telegram voice notes have no YouTube thumbnail.
+
 ## Music + group tools
 
 Open `/start` and choose **Music Help** or **Group Tools**. Use `/help` for music or `/grouphelp` for PampaRobot features (`/grouphelp ban`, `/grouphelp sticker`). Both use the same local premium emoji catalogue, `VM_SMART_EMOJI_FILE`.

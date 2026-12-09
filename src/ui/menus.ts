@@ -50,8 +50,9 @@ export function helpTopic(value: string, owner: boolean): Topic | undefined {
   const topic = Object.hasOwn(aliases, key) ? aliases[key] : undefined;
   return topic === 'owner' && !owner ? undefined : topic;
 }
+const navGlyphs: Partial<Record<Icon, string>> = { GROUP: '◉', BACK: '‹', NEXT: '›' };
 const nav = (token: string, page: MenuPage, label: string, icon: Icon) =>
-  ({ text: label, icon, data: `vmnav:${token}:${page}` });
+  ({ text: label, icon, symbol: navGlyphs[icon], data: `vmnav:${token}:${page}` });
 const username = (input?: string) => input && /^[a-z][a-z0-9_]{2,31}$/i.test(input) ? input : undefined;
 const code = (input: string) => input.startsWith('/') ? '<code>' + escape(input) + '</code>' : escape(input);
 export function statusCard(ctx: MenuContext, ids: EmojiPalette, token?: string) {
@@ -66,14 +67,15 @@ export function statusCard(ctx: MenuContext, ids: EmojiPalette, token?: string) 
 }
 export function homeCard(ctx: MenuContext, ids: EmojiPalette, token: string) {
   const bot = username(ctx.botUsername);
-  return title('VenomMusic Next', ids, 'MUSIC') + quote('Voice Chat music and Telegram group tools', ids, 'PLAY') +
+  return title('VenomMusic Next', ids, 'MUSIC') + quote('Voice Chat music · Group tools', ids) +
     table([
-      ['Start', ctx.inGroup ? 'Open Voice Chat and send ' + code('/play <song>') : 'Add the bot and playback assistant to your group.', 'PLAY'],
-      ['Assistant', ctx.assistantOnline ? 'Online' : 'Offline · music is not available yet', ctx.assistantOnline ? 'OK' : 'WARN'],
+      ['Start', ctx.inGroup ? 'Open Voice Chat · ' + code('/play <song>') : 'Add the bot and assistant to your group.', 'PLAY'],
+      ['Assistant', ctx.assistantOnline ? 'Online' : 'Offline · playback unavailable', ctx.assistantOnline ? 'OK' : 'WARN'],
       ['Help', 'Music: ' + code('/help') + ' · Group tools: ' + code('/grouphelp') + '.', 'HELP'],
     ], ids) + buttonRow([nav(token,'help','Music Help','HELP'), nav(token,'grouphelp','Group Tools','GROUP')], ids) +
-    buttonRow([nav(token,'status','Status','STATUS')], ids) +
-    (!ctx.inGroup && bot ? buttonRow([{ text: 'Add to Group', icon: 'GROUP', url: `https://t.me/${bot}?startgroup=music` }], ids) : '');
+    buttonRow([nav(token,'status','Status','STATUS'),
+      ...(!ctx.inGroup && bot ? [{ text: 'Add to Group', icon: 'GROUP' as const, symbol: '+', url: `https://t.me/${bot}?startgroup=music` }] : []),
+    ], ids);
 }
 export function helpCard(ids: EmojiPalette, ctx?: MenuContext, token?: string, topic?: Topic, notFound = false) {
   const list = topics(ctx?.owner ?? false);

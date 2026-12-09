@@ -665,7 +665,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, allo
       try {
         await answer();
         const deadline = new ImageDeadline();
-        const next = await prepareArt(view, deadline);
+        const next = await prepareArt(view, deadline, false);
         await editInPlace(() => deliverView(next, emblems, async (card) =>
           query.editMessage({ richMessage: await richContent(card, chat.inputPeer, deadline) })));
       } finally {

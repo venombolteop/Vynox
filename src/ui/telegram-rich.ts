@@ -1,4 +1,11 @@
-const rich = (content: string) => ({ type: 'html' as const, content, skipEntityDetection: true });
+import type { TrackPhoto } from './track-cover.js';
+
+const coverHtml = '<figure><img src="tg://photo?id=track-cover"/></figure>';
+const imageRejected = /^(?:RICH_MESSAGE_(?:PHOTO|FILE_ID|DOCUMENT|MEDIA)_INVALID|RICH_MESSAGE_PHOTO_NO_MEDIA_FOUND|FILE_ID_INVALID|FILE_REFERENCE_(?:EXPIRED|INVALID)|PHOTO_(?:INVALID|INVALID_DIMENSIONS|CONTENT_TYPE_INVALID|EXT_INVALID)|MEDIA_INVALID)$/;
+const rich = (content: string, photo?: TrackPhoto) => ({ type: 'html' as const,
+  content: photo ? coverHtml + content : content, skipEntityDetection: true,
+  ...(photo ? { attachments: { 'track-cover': photo } } : {}),
+});
 const withoutEmoji = (content: string) => content.replace(/<tg-emoji emoji-id="\d+">([^<]*)<\/tg-emoji>/g, '$1');
 const rejected = /^(?:CUSTOM_EMOJI_INVALID|CUSTOM_EMOJI_NOT_ALLOWED|EMOJI_DOCUMENT_INVALID|DOCUMENT_INVALID|RICH_MESSAGE_CUSTOM_EMOJI_INVALID|PREMIUM_ACCOUNT_REQUIRED|ENTITY_BOUNDS_INVALID)$/;
 const richRejected = /^(?:RICH_MESSAGE_INVALID|RICH_MESSAGE_UNSUPPORTED|RICH_MESSAGE_FORMAT_INVALID|METHOD_INVALID)$/;
@@ -15,19 +22,20 @@ export function plainCard(content: string) {
 }
 
 /** Fall back only after a definite rejection. Never resend an ambiguous mutation. */
-export async function render<T>(content: string, emit: (c: ReturnType<typeof rich>) => Promise<T>, emitPlain?: (text: string) => Promise<T>): Promise<T> {
-  try { return await emit(rich(content)); }
-  catch (error) {
-    const normal = withoutEmoji(content);
-    if (normal !== content && rejected.test(rpcError(error))) {
-      try { return await emit(rich(normal)); }
-      catch (fallback) {
-        if (emitPlain && richRejected.test(rpcError(fallback))) return emitPlain(plainCard(normal));
-        throw fallback;
-      }
+export async function render<T>(content: string, emit: (c: ReturnType<typeof rich>) => Promise<T>,
+  emitPlain?: (text: string) => Promise<T>, initialPhoto?: TrackPhoto): Promise<T> {
+  let photo = initialPhoto;
+  let body = content;
+  for (;;) {
+    try { return await emit(rich(body, photo)); }
+    catch (error) {
+      const code = rpcError(error);
+      if (photo && imageRejected.test(code)) { photo = undefined; continue; }
+      const normal = withoutEmoji(body);
+      if (normal !== body && rejected.test(code)) { body = normal; continue; }
+      if (emitPlain && richRejected.test(code)) return emitPlain(plainCard(body));
+      throw error;
     }
-    if (emitPlain && richRejected.test(rpcError(error))) return emitPlain(plainCard(content));
-    throw error;
   }
 }
 

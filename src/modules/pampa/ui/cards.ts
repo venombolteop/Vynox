@@ -15,7 +15,7 @@ export type Card = Readonly<{
 export type ButtonStyle = 'primary' | 'success' | 'danger';
 export type RichButton = Readonly<{
   label: string; callback?: string; url?: string; style?: ButtonStyle;
-  iconEmoji?: string; icon?: keyof Emblems;
+  iconEmoji?: string; icon?: keyof Emblems; symbol?: string;
 }>;
 export type ButtonRow = Readonly<RichButton[]>;
 
@@ -206,6 +206,7 @@ function renderButtonIcon(button: RichButton, ids: Emblems): string {
 }
 
 function buttonLabel(button: RichButton, ids: Emblems): string {
+  if (button.symbol) return escapeHtml(button.symbol) + ' ' + richEsc(button.label);
   if (button.iconEmoji) return renderButtonIcon(button, ids) + richEsc(button.label);
   const prefix = leadingEmoji.exec(button.label)?.[1];
   const rich = prefix ? premiumEmoji(prefix, ids.signal ?? ids.core ?? ids.guide) : undefined;

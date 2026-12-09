@@ -21,11 +21,11 @@ export function table(rows: readonly Row[], ids: EmojiPalette, headings: readonl
       return `<tr><td>${icon(role, ids)} <b>${escape(label)}</b></td><td>${value}</td></tr>`;
     }).join('') + '</table>';
 }
-type Button = { text: string; icon: Icon; style?: 'primary' | 'success' | 'danger' } &
+type Button = { text: string; icon: Icon; symbol?: string; style?: 'primary' | 'success' | 'danger' } &
   ({ data: string; url?: never } | { url: string; data?: never });
 export function buttonRow(items: readonly Button[], ids: EmojiPalette) {
   const markup = items.map(item => `<tg-button type="${item.url ? 'url' : 'callback_data'}" style="${item.style ?? 'primary'}" ` +
     (item.url ? `url="${escape(item.url)}">` : `data="${escape(item.data)}">`) +
-    `${icon(item.icon, ids)} ${escape(item.text)}</tg-button>`).join('');
+    `${item.symbol ? escape(item.symbol) : icon(item.icon, ids)} ${escape(item.text)}</tg-button>`).join('');
   return markup ? `<tg-button-row align="center">${markup}</tg-button-row>` : '';
 }

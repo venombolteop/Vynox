@@ -12,7 +12,7 @@ const ids = makePalette(Object.fromEntries(['🎧','🤖','✅','📖','👥','�
   .map((glyph, i) => [glyph, { ids: [String(5100000000000000100n + BigInt(i))] }]))).palette;
 test('start in a DM and in groups has correct context, links and themed rich buttons', () => {
   const dm = homeCard(ctx, ids, token);
-  assert.match(dm, /<aside><i><tg-emoji[^>]*>[^<]+<\/tg-emoji> Voice Chat music and Telegram group tools/);
+  assert.match(dm, /<aside><i>Voice Chat music · Group tools/);
   assert.match(dm, /<table bordered striped compact>/);
   assert.match(dm, /data="vmnav:a1b2c3d4e5f67890:help"><tg-emoji/);
   assert.match(dm, /https:\/\/t.me\/VenomNextBot\?startgroup=music/);
@@ -34,15 +34,17 @@ test('help topics have commands, paging and owner-only navigation', () => {
   assert.match(menuCard('owner', { ...ctx, owner: true }, ids, token), /updatestatus/);
   assert.doesNotMatch(menuCard('owner', ctx, ids, token), /updatestatus/);
 });
-test('status, search and alerts share theme, and progress uses distinct DB icons or readable segments', () => {
+test('status, search and alerts share theme, and progress uses readable segments irrespective of DB', () => {
   assert.match(statusCard({ ...ctx, inGroup: true, queue: { upcoming: 4, playing: true, paused: true, interrupted: false } }, ids), /Paused/);
-  assert.match(searchCard([{ title: 'Music' }], token, ids), /tg-button.*tg-emoji/);
-  assert.match(info('Playback unavailable','Audio failed',ids), /tg-emoji/);
+  assert.match(searchCard([{ title: 'Music' }], token, ids), /data="vmselect:[^"]+">▶️ 1<\/tg-button/);
+  assert.match(info('Playback unavailable','Audio failed',ids), /❌ Playback unavailable/);
   const track = { source: 'sample', id: 'a', title: 'Title', requestedBy: 1, label: 'Name', seconds: 20 };
   const result = playerCard({ pending: [], loop: 'off', votes:0, current:track, paused:false, elapsed:10,run:token }, ids);
-  assert.match(result, /emoji-id="5100000000000000110">🟩/);
-  assert.match(result, /emoji-id="5100000000000000111">⬛/);
-  assert.equal(progressIcons(2,{ PROGRESS_ON: '100000', PROGRESS_OFF: '100000' }), '▰▰▱▱▱▱▱▱▱▱');
+  assert.match(result, /<p><b>▰▰▰▰▰▱▱▱▱▱<\/b>  0:10 \/ 0:20<\/p><table/);
+  assert.doesNotMatch(result, /🟩|⬛/);
+  assert.equal(progressIcons(2), '▰▰▱▱▱▱▱▱▱▱');
+  assert.equal(progressIcons(0), '▱'.repeat(10));
+  assert.equal(progressIcons(10), '▰'.repeat(10));
 });
 test('menu callbacks are bound to actor, exact message and chat, with TTL and single-flight edits', () => {
   let now = 100;
