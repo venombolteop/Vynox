@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# Migrate the existing ubuntu/NVM Next service; never run npm or repository code as root.
+set -Eeuo pipefail
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+readonly unit=venommusic-next.service watcher=venommusic-next-update.path
+readonly live=/home/ubuntu/VenomMusic-Next src=git@github.com:venombolteop/VenomMusic-Next.git
+readonly runtime=venom-next builder=venom-next-build home=/home/venom-next-build
+readonly state=/var/lib/venommusic-next work=/var/lib/venommusic-next-build queue=/var/lib/venommusic-next-update
+readonly nodeRoot=/opt/venommusic-next-node24 lib=/usr/local/libexec
+die() { echo "$*" >&2; exit 1; }
+[[ $EUID == 0 ]] || die 'Run with sudo on the Next VPS.'
+exec 8>/run/venommusic-next-migration.lock
+flock -n 8 || die 'Another migration is running.'
+[[ $(systemctl show "$unit" -p User --value) == ubuntu &&
+   $(systemctl show "$unit" -p WorkingDirectory --value) == "$live" &&
+   $(systemctl show "$unit" -p FragmentPath --value) == /etc/systemd/system/"$unit" &&
+   -z $(systemctl show "$unit" -p DropInPaths --value) ]] ||
+  die 'This installer only supports the existing ubuntu/Next unit without systemd drop-ins.'
+systemctl is-active --quiet "$unit" || die 'Start the existing Next service before migrating.'
+if systemctl is-active --quiet "$watcher"; then die 'A Next updater watcher is already active.'; fi
+[[ ! -e $work/current && ! -L $work/current &&
+   ! -e /etc/venommusic-next.env && ! -L /etc/venommusic-next.env ]] ||
+  die 'A managed Next installation already exists. Not overwriting it.'
+[[ ! -e $queue/queue/request && ! -L $queue/queue/request ]] || die 'There is already an update request.'
+[[ ! -e $state || ( -d $state && ! -L $state && -z $(ls -A -- "$state") ) ]] ||
+  die 'The managed state directory is not empty. Not overwriting it.'
+pid=$(systemctl show "$unit" -p MainPID --value)
+[[ $pid =~ ^[1-9][0-9]*$ ]] || die 'Could not identify the existing Next process.'
+node=$(readlink -f "/proc/$pid/exe")
+[[ $node =~ ^/home/ubuntu/\.nvm/versions/node/v24\.[0-9]+\.[0-9]+/bin/node$ ]] ||
+  die 'Expected the exact Node 24 runtime used by the existing Next service.'
+bundle=${node%/bin/node}
+[[ -f $bundle/lib/node_modules/npm/bin/npm-cli.js ]] || die 'npm was not found next to the existing Node 24.'
+[[ $(runuser -u ubuntu -- "$node" -p 'process.versions.node.split(".")[0]') == 24 ]] ||
+  die 'Node 24 preflight failed.'
+
+tmp=$(mktemp -d)
+backup=
+switching=0
+success=0
+managed_env=0
+managed_state=0
+rollback() {
+  local code=$?
+  trap - EXIT
+  if (( switching && ! success )); then
+    echo 'Managed startup failed. Restoring the previous standalone service.' >&2
+    systemctl stop "$watcher" venommusic-next-update.service "$unit" 2>/dev/null || true
+    systemctl disable "$watcher" 2>/dev/null || true
+    if (( managed_env )); then mv -T -- /etc/venommusic-next.env "$backup/failed-managed.env" || true; fi
+    if (( managed_state )); then
+      stamp=${backup##*.}
+      mv -T -- "$state" "$state.failed.$stamp" || true
+      echo "Managed state copy, if present: $state.failed.$stamp" >&2
+    fi
+    if [[ -n ${sha:-} ]]; then as_builder clear "$sha" >/dev/null 2>&1 || true; fi
+    install -o root -g root -m 0644 "$backup/$unit" /etc/systemd/system/"$unit"
+    systemctl daemon-reload
+    systemctl start "$unit" || echo 'Could not start the restored service; check systemctl status.' >&2
+    echo "Original config and sessions were left untouched. Backup: $backup" >&2
+  fi
+  rm -rf -- "$tmp"
+  exit "$code"
+}
+trap rollback EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Read the pinned repo revision without disturbing the ubuntu checkout.
+runuser -u ubuntu -- git -C "$live" archive refs/remotes/origin/main deploy/update | tar -x -C "$tmp"
+install -m 0644 "$tmp/deploy/update/capture-standalone.mjs" "$tmp/capture-standalone.mjs"
+chmod 0711 "$tmp"
+capture() {
+  local current
+  current=$(systemctl show "$unit" -p MainPID --value)
+  [[ $current =~ ^[1-9][0-9]*$ ]] || die 'The old service is no longer running.'
+  runuser -u ubuntu -- "$node" "$tmp/capture-standalone.mjs" "$current" "$live" > "$tmp/live.json"
+  chmod 0600 "$tmp/live.json"
+  python3 - "$tmp" "$live" <<'PY'
+import json, pathlib, sys
+d, live = map(pathlib.Path, sys.argv[1:])
+data = json.loads((d/'live.json').read_text())
+state = pathlib.Path(data['state'])
+if not state.is_dir() or state.is_symlink() or not state.resolve().is_relative_to(live.resolve()):
+    raise SystemExit('Refusing to migrate an unexpected runtime state path.')
+if state.resolve() == live.resolve() or not all((state/name).is_file() and not (state/name).is_symlink() for name in ('bot.session','assistant.session')):
+    raise SystemExit('Could not find the known bot and assistant sessions.')
+manifest = [str(state)]
+conf = data['config']
+for asset in data['auxiliary']:
+    source = pathlib.Path(asset['old'])
+    if source.is_file():
+        limit = 8*1024*1024 if asset['key'] == 'VM_SMART_EMOJI_FILE' else 64*1024*1024
+        if not 0 < source.stat().st_size <= limit or '\n' in str(source):
+            raise SystemExit('An artwork/sample file exceeds the supported size.')
+        manifest.extend([str(source), asset['filename']])
+        if not asset['required']:
+            conf += 'VM_SMART_EMOJI_FILE="/var/lib/venommusic-next/smart_emoji_db.json"\n'
+    elif asset['required']:
+        raise SystemExit('A configured emoji or sample file is not readable.')
+(d/'manifest').write_text('\n'.join(manifest)+'\n')
+(d/'managed.env').write_text(conf)
+PY
+}
+capture
+
+getent group "$runtime" >/dev/null || groupadd --system "$runtime"
+id "$runtime" >/dev/null 2>&1 || useradd --system --gid "$runtime" --no-create-home --shell /usr/sbin/nologin "$runtime"
+id "$builder" >/dev/null 2>&1 || useradd --system --gid "$runtime" --create-home --home-dir "$home" --shell /usr/sbin/nologin "$builder"
+[[ $(id -gn "$runtime") == "$runtime" && $(id -gn "$builder") == "$runtime" &&
+   $(getent passwd "$builder" | cut -d: -f6) == "$home" && ! -L $home ]] || die 'Dedicated service account preflight failed.'
+chmod 0700 "$home"
+install -d -o "$builder" -g "$runtime" -m 0700 "$home/.ssh"
+key=$home/.ssh/venommusic-next-deploy
+if [[ ! -f $key ]]; then
+  runuser -u "$builder" -- ssh-keygen -q -t ed25519 -N '' -C venommusic-next-updater -f "$key"
+fi
+[[ -f $key.pub && ! -L $key && ! -L $key.pub ]] || die 'Refusing an unexpected deploy key file.'
+# Ed25519 key listed in GitHub’s official SSH fingerprints documentation.
+printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$tmp/github_hosts"
+install -d -o root -g root -m 0755 "$nodeRoot"
+install -o root -g root -m 0644 "$tmp/github_hosts" "$nodeRoot/github-known_hosts"
+install -d -o "$builder" -g "$runtime" -m 0750 "$work"
+git_as_builder() {
+  runuser -u "$builder" -- env -i HOME="$home" PATH=/usr/bin:/bin GIT_TERMINAL_PROMPT=0 \
+    GIT_SSH_COMMAND="ssh -F /dev/null -i $key -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=8 -o HostKeyAlgorithms=ssh-ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$nodeRoot/github-known_hosts" \
+    git "$@"
+}
+verify_git() { git_as_builder ls-remote --exit-code "$src" refs/heads/main >/dev/null 2>&1; }
+if ! verify_git; then
+  cp -- "$key.pub" "$tmp/deploy-key.pub"
+  chmod 0644 "$tmp/deploy-key.pub"
+  if command -v gh >/dev/null && runuser -u ubuntu -- gh auth status --hostname github.com >/dev/null 2>&1; then
+    runuser -u ubuntu -- gh repo deploy-key add "$tmp/deploy-key.pub" \
+      --repo venombolteop/VenomMusic-Next --title "VenomMusic Next updater $(hostname -s)" || true
+  fi
+fi
+if ! verify_git; then
+  printf '\nAdd the following PUBLIC key at https://github.com/venombolteop/VenomMusic-Next/settings/keys\nLeave Allow write access unchecked, then press Enter here.\n'
+  cat -- "$key.pub"
+  read -r </dev/tty || die 'No terminal available to finish deploy-key activation.'
+  verify_git || die 'The updater still cannot fetch private main. Existing bot was not stopped.'
+fi
+if [[ ! -d $work/repo/.git ]]; then git_as_builder clone "$src" "$work/repo"; fi
+install -d -o root -g root -m 0755 "$nodeRoot/bin" "$nodeRoot/lib/node_modules" "$lib"
+install -o root -g root -m 0755 "$node" "$nodeRoot/bin/node"
+cp -a -- "$bundle/lib/node_modules/npm" "$nodeRoot/lib/node_modules/"
+chown -R -h root:root "$nodeRoot"
+chmod -R go-w "$nodeRoot"
+ln -sfn ../lib/node_modules/npm/bin/npm-cli.js "$nodeRoot/bin/npm"
+sed "s|^export PATH=.*|export PATH=$nodeRoot/bin:/usr/bin:/bin|; s|^    export GIT_SSH_COMMAND=.*|    export GIT_SSH_COMMAND='ssh -F /dev/null -i $key -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=8 -o HostKeyAlgorithms=ssh-ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$nodeRoot/github-known_hosts'|" \
+  "$tmp/deploy/update/venommusic-next-build" > "$tmp/build"
+install -o root -g root -m 0755 "$tmp/build" "$lib/venommusic-next-build"
+install -o root -g root -m 0755 "$tmp/deploy/update/venommusic-next-update" "$lib/venommusic-next-update"
+as_builder() { runuser -u "$builder" -- env -i HOME="$home" PATH="$nodeRoot/bin:/usr/bin:/bin" "$lib/venommusic-next-build" "$@"; }
+sha=$(as_builder fetch)
+[[ $sha =~ ^[0-9a-f]{40}$ ]] || die 'Invalid fetched revision.'
+as_builder build "$sha"
+
+# Copy only application files. The old standalone state is never renamed or deleted.
+capture
+mapfile -t files < "$tmp/manifest"
+oldstate=${files[0]}
+[[ -z $(find "$oldstate" ! -type d ! -type f -print -quit) ]] || die 'Unexpected special file in the old state directory.'
+oldfree=$(du -sk -- "$oldstate" | cut -f1)
+newfree=$(df -Pk /var/lib | awk 'END {print $4}')
+(( newfree > oldfree + 32768 )) || die 'Not enough free disk space to copy Next state.'
+backup=$(mktemp -d /var/backups/venommusic-next-migration.XXXXXXXX)
+cp -a -- /etc/systemd/system/"$unit" "$backup/$unit"
+switching=1
+systemctl stop "$unit"
+install -d -o "$runtime" -g "$runtime" -m 0700 "$state"
+managed_state=1
+cp -a -- "$oldstate/." "$state/"
+chown -R -h "$runtime:$runtime" "$state"
+chmod -R go-rwx "$state"
+# Old readiness markers are not applicable to the new managed process.
+rm -f -- "$state/.vm-ready"
+for ((i=1; i<${#files[@]}; i+=2)); do
+  install -o "$runtime" -g "$runtime" -m 0600 "${files[i]}" "$state/${files[i+1]}"
+done
+install -o root -g "$runtime" -m 0640 "$tmp/managed.env" /etc/venommusic-next.env
+managed_env=1
+install -d -o root -g "$runtime" -m 0750 "$queue"
+install -d -o root -g "$runtime" -m 0770 "$queue/queue"
+sed "s| /usr/bin/node dist/bot/index.js| $nodeRoot/bin/node dist/bot/index.js|" "$tmp/deploy/update/$unit" > "$tmp/unit"
+install -o root -g root -m 0644 "$tmp/unit" /etc/systemd/system/"$unit"
+for f in venommusic-next-update.service "$watcher" venommusic-next-update-check.service venommusic-next-update-check.timer; do
+  install -o root -g root -m 0644 "$tmp/deploy/update/$f" /etc/systemd/system/"$f"
+done
+systemctl daemon-reload
+systemctl enable --now "$watcher"
+printf 'systemd\n' > "$tmp/backend"
+install -o root -g "$runtime" -m 0640 "$tmp/backend" "$queue/backend"
+systemctl start venommusic-next-update.service
+systemctl is-active --quiet "$unit"
+systemctl is-active --quiet "$watcher"
+systemctl enable "$unit"
+success=1
+if grep -qx 'VM_AUTO_UPDATE="1"' "$tmp/managed.env"; then
+  systemctl enable --now venommusic-next-update-check.timer ||
+    echo 'Automatic polling could not start; manual Telegram /update is available.' >&2
+fi
+echo "Next reached Telegram readiness on $sha. Try /updatestatus or /update in the owner DM."
+echo "Original config, sessions and unit backup preserved. Unit backup: $backup"

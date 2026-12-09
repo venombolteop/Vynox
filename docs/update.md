@@ -2,6 +2,24 @@
 
 Linux/systemd host setup for **VenomMusic-Next only**. The bot itself stays unprivileged and does not call sudo, Git or a shell. It can create one empty request for the installed host updater. The host fetches only `venombolteop/VenomMusic-Next` main, builds and tests under a separate UID, switches the release, restarts only `venommusic-next.service`, and checks that exact process reached Telegram ready. If a previous release exists, it restores it when the new release fails readiness. Runtime credentials, assistant session and SQLite state live outside Git.
 
+## Migrate the existing ubuntu/NVM VPS once
+
+If the running **Next** unit uses `User=ubuntu` and `WorkingDirectory=/home/ubuntu/VenomMusic-Next` with no systemd drop-ins, use the migration installer instead of replacing its configuration manually. Keep the existing bot and assistant online for preflight, but run this while playback is idle. The installer reads the existing configuration locally, copies the sessions/state after stopping Next, and pins the **same Node 24** binary for both building and running. It does not change system Node or the old checkout. If the managed build does not reach Telegram readiness, it restores the old service and keeps the original state.
+
+```bash
+(
+  set -e
+  cd /home/ubuntu/VenomMusic-Next
+  git fetch --no-tags origin main:refs/remotes/origin/main
+  installer=$(mktemp)
+  trap 'rm -f -- "$installer"' EXIT
+  git show refs/remotes/origin/main:deploy/update/migrate-standalone > "$installer"
+  sudo bash "$installer"
+)
+```
+
+The installer may pause for a **read-only deploy key** to be added to the private repository. If your logged-in GitHub CLI can add it, that step is automatic. Otherwise use the printed public key (leave **Allow write access** unchecked) and press Enter in the same terminal. It does not need a bot token, API hash, or a fresh Telegram session from you. Once it reports Telegram readiness, use `/updatestatus` and `/update` from the configured owner account. If preflight refuses a different layout or confirms the old service was restored, collect the displayed error, not the credentials.
+
 ## One-time setup on the Next test VPS
 
 Install Node.js 24, Git, FFmpeg, Bash, util-linux, OpenSSH client and systemd. The examples assume Node is `/usr/bin/node` and that you run installation from a checked-out copy of **VenomMusic-Next**. Do not replace or change the existing VenomMusic service.
