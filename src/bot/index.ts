@@ -6,6 +6,7 @@ import { TelegramClient, html, type Chat, type Message, type User } from '@mtcut
 import { config } from '../config/env.js';
 import { commandContext, isMusicGroup } from '../config/scope.js';
 import { bounded } from './time.js';
+import { canCleanCommand, cleanHandledCommand } from './command-cleanup.js';
 import { startupAnnouncer } from './startup.js';
 import { chatLifecycleLogger, PresenceDedupe, presenceFromMember, presenceFromMessage, type ChatPresence } from './chat-lifecycle.js';
 import { Media } from '../media/provider.js';
@@ -31,7 +32,7 @@ import { installPampa, pampaCommands } from '../modules/pampa/install.js';
 process.umask(0o077);
 const cfg = config();
 const emojiCatalog = await readEmojiCatalog(cfg.emojiFile);
-const { palette: emoji, entries: emojiCount } = makePalette(emojiCatalog, cfg.emoji);
+const { palette: emoji, entries: emojiCount, emojiFor } = makePalette(emojiCatalog, cfg.emoji);
 const updater = new Updater(cfg.ownerId, cfg.enableUpdates);
 const revision = await deployedRevision();
 if (!cfg.botToken || !/^\d+:[A-Za-z0-9_-]{25,}$/.test(cfg.botToken)) throw new Error('Set a dedicated VM_BOT_TOKEN.');
@@ -61,7 +62,7 @@ const authorized = await bounded((async () => {
 if (!authorized) void assistant.destroy().catch(() => {});
 const group = (chat: Chat | User): chat is Chat => isMusicGroup(chat);
 const human = (user: Chat | User): user is User => user.type === 'user' && !user.isBot && !user.isDeleted;
-const send = (m: Message, markup: string, editable = false, photo?: TrackPhoto) => {
+const send = (m: Message, markup: string, editable = false, photo?: TrackPhoto, cleanCommand = false) => {
   const peer = m.chat.inputPeer;
   const groupChat = group(m.chat);
   const threadId = m.chat.type === 'chat' && m.chat.isForum ? m.replyToMessage?.threadId ?? undefined : undefined;
@@ -70,16 +71,31 @@ const send = (m: Message, markup: string, editable = false, photo?: TrackPhoto) 
     abortSignal: AbortSignal.timeout(8000),
   });
   return editableReply({
-    replyTo: groupChat ? m.id : undefined,
-    preferAnchor: groupChat && editable && markup.includes('<tg-emoji'),
+    // A reply to the command itself preserves the rich player without leaving a separate emoji message.
+    replyTo: groupChat && (!cleanCommand || editable) ? m.id : undefined,
+    preferAnchor: groupChat && !cleanCommand && editable && markup.includes('<tg-emoji'),
     send: replyTo => bounded(render(markup,
       content => tg.sendRichMessage(peer, { content, ...options(replyTo) }),
       text => tg.sendText(peer, text, options(replyTo)), photo), 18000),
     anchor: async () => (await bounded(tg.sendText(peer, html(premiumIcon('MUSIC', emoji)),
       { threadId, silent: true, abortSignal: AbortSignal.timeout(2500) }), 2700)).id,
-    clean: id => tg.deleteMessagesById(m.chat.id, [id]),
+    clean: id => tg.deleteMessagesById(peer, [id]),
   });
 };
+const commandReply = (m: Message) => {
+  const cleanup = canCleanCommand(m, cfg.scope.cleanCommands);
+  let confirmed: number | undefined;
+  return {
+    reply: async (markup: string, editable = false, cover?: TrackPhoto) => {
+      const sent = await send(m, markup, editable, cover, cleanup);
+      confirmed = sent.id;
+      return sent;
+    },
+    finish: () => cleanup ? cleanHandledCommand(m.id, confirmed,
+      id => bounded(tg.deleteMessagesById(m.chat.inputPeer, [id]), 4500)) : Promise.resolve(),
+  };
+};
+type MusicReply = ReturnType<typeof commandReply>['reply'];
 const editPanel = (peer: Chat['inputPeer'], id: number, markup: string, photo?: TrackPhoto) => bounded(render(markup,
   richMessage => tg.editMessage({ chatId: peer, message: id, richMessage }),
   text => tg.editMessage({ chatId: peer, message: id, text }), photo), 14000);
@@ -96,7 +112,7 @@ const logPresence = chatLifecycleLogger(tg, cfg.scope.loggerId, me.username ?? u
 const presenceSeen = new PresenceDedupe();
 const absent = new Map<number, number>();
 const announce = startupAnnouncer(tg, cfg.scope.loggerId, me, authorized, emoji, {
-  ownerId: cfg.ownerId, emojiCount, revision, startedAt,
+  ownerId: cfg.ownerId, emojiCount, emojiFor, revision, startedAt,
 });
 type Panel = { peer: Chat['inputPeer']; id: number; queue?: boolean };
 const panels = new Map<number, Panel>();
@@ -146,7 +162,11 @@ async function sendMenu(m: Message, actor: User, action: 'start' | 'help' | 'sta
   const ctx = menuContext(m.chat, actor);
   const markup = action === 'start' ? homeCard(ctx, emoji, token) :
     action === 'status' ? statusCard(ctx, emoji, token) : helpForInput(emoji, ctx, arg, token);
-  try { menus.bind(token, (await send(m, markup, true)).id); }
+  const response = commandReply(m);
+  try {
+    menus.bind(token, (await response.reply(markup, true)).id);
+    await response.finish();
+  }
   catch { menus.discard(token); console.warn('A music menu could not be delivered.'); }
 }
 const progress = setInterval(() => {
@@ -231,13 +251,13 @@ const isPreview = (cmd: string): cmd is 'play' | 'search' | 'playlist' | 'vplay'
   ['play', 'search', 'playlist', 'vplay'].includes(cmd);
 
 const isControl = (op: string): op is Operation => ['pause', 'resume', 'skip', 'stop'].includes(op);
-async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, args: string) {
-  const status = async (heading: string, body: string) => { await send(m, info(heading, body, emoji)); };
-  const report = (markup: string) => send(m, markup).catch(() => {
+async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, args: string, reply: MusicReply) {
+  const status = async (heading: string, body: string) => { await reply(info(heading, body, emoji)); };
+  const report = (markup: string) => reply(markup).catch(() => {
     // An unconfirmed receipt is not a failed playback action. Never resend blindly.
     console.warn('A music result card could not be confirmed.');
   });
-  if (name === 'ping') { await send(m, botHealth(emoji, !!authorized, (performance.now() - boot) / 1000)); return; }
+  if (name === 'ping') { await reply(botHealth(emoji, !!authorized, (performance.now() - boot) / 1000)); return; }
   if (name === 'settings' || name === 'playmode') {
     if (name === 'playmode' && args) {
       const mode = args.toLowerCase();
@@ -245,7 +265,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
       if (!await isAdmin(tg, actor, chat)) { await status('Playback settings', 'Only a verified group admin can change who starts tracks.'); return; }
       settings.setMode(chat.id, mode);
     }
-    await send(m, requestMode(emoji, settings.mode(chat.id), name === 'playmode' && !!args));
+    await reply(requestMode(emoji, settings.mode(chat.id), name === 'playmode' && !!args));
     return;
   }
   if (name === 'lyrics') {
@@ -255,13 +275,13 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     if (current.run !== rooms.view(chat.id).run) {
       await status('Lyrics', 'The track changed during the lookup. Send /lyrics again.'); return;
     }
-    await send(m, card); return;
+    await reply(card); return;
   }
   if (name === 'now' || name === 'queue') {
     const before = rooms.view(chat.id);
     const cover = name === 'now' ? await covers.get(chat.id, chat.inputPeer, before.current) : undefined;
     const latest = rooms.view(chat.id);
-    const sent = await send(m, playerCard(latest, emoji, name === 'queue'), true, latest.run === before.run ? cover : undefined);
+    const sent = await reply(playerCard(latest, emoji, name === 'queue'), true, latest.run === before.run ? cover : undefined);
     if (name === 'now' && rooms.view(chat.id).current && rooms.view(chat.id).run === latest.run)
       keepRecent(panels, chat.id, { peer: chat.inputPeer, id: sent.id });
     return;
@@ -278,7 +298,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     await report(voteReceipt(emoji, live.current, result.count, result.skipped));
     return;
   }
-  if (name === 'loop' && !args) { await send(m, loopStatus(emoji, rooms.view(chat.id))); return; }
+  if (name === 'loop' && !args) { await reply(loopStatus(emoji, rooms.view(chat.id))); return; }
   if (name === 'loop' || name === 'shuffle' || name === 'remove' || name === 'clearqueue' ||
       name === 'seek' || name === 'reconnect') {
     const live = rooms.view(chat.id);
@@ -298,7 +318,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
         ok = !!live.interruption && await rooms.reconnect(chat.id, live.interruption);
       } else if (name === 'loop') {
         if (args !== 'off' && args !== 'track' && args !== 'queue') {
-          await send(m, loopStatus(emoji, live, true)); return;
+          await reply(loopStatus(emoji, live, true)); return;
         }
         ok = await rooms.change(chat.id, { type: 'loop', mode: args }, live.run ?? null);
       } else if (name === 'remove') {
@@ -346,7 +366,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
   if (blocked(chat.id)) { await status('One request at a time', 'A music request is already being prepared.'); return; }
   busy.add(chat.id);
   try {
-    const note = await send(m, info('Working on your request',
+    const note = await reply(info('Working on your request',
       name === 'search' ? 'Searching for matching tracks…' : 'Checking the requested source…', emoji), true);
     const show = (markup: string) => editPanel(chat.inputPeer, note.id, markup);
     let result: Awaited<ReturnType<Media['candidates']>>;
@@ -476,7 +496,8 @@ dispatcher.onNewMessage(filters.command(commandNames), m => {
     absent.delete(chat.id);
   }
   know(chat);
-  void handle(m, chat, actor, parsed.name, parsed.args).catch(() =>
+  const response = commandReply(m);
+  void handle(m, chat, actor, parsed.name, parsed.args, response.reply).then(response.finish).catch(() =>
     send(m, info('Request not completed', 'Check /now before retrying.', emoji)).catch(() => {
       console.warn('A group command failed and its error card could not be delivered.');
     }));

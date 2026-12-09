@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chatConfig, isMusicGroup } from '../dist/config/scope.js';
+import { makePalette } from '../dist/ui/emoji.js';
 import { startupAnnouncer } from '../dist/bot/startup.js';
 import { render, plainCard } from '../dist/ui/telegram-rich.js';
 
@@ -16,9 +17,10 @@ test('groups need no configuration, and the logger remains a separate exact dest
 });
 
 const destination = -1001234567890;
-const bot = { id: 7000012345, username: 'NextBot', displayName: 'Music <&>', isBot: true };
-const assistant = { id: 6000012345, username: 'VoiceAssistant', displayName: 'Voice User', isBot: false };
-const details = { ownerId: 5000012345, emojiCount: 1248, startedAt: new Date('2026-12-09T08:05:00Z'), revision: 'a'.repeat(40) };
+const bot = { id: 7000012345, username: 'NextBot', displayName: 'Music <&> ❤️', isBot: true };
+const assistant = { id: 6000012345, username: 'VoiceAssistant', displayName: 'Voice User 🥵 🌵', isBot: false };
+const details = { ownerId: 5000012345, emojiCount: 1248, startedAt: new Date('2026-12-09T08:05:00Z'), revision: 'a'.repeat(40),
+  emojiFor: makePalette({ '❤': { ids: ['1234'] }, '🥵': { ids: ['5678'] } }).emojiFor };
 const privateChat = { id: destination, chatType: 'supergroup', full: {}, raw: {}, inputPeer: 'verified-logger', isMember: true };
 
 test('exact private logger receives the detailed banner-free boot report once', async () => {
@@ -38,8 +40,8 @@ test('exact private logger receives the detailed banner-free boot report once', 
   assert.match(content, /<tg-emoji emoji-id="1234">/);
   assert.match(content, /href="https:\/\/t.me\/NextBot">@NextBot/);
   assert.match(content, /href="https:\/\/t.me\/VoiceAssistant">@VoiceAssistant/);
-  assert.match(content, /Music &lt;&amp;&gt;/);
-  assert.match(content, /Voice User/);
+  assert.match(content, /href="tg:\/\/user\?id=7000012345">Music &lt;&amp;&gt; <tg-emoji emoji-id="1234">❤️<\/tg-emoji><\/a>/);
+  assert.match(content, /href="tg:\/\/user\?id=6000012345">Voice User <tg-emoji emoji-id="5678">🥵<\/tg-emoji> 🌵<\/a>/);
   assert.match(content, /<td>7000012345<\/td>/);
   assert.match(content, /<td>6000012345<\/td>/);
   assert.match(content, /tg:\/\/user\?id=5000012345/);

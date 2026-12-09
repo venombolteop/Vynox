@@ -10,6 +10,7 @@ export const standard = {
 } as const;
 export type Icon = keyof typeof standard;
 type Entry = Readonly<{ glyph: string; id: string }>;
+export type EmojiLookup = (glyph: string) => string | undefined;
 export type EmojiPalette = Readonly<Partial<Record<Icon, string | Entry>>>;
 const aliases: Partial<Record<Icon, readonly string[]>> = {
   MUSIC: ['🎵', '🎶', '🎼'], PAUSE: ['⏯', '⏸️'], PLAY: ['⏯', '🎵'], SKIP: ['⏩', '⏭️'],
@@ -29,7 +30,7 @@ export const validEmojiId = (id: unknown): id is string =>
   typeof id === 'string' && /^[1-9]\d{0,18}$/.test(id) && BigInt(id) <= 9223372036854775807n;
 const bytes = 8 * 1024 * 1024;
 
-export function makePalette(raw: unknown, explicit: EmojiPalette = {}): { palette: EmojiPalette; entries: number } {
+export function makePalette(raw: unknown, explicit: EmojiPalette = {}): { palette: EmojiPalette; entries: number; emojiFor: EmojiLookup } {
   const db = new Map<string, Entry>();
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     for (const [glyph, entry] of Object.entries(raw).slice(0, 10_000)) {
@@ -48,7 +49,7 @@ export function makePalette(raw: unknown, explicit: EmojiPalette = {}): { palett
     const selected = validEmojiId(manual) ? manual : exact ?? nearby;
     if (selected) palette[role] = selected;
   }
-  return { entries: db.size, palette: Object.freeze(palette) };
+  return { entries: db.size, palette: Object.freeze(palette), emojiFor: glyph => db.get(key(glyph))?.id };
 }
 
 export async function readEmojiCatalog(path: string | undefined): Promise<unknown> {
