@@ -25,7 +25,8 @@ case "${1:-}" in
     [[ $(git -C "$repo" remote get-url origin) == "$source" ]] || exit 21
     # Only this configured upstream and branch. No arguments from Telegram.
     export GIT_TERMINAL_PROMPT=0
-    git -C "$repo" fetch --no-tags "$source" +refs/heads/main:refs/remotes/origin/main >&2
+    export GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=8 -o ServerAliveCountMax=2'
+    timeout 50s git -C "$repo" fetch --no-tags "$source" +refs/heads/main:refs/remotes/origin/main >&2
     next=$(revision)
     if prev=$(current); then
       git -C "$repo" merge-base --is-ancestor "$prev" "$next" || {

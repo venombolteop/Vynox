@@ -111,6 +111,15 @@ const busy = new Set<number>();
 const busyLimit = 16;
 const blocked = (chatId: number) => busy.has(chatId) || busy.size >= busyLimit;
 let requestingUpdate = false;
+const autoUpdate = cfg.autoUpdate && authorized && revision ? setInterval(() => {
+  if (requestingUpdate || busy.size || rooms.occupied() || shutdown.signal.aborted) return;
+  requestingUpdate = true;
+  void updater.autoRequest(revision, () => busy.size > 0 || rooms.occupied() || shutdown.signal.aborted)
+    .then(state => { if (state === 'queued') console.log('Automatic Next update queued while idle.'); })
+    .catch(() => console.warn('Automatic Next update check failed.'))
+    .finally(() => { requestingUpdate = false; });
+}, 60_000) : undefined;
+autoUpdate?.unref();
 type Selection = { group: number; actor: number; messageId?: number; tracks: Track[]; expires: number };
 const selections = new Map<string, Selection>();
 const expire = () => {
@@ -373,6 +382,7 @@ async function close() {
   if (shutdown.signal.aborted) return;
   shutdown.abort();
   clearInterval(progress);
+  clearInterval(autoUpdate);
   await rooms.close();
   settings.close();
   await Promise.allSettled([tg.destroy(), assistant.destroy()]);

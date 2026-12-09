@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the private VenomMusic Next main ref without restarting
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/venommusic-next-update check
+TimeoutStartSec=70s
+UMask=0027
+PrivateTmp=yes

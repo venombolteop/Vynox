@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { deployedRevision, markReady, ownerScope, parseUpdateStatus, Updater } from '../dist/modules/update/controller.js';
+import { deployedRevision, markReady, ownerScope, parseCandidate, parseUpdateStatus, Updater } from '../dist/modules/update/controller.js';
 
 const sender = { type: 'user', id: 42, isBot: false };
 const dm = ownerScope({ chat: { type: 'user', id: 42 }, sender }, () => false);
@@ -145,6 +145,11 @@ test('host coordinator promotes only ready SHA/PID and rolls back a failed relea
       await writeFile(file, fixtureScript);
       const env = { PATH: process.env.PATH, MOCK_ROOT: root, MOCK_NEXT: next, MOCK_GOOD: good ? 'yes' : 'no',
         MOCK_UID: String(process.getuid()) };
+      await rm(join(root, 'queue', 'request'));
+      execFileSync('bash', [file, 'check'], { env, stdio: 'pipe' });
+      assert.equal(parseCandidate(await readFile(join(root, 'available'), 'utf8')), next);
+      await assert.rejects(readFile(join(root, 'restarts')), { code: 'ENOENT' });
+      await writeFile(join(root, 'queue', 'request'), '');
       if (good) execFileSync('bash', [file], { env, stdio: 'pipe' });
       else assert.throws(() => execFileSync('bash', [file], { env, stdio: 'pipe' }), { status: 16 });
       const status = parseUpdateStatus(await readFile(join(root, 'status'), 'utf8'));
@@ -152,6 +157,28 @@ test('host coordinator promotes only ready SHA/PID and rolls back a failed relea
       assert.equal(await readFile(join(root, 'current'), 'utf8'), good ? next : old);
       assert.equal(await readFile(join(root, 'restarts'), 'utf8'), good ? next + '\n' : next + '\n' + old + '\n');
       await assert.rejects(readFile(join(root, 'queue', 'request')), { code: 'ENOENT' });
+      execFileSync('bash', [file, 'check'], { env, stdio: 'pipe' });
+      await assert.rejects(readFile(join(root, 'available')), { code: 'ENOENT' });
+      assert.equal(await readFile(join(root, 'restarts'), 'utf8'), good ? next + '\n' : next + '\n' + old + '\n');
     } finally { await rm(root, { recursive: true, force: true }); }
   }
+});
+
+
+test('automatic updates queue only a fresh changed revision while idle, never a known failed version', async () => {
+  await fixture(async (root, u) => {
+    const candidate = 'b'.repeat(40);
+    const available = (rev, age = 0) => writeFile(join(root, 'available'), 'v1\n' + (at - age) / 1000 + '\n' + rev + '\n');
+    await available(candidate, 13 * 60_000);
+    assert.equal(await u.autoRequest(revision, () => false), undefined);
+    await available(revision);
+    assert.equal(await u.autoRequest(revision, () => false), undefined);
+    await available(candidate);
+    assert.equal(await u.autoRequest(revision, () => true), undefined);
+    await writeFile(join(root, 'status'), 'v1\nrolled-back\n' + at / 1000 + '\n' + candidate + '\n');
+    assert.equal(await u.autoRequest(revision, () => false), undefined);
+    await available('c'.repeat(40));
+    assert.equal(await u.autoRequest(revision, () => false), 'queued');
+    assert.equal(await u.autoRequest(revision, () => false), undefined);
+  });
 });

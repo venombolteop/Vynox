@@ -41,10 +41,37 @@ ready() {
   return 1
 }
 exec 9>>"$root/lock"
-flock -n 9 || exit 0
+case "${1:-}" in
+  check) flock -n 9 || exit 0 ;;
+  '') flock -w 65 9 || exit 19 ;;
+  *) exit 17 ;;
+esac
 old=$(as_builder current 2>/dev/null || true)
 if [[ -z $old && ( -L /var/lib/venommusic-next-build/current || -e /var/lib/venommusic-next-build/current ) ]]; then status recovery-needed; exit 11; fi
 if [[ -n $old ]] && ! is_sha "$old"; then exit 11; fi
+if [[ ${1:-} == check ]]; then
+  # Polling only records availability. No build, activation or restart in this branch.
+  if [[ -z $old || -e $request || -L $request ]]; then exit 0; fi
+  if ! candidate=$(as_builder fetch) || ! is_sha "$candidate"; then
+    rm -f -- "$root/available"
+    exit 0
+  fi
+  verdict=()
+  if [[ -f $root/status && ! -L $root/status ]]; then mapfile -t verdict < "$root/status"; fi
+  if [[ $candidate == "$old" ]] ||
+     [[ ${verdict[0]:-} == v1 && ${verdict[3]:-} == "$candidate" && ${verdict[1]:-} =~ ^(failed|rolled-back|recovery-needed)$ ]]; then
+    rm -f -- "$root/available"
+    exit 0
+  fi
+  tmp=$(mktemp "$root/.available.XXXXXXXX")
+  trap 'rm -f -- "$tmp"' EXIT
+  printf 'v1\n%s\n%s\n' "$(date +%s)" "$candidate" > "$tmp"
+  chown root:"$runtime" "$tmp"
+  chmod 0640 "$tmp"
+  mv -Tf -- "$tmp" "$root/available"
+  exit 0
+fi
+
 if [[ -e $request || -L $request ]]; then
   if [[ ! -f $request || -L $request || $(stat -c %u -- "$request") != "$(id -u "$runtime")" ]]; then
     rm -f -- "$request"
@@ -58,6 +85,7 @@ elif [[ -n $old ]]; then
   exit 0
 fi
 trap 'rm -f -- "$request"' EXIT
+rm -f -- "$root/available"
 status building
 if ! next=$(as_builder fetch) || ! is_sha "$next"; then status failed; exit 13; fi
 if [[ $next == "$old" ]]; then status unchanged "$next"; exit 0; fi

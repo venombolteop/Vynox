@@ -68,6 +68,12 @@ export function parseUpdateStatus(data: string | undefined, clock = Date.now()) 
   if (age < -60_000 || age > 30 * 86_400_000) return;
   return { phase: m[1] as Phase, revision: m[3] === '-' ? undefined : m[3], age };
 }
+export function parseCandidate(data: string | undefined, clock = Date.now()) {
+  const match = /^v1\n([1-9][0-9]{8,11})\n([0-9a-f]{40})\n$/.exec(data ?? '');
+  if (!match) return;
+  const age = clock - Number(match[1]) * 1000;
+  return age < -60_000 || age > 12 * 60_000 ? undefined : match[2];
+}
 export class Updater {
   private requesting = false;
   constructor(private readonly owner: number | undefined, private readonly enabled: boolean,
@@ -98,6 +104,14 @@ export class Updater {
     } catch (error) {
       return (error as { code?: string }).code === 'EEXIST' ? 'busy' : 'unavailable';
     } finally { this.requesting = false; }
+  }
+  async autoRequest(revision: string | undefined, occupied: () => boolean): Promise<Result | undefined> {
+    if (!this.owner || !revision || !sha.test(revision) || occupied() || !await this.attached() || await this.waiting()) return;
+    const candidate = parseCandidate(await safeRead(join(this.root, 'available'), 96), this.clock());
+    if (!candidate || revision === candidate) return;
+    const last = parseUpdateStatus(await safeRead(join(this.root, 'status'), 128), this.clock());
+    if (last?.revision === candidate && ['failed', 'rolled-back', 'recovery-needed'].includes(last.phase)) return;
+    return this.request({ mode: 'dm', userId: this.owner, allowedChat: true }, '', occupied);
   }
   async status(scope: Scope | undefined, revision?: string, args = '') {
     if (!this.isOwner(scope)) return;

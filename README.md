@@ -66,7 +66,7 @@ Groups are open by default; the optional allowlist restricts access. `/start`, `
 
 ## Owner-only updates
 
-On the isolated systemd deployment, the owner can run `/update` and `/updatestatus` in DM or an allowed test group. Install the [Next-only systemd updater](docs/update.md) once. The bot has no sudo or Git credentials, refuses updates during playback, and never restarts original VenomMusic.
+On the isolated systemd deployment, the owner can run `/update` and `/updatestatus` in DM or an allowed test group. Install the [Next-only systemd updater](docs/update.md) once. The bot has no sudo or Git credentials, refuses updates during playback, and never restarts original VenomMusic. Enable the optional automatic checker to update only while idle.
 
 ## Premium emoji catalogue
 

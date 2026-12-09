@@ -54,6 +54,20 @@ Install Node.js 24, Git, FFmpeg, Bash, util-linux, OpenSSH client and systemd. T
    sudo systemctl enable venommusic-next.service
    ```
 
+### Enable automatic checks
+
+If you want Next to update itself, put `VM_AUTO_UPDATE=1` in `/etc/venommusic-next.env`. Install the **latest** helper files first (this adds the read-only `check` mode), install the check service/timer, then restart only Next to reload its config. Do this while playback is idle.
+
+```sh
+sudo install -o root -g root -m 0755 deploy/update/venommusic-next-build deploy/update/venommusic-next-update /usr/local/libexec/
+sudo install -o root -g root -m 0644 deploy/update/venommusic-next-update-check.service deploy/update/venommusic-next-update-check.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now venommusic-next-update-check.timer
+sudo systemctl restart venommusic-next.service
+```
+
+Systemd checks the fixed private main branch roughly every five minutes. The check itself cannot restart the bot. Next reads the result and queues the normal update only when its bot/assistant is healthy and there is no current, queued, or interrupted playback to preserve. After a build or readiness failure, automatic checks do not retry that same revision. A newer main commit or a manual owner `/update` can try again. To stop automatic updates, disable the timer or set `VM_AUTO_UPDATE=0` and restart Next; manual `/update` can stay enabled.
+
 Use `/updatestatus` in the bot's DM to see which release is running. Only the owner can request `/update`, in their DM or in a configured test group. Active, queued or interrupted playback blocks an update; let it finish or use `/stop` first. A queued update blocks new music requests until it finishes. Queue/rollback does not update the separately operated media API. The bot remains on the old release if build/tests fail. This mechanism is not wired to Docker or other hosting providers.
 
 Troubleshoot from the host without printing credentials:
