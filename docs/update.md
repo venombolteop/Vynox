@@ -14,11 +14,11 @@ If the running **Next** unit uses `User=ubuntu` and `WorkingDirectory=/home/ubun
   installer=$(mktemp)
   trap 'rm -f -- "$installer"' EXIT
   git show refs/remotes/origin/main:deploy/update/migrate-standalone > "$installer"
-  sudo bash "$installer"
+  (cd / && sudo bash "$installer")
 )
 ```
 
-The installer may pause for a **read-only deploy key** to be added to the private repository. If your logged-in GitHub CLI can add it, that step is automatic. Otherwise use the printed public key (leave **Allow write access** unchecked) and press Enter in the same terminal. It does not need a bot token, API hash, or a fresh Telegram session from you. Once it reports Telegram readiness, use `/updatestatus` and `/update` from the configured owner account. If preflight refuses a different layout or confirms the old service was restored, collect the displayed error, not the credentials.
+The installer may pause for a **read-only deploy key** to be added to the private repository. If your logged-in GitHub CLI can add it, that step is automatic. Otherwise use the printed public key (leave **Allow write access** unchecked) and press Enter in the same terminal. It does not need a bot token, API hash, or a fresh Telegram session from you. Once it reports Telegram readiness, use `/updatestatus` and `/update` from the configured owner account. If preflight refuses a different layout or confirms the old service was restored, collect the displayed error, not the credentials. A GitHub failure now shows the underlying Git/SSH error; if the deploy key already works, do not add another one.
 
 ## One-time setup on the Next test VPS
 

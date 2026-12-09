@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parseEnv } from 'node:util';
 import { captureStandalone, encodeEnvironment } from '../deploy/update/capture-standalone.mjs';
@@ -41,4 +43,26 @@ test('installer syntax and staging keep Node pin, unprivileged builder and stand
   assert.match(code,/Restoring the previous standalone service/);
   assert.match(code,/systemctl is-active --quiet "\$watcher"/);
   assert.doesNotMatch(code,/--allow-write|NOPASSWD|sudoers/);
+});
+
+test('the exact Git preflight changes into the builder directory and preserves SSH errors', () => {
+  const code = readFileSync(new URL('../deploy/update/migrate-standalone', import.meta.url), 'utf8');
+  const functions = code.slice(code.indexOf('git_as_builder()'), code.indexOf('git_ok='));
+  const cwd = mkdtempSync(join(tmpdir(), 'vm-migration-old-'));
+  const work = mkdtempSync(join(tmpdir(), 'vm-migration-builder-'));
+  try {
+    const command = [
+      'set -eu',
+      'work="$1"; tmp="$2"; builder=mock; home=/home/mock; key=/mock/key; nodeRoot=/mock/node; src=git@github.com:test/repo.git',
+      'runuser() { printf "%s\n" "$PWD" >&2; printf "%s\n" "Git transport failed" >&2; return 42; }',
+      functions,
+      'if verify_git; then exit 99; fi',
+      'if needs_deploy_key; then exit 98; fi',
+      'cat "$tmp/git-ssh.err"',
+    ].join('\n');
+    const output=execFileSync('bash',['-c',command,'bash',work,cwd],{cwd,encoding:'utf8'});
+    assert.equal(output.trim(),work+'\nGit transport failed');
+  } finally {
+    for (const dir of [cwd,work]) rmSync(dir,{recursive:true,force:true});
+  }
 });

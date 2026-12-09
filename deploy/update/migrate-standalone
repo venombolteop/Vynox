@@ -122,25 +122,47 @@ printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UO
 install -d -o root -g root -m 0755 "$nodeRoot"
 install -o root -g root -m 0644 "$tmp/github_hosts" "$nodeRoot/github-known_hosts"
 install -d -o "$builder" -g "$runtime" -m 0750 "$work"
-git_as_builder() {
-  runuser -u "$builder" -- env -i HOME="$home" PATH=/usr/bin:/bin GIT_TERMINAL_PROMPT=0 \
+git_as_builder() (
+  # Don't give Git an inherited cwd in ubuntu's private checkout; the
+  # dedicated builder must always start in its own accessible directory.
+  cd -- "$work"
+  runuser -u "$builder" -- env -i HOME="$home" USER="$builder" LOGNAME="$builder" PATH=/usr/bin:/bin GIT_TERMINAL_PROMPT=0 \
     GIT_SSH_COMMAND="ssh -F /dev/null -i $key -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=8 -o HostKeyAlgorithms=ssh-ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$nodeRoot/github-known_hosts" \
     git "$@"
+)
+verify_git() { git_as_builder ls-remote --exit-code "$src" refs/heads/main >/dev/null 2>"$tmp/git-ssh.err"; }
+show_git_failure() {
+  echo 'GitHub connection detail:' >&2
+  tail -n 8 -- "$tmp/git-ssh.err" >&2
 }
-verify_git() { git_as_builder ls-remote --exit-code "$src" refs/heads/main >/dev/null 2>&1; }
-if ! verify_git; then
+needs_deploy_key() {
+  grep -Eiq 'Permission denied \(publickey\)|Repository not found|does not appear to be a git repository' "$tmp/git-ssh.err"
+}
+git_ok=0
+if verify_git; then
+  git_ok=1
+else
+  if ! needs_deploy_key; then
+    show_git_failure
+    die 'Git or SSH failed before key verification. Existing bot was not stopped.'
+  fi
   cp -- "$key.pub" "$tmp/deploy-key.pub"
   chmod 0644 "$tmp/deploy-key.pub"
   if command -v gh >/dev/null && runuser -u ubuntu -- gh auth status --hostname github.com >/dev/null 2>&1; then
     runuser -u ubuntu -- gh repo deploy-key add "$tmp/deploy-key.pub" \
       --repo venombolteop/VenomMusic-Next --title "VenomMusic Next updater $(hostname -s)" || true
+    if verify_git; then git_ok=1; fi
   fi
 fi
-if ! verify_git; then
+if (( ! git_ok )); then
+  show_git_failure
+  if ! needs_deploy_key; then
+    die 'Git or SSH failed before key verification. Existing bot was not stopped.'
+  fi
   printf '\nAdd the following PUBLIC key at https://github.com/venombolteop/VenomMusic-Next/settings/keys\nLeave Allow write access unchecked, then press Enter here.\n'
   cat -- "$key.pub"
   read -r </dev/tty || die 'No terminal available to finish deploy-key activation.'
-  verify_git || die 'The updater still cannot fetch private main. Existing bot was not stopped.'
+  verify_git || { show_git_failure; die 'The updater still cannot fetch private main. Existing bot was not stopped.'; }
 fi
 if [[ ! -d $work/repo/.git ]]; then git_as_builder clone "$src" "$work/repo"; fi
 install -d -o root -g root -m 0755 "$nodeRoot/bin" "$nodeRoot/lib/node_modules" "$lib"
@@ -153,7 +175,7 @@ sed "s|^export PATH=.*|export PATH=$nodeRoot/bin:/usr/bin:/bin|; s|^    export G
   "$tmp/deploy/update/venommusic-next-build" > "$tmp/build"
 install -o root -g root -m 0755 "$tmp/build" "$lib/venommusic-next-build"
 install -o root -g root -m 0755 "$tmp/deploy/update/venommusic-next-update" "$lib/venommusic-next-update"
-as_builder() { runuser -u "$builder" -- env -i HOME="$home" PATH="$nodeRoot/bin:/usr/bin:/bin" "$lib/venommusic-next-build" "$@"; }
+as_builder() ( cd -- "$work"; runuser -u "$builder" -- env -i HOME="$home" USER="$builder" LOGNAME="$builder" PATH="$nodeRoot/bin:/usr/bin:/bin" "$lib/venommusic-next-build" "$@"; )
 sha=$(as_builder fetch)
 [[ $sha =~ ^[0-9a-f]{40}$ ]] || die 'Invalid fetched revision.'
 as_builder build "$sha"
