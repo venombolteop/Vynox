@@ -9,14 +9,17 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "check": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --test test/*.test.mjs",
+    "test": "npm run build && node --test test/*.test.mjs test/pampa/*.test.mjs",
     "start": "node --env-file-if-exists=.env dist/bot/index.js",
     "assistant:login": "node --env-file-if-exists=.env dist/tools/login.js",
     "smoke:native": "node scripts/smoke-native.mjs"
   },
   "dependencies": {
-    "@mtcute/node": "0.32.9",
+    "@fontsource/noto-sans": "5.3.1",
+    "@fontsource/noto-sans-devanagari": "5.3.2",
     "@mtcute/dispatcher": "0.32.9",
+    "@mtcute/node": "0.32.9",
+    "@napi-rs/canvas": "1.2.1",
     "ntgcalls": "3.0.7"
   },
   "devDependencies": {

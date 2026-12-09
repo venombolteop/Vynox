@@ -54,18 +54,22 @@ export function makePalette(raw: unknown, explicit: EmojiPalette = {}): { palett
   return { entries: db.size, palette: Object.freeze(palette) };
 }
 
-export async function loadEmojiPalette(path: string | undefined, explicit: EmojiPalette = {}) {
+export async function readEmojiCatalog(path: string | undefined): Promise<unknown> {
   let file;
   try {
     file = await open(resolve(path || 'smart_emoji_db.json'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const size = await file.stat();
-    if (!size.isFile() || size.size < 2 || size.size > bytes) return makePalette(undefined, explicit);
+    if (!size.isFile() || size.size < 2 || size.size > bytes) return undefined;
     const data = Buffer.alloc(size.size + 1);
     const read = await file.read(data, 0, data.length, 0);
-    if (read.bytesRead !== size.size) return makePalette(undefined, explicit);
-    return makePalette(JSON.parse(data.subarray(0, read.bytesRead).toString('utf8')) as unknown, explicit);
-  } catch { return makePalette(undefined, explicit); }
+    if (read.bytesRead !== size.size) return undefined;
+    return JSON.parse(data.subarray(0, read.bytesRead).toString('utf8')) as unknown;
+  } catch { return undefined; }
   finally { await file?.close().catch(() => {}); }
+}
+
+export async function loadEmojiPalette(path: string | undefined, explicit: EmojiPalette = {}) {
+  return makePalette(await readEmojiCatalog(path), explicit);
 }
 
 export function premiumIcon(role: Icon, palette: EmojiPalette = {}) {

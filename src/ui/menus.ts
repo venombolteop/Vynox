@@ -29,7 +29,7 @@ const pages = {
       ['Auto-update', 'Checks main and applies changes only when no playback or queue is active.']] },
 } as const satisfies Record<string, { label: string; icon: Icon; description: string; commands: readonly (readonly [string, string])[] }>;
 type Topic = keyof typeof pages;
-export type MenuPage = Topic | 'home' | 'help' | 'status';
+export type MenuPage = Topic | 'home' | 'help' | 'status' | 'grouphelp';
 export type MenuContext = {
   botUsername?: string; assistantOnline: boolean; mediaConfigured: boolean; owner: boolean; inGroup: boolean;
   queue?: { upcoming: number; playing: boolean; paused: boolean; interrupted: boolean };
@@ -44,7 +44,7 @@ const aliases: Readonly<Record<string, Topic>> = {
   owner: 'owner', update: 'owner', updatestatus: 'owner',
 };
 export const validPage = (value: string): value is MenuPage =>
-  value === 'home' || value === 'help' || value === 'status' || Object.hasOwn(pages, value);
+  value === 'home' || value === 'help' || value === 'status' || value === 'grouphelp' || Object.hasOwn(pages, value);
 export function helpTopic(value: string, owner: boolean): Topic | undefined {
   const key = value.trim().replace(/^\//, '').toLowerCase().split(/\s+/, 1)[0] ?? '';
   const topic = Object.hasOwn(aliases, key) ? aliases[key] : undefined;
@@ -66,12 +66,13 @@ export function statusCard(ctx: MenuContext, ids: EmojiPalette, token?: string) 
 }
 export function homeCard(ctx: MenuContext, ids: EmojiPalette, token: string) {
   const bot = username(ctx.botUsername);
-  return title('VenomMusic Next', ids, 'MUSIC') + quote('Music for your Telegram Voice Chat', ids, 'PLAY') +
+  return title('VenomMusic Next', ids, 'MUSIC') + quote('Voice Chat music and Telegram group tools', ids, 'PLAY') +
     table([
       ['Start', ctx.inGroup ? 'Open Voice Chat and send ' + code('/play <song>') : 'Add the bot and playback assistant to your group.', 'PLAY'],
       ['Assistant', ctx.assistantOnline ? 'Online' : 'Offline · music is not available yet', ctx.assistantOnline ? 'OK' : 'WARN'],
-      ['Help', 'Find commands by topic with ' + code('/help') + '.', 'HELP'],
-    ], ids) + buttonRow([nav(token,'help','Music Help','HELP'), nav(token,'status','Status','STATUS')], ids) +
+      ['Help', 'Music: ' + code('/help') + ' · Group tools: ' + code('/grouphelp') + '.', 'HELP'],
+    ], ids) + buttonRow([nav(token,'help','Music Help','HELP'), nav(token,'grouphelp','Group Tools','GROUP')], ids) +
+    buttonRow([nav(token,'status','Status','STATUS')], ids) +
     (!ctx.inGroup && bot ? buttonRow([{ text: 'Add to Group', icon: 'GROUP', url: `https://t.me/${bot}?startgroup=music` }], ids) : '');
 }
 export function helpCard(ids: EmojiPalette, ctx?: MenuContext, token?: string, topic?: Topic, notFound = false) {
@@ -86,7 +87,7 @@ export function helpCard(ids: EmojiPalette, ctx?: MenuContext, token?: string, t
         ['Playback Controls', code('/help seek'), 'SETTINGS'], ['Sources & Lyrics', code('/help lyrics'), 'LYRICS'],
         ['Group Settings', code('/help settings'), 'GROUP'], ...(ctx?.owner ? [['Owner Tools', code('/help update'), 'UPDATE'] as const] : [])], ids,
       ['TOPIC', 'SHORTCUT']) +
-      (token ? navRows.join('') + buttonRow([nav(token,'home','Home','HOME'),nav(token,'status','Status','STATUS')], ids) : '');
+      (token ? navRows.join('') + buttonRow([nav(token,'home','Home','HOME'),nav(token,'grouphelp','Group Tools','GROUP')], ids) : '');
   }
   const item = pages[topic];
   const page = list.indexOf(topic);
@@ -100,5 +101,5 @@ export function helpCard(ids: EmojiPalette, ctx?: MenuContext, token?: string, t
 }
 export function menuCard(page: MenuPage, ctx: MenuContext, ids: EmojiPalette, token: string) {
   return page === 'home' ? homeCard(ctx, ids, token) : page === 'status' ? statusCard(ctx, ids, token) :
-    helpCard(ids, ctx, token, page === 'help' ? undefined : page);
+    helpCard(ids, ctx, token, page === 'help' || page === 'grouphelp' ? undefined : page);
 }

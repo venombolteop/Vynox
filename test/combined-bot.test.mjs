@@ -1,0 +1,78 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Dispatcher, filters } from '@mtcute/dispatcher';
+import { PeersIndex } from '@mtcute/core';
+import { installPampa, pampaCommands } from '../dist/modules/pampa/install.js';
+import { commands } from '../dist/modules/music/access.js';
+
+test('Pampa and music command sets do not compete for the same update or start routes', () => {
+  assert.equal(new Set(pampaCommands).size, pampaCommands.length);
+  assert.deepEqual(pampaCommands.filter(cmd => [...commands, 'update','updatestatus'].includes(cmd)), []);
+  for (const cmd of ['grouphelp','groupsettings','ban','setlog','filter','karma','afk','moment','packkang','emojipackkang','logs'])
+    assert.ok(pampaCommands.includes(cmd), cmd);
+});
+
+test('one mtcute dispatcher routes music, Pampa commands, and callbacks with isolated scoped storage', async (t) => {
+  const stateDir = await mkdtemp(join(tmpdir(), 'venom-combined-'));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const user = { _: 'user', id: 72, firstName: 'Test Member', accessHash: 123n };
+  const group = { _: 'chat', id: 123, title: 'Test Group' };
+  const peers = PeersIndex.from({ users: [user], chats: [group, { ...group, id: 456 }] });
+  const events = [];
+  let queued = false;
+  const eventBus = { add() {}, remove() {} };
+  const tg = { onUpdate: eventBus, onRawUpdate: eventBus, storage: { self: {getCached: () => ({ isBot:true, usernames:['TestBot'] })} },
+    async sendText() {return { id: 89 };},
+    async deleteMessagesById() {},
+    async sendRichMessage(_peer, options) { events.push(options); return { id: 90 }; },
+    async editMessage(options) { events.push(options); return { id: 90 }; },
+    async answerCallbackQuery() {} };
+  const dispatcher = Dispatcher.for(tg);
+  const pampa = await installPampa({ tg, dispatcher, stateDir, self: { id: 999, username: 'TestBot' },
+    allows: id => id === -123, updating: async () => queued,
+    emojiCatalog: {'📚': {ids:['6321228382583397177']}}, updateStatus: async () => 'Not configured.' });
+  t.after(() => pampa.stop());
+  dispatcher.onNewMessage(filters.command([...commands]), message => { events.push(message.command[0]); });
+  dispatcher.onCallbackQuery(query => query.dataStr.startsWith('vmnav:'), () => { events.push('music button'); });
+  const message = (text, peerId) => dispatcher.dispatchUpdateNow({name:'new_message', data:{_peers:peers, raw:{
+    _:'message', id:231, date:Math.floor(Date.now()/1000), message:text, fromId: {_: 'peerUser',userId:72}, peerId,
+  }}});
+  await message('/play sample', {_: 'peerChat',chatId:123});
+  assert.deepEqual(events.splice(0), ['play']);
+  await message('/grouphelp ban', {_: 'peerUser',userId:72});
+  assert.equal(events.length, 1);
+  assert.equal(events[0].replyTo, undefined);
+  assert.match(events[0].content.content, /tg-emoji[^>]+6321228382583397177/);
+  assert.match(events[0].content.content, /\/ban/);
+  events.length = 0;
+  await message('/grouphelp ban', {_: 'peerChat',chatId:123});
+  assert.equal(events.length, 1);
+  assert.equal(events[0].replyTo, 89);
+  events.length = 0;
+  await message('/grouphelp', {_: 'peerChat',chatId:456});
+  await message('/grouphelp@otherbot', {_: 'peerChat',chatId:123});
+  assert.equal(events.length, 0);
+  const tap = data => dispatcher.dispatchUpdateNow({ name: 'callback_query', data: { _peers: peers, raw: {
+    _: 'updateBotCallbackQuery', queryId: 1n, userId: 72, peer: { _: 'peerUser', userId: 72 },
+    msgId: 90, chatInstance: 1n, data: Buffer.from(data),
+  } } });
+  await tap('vmnav:synthetic');
+  assert.deepEqual(events.splice(0), ['music button']);
+  await tap('pampa:help:module:mute');
+  assert.equal(events.length, 1);
+  assert.equal(events[0].message, 90);
+  events.length = 0;
+  await pampa.editHelp({chat:{inputPeer:{_: 'inputPeerUser',userId:72}},messageId:90});
+  assert.equal(events.length,1);
+  assert.match(events[0].richMessage.content, /pampa:help:module:/);
+  assert.equal(events[0].message, 90);
+  events.length = 0;
+  queued = true;
+  await message('/stats', {_: 'peerUser',userId:72});
+  assert.equal(events.length, 0);
+  assert.equal(pampa.occupied(), false);
+  assert.ok((await readdir(join(stateDir,'bot-999-community'))).includes('group-state.sqlite'));
+});

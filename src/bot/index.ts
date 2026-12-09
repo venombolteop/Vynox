@@ -16,14 +16,17 @@ import { deployedRevision, markReady, ownerScope, updateCard, Updater } from '..
 import { Settings } from '../modules/settings/store.js';
 import { currentLyrics } from '../modules/lyrics/view.js';
 import { editableReply, render } from '../ui/telegram-rich.js';
-import { loadEmojiPalette, premiumIcon } from '../ui/emoji.js';
+import { makePalette, readEmojiCatalog, premiumIcon } from '../ui/emoji.js';
 import { info, playerCard, searchCard } from '../ui/cards.js';
 import { homeCard, helpCard, menuCard, helpTopic, statusCard, type MenuContext } from '../ui/menus.js';
 import { MenuSessions } from '../modules/menu/sessions.js';
 
+import { installPampa } from '../modules/pampa/install.js';
+
 process.umask(0o077);
 const cfg = config();
-const { palette: emoji, entries: emojiCount } = await loadEmojiPalette(cfg.emojiFile, cfg.emoji);
+const emojiCatalog = await readEmojiCatalog(cfg.emojiFile);
+const { palette: emoji, entries: emojiCount } = makePalette(emojiCatalog, cfg.emoji);
 const updater = new Updater(cfg.ownerId, cfg.enableUpdates);
 const revision = await deployedRevision();
 if (!cfg.botToken || !/^\d+:[A-Za-z0-9_-]{25,}$/.test(cfg.botToken)) throw new Error('Set a dedicated VM_BOT_TOKEN.');
@@ -135,10 +138,22 @@ const busy = new Set<number>();
 const busyLimit = 16;
 const blocked = (chatId: number) => busy.has(chatId) || busy.size >= busyLimit;
 let requestingUpdate = false;
+const pampa = await installPampa({
+  tg, dispatcher, self: me, stateDir: cfg.stateDir, allows: cfg.scope.allows, owner: cfg.ownerId,
+  emojiCatalog, updating: async () => requestingUpdate || await updater.waiting() || requestingUpdate,
+  updateStatus: async () => (await updater.status(cfg.ownerId
+    ? { mode: 'dm', userId: cfg.ownerId, allowedChat: true } : undefined, revision)) ?? 'Updater status unavailable.',
+}).catch(async () => {
+  clearInterval(progress);
+  settings.close();
+  await Promise.allSettled([tg.destroy(), assistant.destroy()]);
+  throw new Error('Could not initialize community storage.');
+});
+const occupied = () => busy.size > 0 || rooms.occupied() || pampa.occupied();
 const autoUpdate = cfg.autoUpdate && authorized && revision ? setInterval(() => {
-  if (requestingUpdate || busy.size || rooms.occupied() || shutdown.signal.aborted) return;
+  if (requestingUpdate || occupied() || shutdown.signal.aborted) return;
   requestingUpdate = true;
-  void updater.autoRequest(revision, () => busy.size > 0 || rooms.occupied() || shutdown.signal.aborted)
+  void updater.autoRequest(revision, () => occupied() || shutdown.signal.aborted)
     .then(state => { if (state === 'queued') console.log('Automatic Next update queued while idle.'); })
     .catch(() => console.warn('Automatic Next update check failed.'))
     .finally(() => { requestingUpdate = false; });
@@ -305,7 +320,8 @@ dispatcher.onNewMessage(filters.command(['update', 'updatestatus']), m => {
     if (requestingUpdate) { await send(m, updateCard('busy', emoji)); return; }
     requestingUpdate = true;
     try {
-      const state = await updater.request(scope, args, () => busy.size > 0 || rooms.occupied());
+      const state = await updater.request(scope, args, occupied);
+      if (state === 'queued') pampa.updateRequested();
       if (state) await send(m, updateCard(state, emoji));
     } finally { requestingUpdate = false; }
   })().catch(() => console.error('Update command response could not be delivered.'));
@@ -314,7 +330,7 @@ dispatcher.onNewMessage(m => {
   if (m.chat.type === 'chat' && m.chat.id === cfg.scope.loggerId) {
     void announce({ id: m.chat.id, peer: m.chat.inputPeer });
   }
-}, -1);
+}, -3);
 dispatcher.onNewMessage(filters.command([...commands]), m => {
   const chat = m.chat, actor = m.sender;
   if (m.isOutgoing || !human(actor)) return;
@@ -338,7 +354,7 @@ dispatcher.onNewMessage(filters.command([...commands]), m => {
       console.warn('A group command failed and its error card could not be delivered.');
     }));
 });
-dispatcher.onCallbackQuery(query => { void (async () => {
+dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vm):/.test(query.dataStr ?? ''), query => { void (async () => {
   const chat = query.chat, actor = query.user, data = query.dataStr ?? '';
   const dm = chat.type === 'user' && chat.id === actor.id;
   if (!human(actor) || (!dm && !group(chat))) return;
@@ -348,7 +364,11 @@ dispatcher.onCallbackQuery(query => { void (async () => {
     const ctx = menuContext(chat, actor);
     const selected = menus.claim(data, { chat: chat.id, actor: actor.id, message: query.messageId, owner: ctx.owner });
     if (!selected) { await answer('This menu expired, is busy, or belongs to someone else. Open /help.'); return; }
-    try { await answer(); await edit(menuCard(selected.page, ctx, emoji, selected.token)); }
+    try {
+      await answer();
+      if (selected.page === 'grouphelp') await pampa.editHelp(query);
+      else await edit(menuCard(selected.page, ctx, emoji, selected.token));
+    }
     finally { selected.release(); }
     return;
   }
@@ -423,6 +443,7 @@ async function close() {
   await rooms.close();
   settings.close();
   await Promise.allSettled([tg.destroy(), assistant.destroy()]);
+  pampa.stop();
 }
 process.once('SIGTERM', () => { void close(); });
 process.once('SIGINT', () => { void close(); });

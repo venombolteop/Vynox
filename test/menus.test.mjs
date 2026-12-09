@@ -12,7 +12,7 @@ const ids = makePalette(Object.fromEntries(['🎧','🤖','✅','📖','👥','�
   .map((glyph, i) => [glyph, { ids: [String(5100000000000000100n + BigInt(i))] }]))).palette;
 test('start in a DM and in groups has correct context, links and themed rich buttons', () => {
   const dm = homeCard(ctx, ids, token);
-  assert.match(dm, /<aside><i><tg-emoji[^>]*>[^<]+<\/tg-emoji> Music for your Telegram Voice Chat/);
+  assert.match(dm, /<aside><i><tg-emoji[^>]*>[^<]+<\/tg-emoji> Voice Chat music and Telegram group tools/);
   assert.match(dm, /<table bordered striped compact>/);
   assert.match(dm, /data="vmnav:a1b2c3d4e5f67890:help"><tg-emoji/);
   assert.match(dm, /https:\/\/t.me\/VenomNextBot\?startgroup=music/);

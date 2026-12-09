@@ -23,7 +23,7 @@ const results = {
   disabled: 'Updates are off on this host. Enable the systemd updater first.',
   queued: 'Queued for this Next server. Use /updatestatus to follow progress.',
   busy: 'An update is already queued or running.',
-  occupied: 'Playback or a queue is active. Use /stop or let it finish before updating.',
+  occupied: 'Music, a queue, or a group operation is active. Let it finish before updating.',
   invalid: 'Send /update without arguments. Only the configured main branch is accepted.',
   unavailable: 'The host updater could not accept the request. Check its systemd setup.',
 } as const;

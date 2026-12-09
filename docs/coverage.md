@@ -13,4 +13,12 @@ This is a private rebuild, not an in-place update to original VenomMusic. All bo
 | UI | Pampa-style Telegram rich quotes, tables, custom emoji and callback buttons. Same-message updates; Android appearance needs a live check. |
 | Tests | Actual Node addon and FFmpeg smoke, mocked Telegram voice signaling, catalogue fixtures and queue state tests. No live microphone/media transmission was confirmed by these tests. |
 
-Still separate: third-party playlist/album parity, radio/live ingest, synced lyric timing UI, multi-assistant assignment and production storage migration. Unrelated plugins such as AI, greetings, and arbitrary remote developer execution are not automatically ported. Do not switch production until a private Telegram test passes.
+Still separate: third-party playlist/album parity, radio/live ingest, synced lyric timing UI, multi-assistant assignment and production storage migration. Unrelated plugins such as AI and arbitrary remote developer execution are not automatically ported. Do not switch production until a private Telegram test passes.
+
+## Pampa group tools
+
+Imported the MTProto feature code from private PampaRobot revision `dde952e6e11bd14886b50011d8b679e88f60dab3`, preserving permissions, topic scope, and source/media validation. This is one bot, not a second process. The Next assistant only handles Voice Chat. The handler namespaces separate music and Pampa buttons; force-subscribe is still checked before group commands. Next alone owns `/update`, `/updatestatus`, startup notification, bot session and `/start`. Pampa group controls are at `/groupsettings`, while music settings keep `/settings`. `/stop` stops playback; `/stopfilter <name>` removes a filter. `/grouphelp <command>` opens group usage.
+
+No Pampa deployment helper, data transfer, tokens, SQLite state or private catalogs are included. Admin rights and logger/report destinations must be verified separately for Next. No automatic welcome messages, consistent with standalone PampaRobot. Artwork providers and Telegram custom emoji visibility still depend on Telegram and provider availability.
+
+Private test group: with your test bot and assistant, grant the bot only the required moderation rights. Check `/start → Group Tools → Bans & kicks`, `/grouphelp filter`, `/info`, `/stats`, `/play sample` and a reply-based `/kang`. Test reports, filters and moderation Undo with a consenting test account and dedicated test logger before changing a real group. Use `/logs file` in the owner's DM if something fails.
