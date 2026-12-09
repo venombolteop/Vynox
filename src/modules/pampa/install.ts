@@ -124,8 +124,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
       return { ...view, img: '' };
     }
   };
-  const editCard = (query: CallbackQuery, view: View) => {
-    const deadline = new ImageDeadline();
+  const editCard = (query: CallbackQuery, view: View, deadline = new ImageDeadline()) => {
     const chat = query.chat;
     return editInPlace(async () => {
       const next = await prepareArt(view, deadline, chat.id, chat.inputPeer);
@@ -614,7 +613,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         try {
           await answer('Rolling a fresh pick…');
           const deadline = new ImageDeadline();
-          await editCard(query, await imageDrop(type, deadline));
+          await editCard(query, await imageDrop(type, deadline), deadline);
         } finally {
           taps.leave(chat.id);
         }

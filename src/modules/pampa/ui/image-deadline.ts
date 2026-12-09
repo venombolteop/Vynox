@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
-export const IMAGE_WAIT_MS = 10_000;
+export const IMAGE_WAIT_MS = 15_000;
 
 export class ImageTimeout extends Error {
   constructor() { super('PAMPA_BANNER_UNAVAILABLE'); }

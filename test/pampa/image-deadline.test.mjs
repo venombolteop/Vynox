@@ -6,13 +6,13 @@ import assert from 'node:assert/strict';
 import { IMAGE_WAIT_MS, ImageDeadline, ImageTimeout } from '../../dist/modules/pampa/ui/image-deadline.js';
 import { deliverView } from '../../dist/modules/pampa/ui/cards.js';
 
-test('media steps share one 10 second budget and expired work never starts', async () => {
-  assert.equal(IMAGE_WAIT_MS, 10_000);
+test('media steps share one 15 second budget and expired work never starts', async () => {
+  assert.equal(IMAGE_WAIT_MS, 15_000);
   let now = 0;
   const deadline = new ImageDeadline(IMAGE_WAIT_MS, () => now);
-  assert.equal(await deadline.run(async () => { now += 8_000; return 'gallery'; }), 'gallery');
+  assert.equal(await deadline.run(async () => { now += 13_000; return 'gallery'; }), 'gallery');
   assert.equal(deadline.remainingMs, 2_000);
-  now = 10_000;
+  now = 15_000;
   let started = false;
   await assert.rejects(deadline.run(async () => { started = true; }), ImageTimeout);
   assert.equal(started, false);

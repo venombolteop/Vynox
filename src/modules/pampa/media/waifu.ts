@@ -4,6 +4,7 @@
 import { boundedJson } from '../../../media/json-response.js';
 import type { View } from '../ui/cards.js';
 import { escapeHtml } from '../ui/cards.js';
+import { IMAGE_WAIT_MS } from '../ui/image-deadline.js';
 
 export const waifuCommands = ['waifu', 'neko', 'husbando', 'kitsune'] as const;
 export type WaifuCommand = typeof waifuCommands[number];
@@ -221,7 +222,7 @@ export class WaifuImArt {
     this.retryAfter = Date.now() + 60_000;
     this.loading = (async () => {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 8_000);
+      const timer = setTimeout(() => controller.abort(), IMAGE_WAIT_MS);
       timer.unref?.();
       try {
         const response = await this.fetchImpl(waifuImGallery, {

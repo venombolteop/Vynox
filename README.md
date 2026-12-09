@@ -108,7 +108,7 @@ Titles, table fields and buttons prefer matching catalogue icons, then a nearby 
 
 ## Command artwork
 
-Music and Group Tools cards share the existing PampaRobot SFW gallery. New cards and callback edits use a native Telegram spoiler photo when available. Track thumbnails, profile photos and explicitly returned media take precedence. The gallery is cached, media preparation has a ten-second limit, and cards still work without artwork if the service is unavailable. System startup announcements and diagnostic file attachments keep their existing formats.
+Music and Group Tools cards share the existing PampaRobot SFW gallery. New cards and callback edits use a native Telegram spoiler photo when available. Track thumbnails, profile photos and explicitly returned media take precedence. The gallery is cached, media preparation has a fifteen-second limit, and cards still work without artwork if the service is unavailable. System startup announcements and diagnostic file attachments keep their existing formats.
 
 ## DM start logger
 
