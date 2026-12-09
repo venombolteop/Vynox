@@ -54,7 +54,7 @@ export function startupAnnouncer(tg: LogClient, destination: number | undefined,
       attempted = true;
       await bounded(render(markup, content => tg.sendRichMessage(chat.inputPeer,
         { content, silent: true, abortSignal: AbortSignal.timeout(8000) }), plain => tg.sendText(chat.inputPeer,
-        plain, { silent: true, abortSignal: AbortSignal.timeout(8000) })), 17000);
+        plain, { silent: true, abortSignal: AbortSignal.timeout(8000) }), undefined, palette), 17000);
     } catch { warn('Telegram did not confirm delivery of the startup logger card.'); }
     finally {
       active = false;

@@ -4,11 +4,13 @@
 import type { tl } from '@mtcute/core';
 import type { Emblems } from './config.js';
 import { isEmojiRejected, rpcText } from './anchored-card.js';
+import { smallCapsText, styleInterface } from '../../../ui/small-caps.js';
 import { pemoji, premiumEmoji } from './emoji-db.js';
 
 export type Card = Readonly<{
   type: 'html'; content: string; skipEntityDetection: true;
   firstHeadingIsData?: boolean;
+  rowLabelsAreData?: boolean;
   /** HTTPS artwork or reusable native Telegram photos, keyed by attachment name. */
   attachments?: Record<string, string | tl.RawInputPhoto>;
 }>;
@@ -16,7 +18,7 @@ export type Card = Readonly<{
 export type ButtonStyle = 'primary' | 'success' | 'danger';
 export type RichButton = Readonly<{
   label: string; callback?: string; url?: string; style?: ButtonStyle;
-  iconEmoji?: string; icon?: keyof Emblems; symbol?: string;
+  iconEmoji?: string; icon?: keyof Emblems; symbol?: string; labelIsData?: boolean;
 }>;
 export type ButtonRow = Readonly<RichButton[]>;
 
@@ -67,6 +69,10 @@ export type View = {
   /** Label printed above a spoiler image. */
   imgCaption?: string;
   featured?: string;
+  featuredIsData?: boolean;
+  linesAreData?: boolean;
+  interfaceRows?: boolean;
+  rowLabelsAreData?: boolean;
   icon?: keyof Emblems;
   /** Escaped key-value pairs with optional Telegram profile mentions. */
   rows?: readonly (readonly [string, CardCell])[];
@@ -98,6 +104,7 @@ export function rulesView(group: boolean, rules?: string): View {
   return {
     title: 'Group rules', quote: 'Published with /setrules.', icon: 'guide', iconEmoji: '📖',
     rows: [['Status', rules ? 'Published' : 'Not published']],
+    linesAreData: !!rules,
     lines: rules ? rules.split('\n').filter((line) => line.trim()) : ['Admins can publish rules with /setrules followed by the text.'],
   };
 }
@@ -118,8 +125,8 @@ function emblem(key: keyof Emblems | undefined, ids: Emblems, fallback = '⚡') 
     : fallback;
 }
 
-function renderCell(value: CardCell): string {
-  if (typeof value === 'string') return escapeHtml(value);
+function renderCell(value: CardCell, interfaceCopy = false): string {
+  if (typeof value === 'string') return escapeHtml(interfaceCopy ? smallCapsText(value) : value);
   if (value.type === 'code') return `<code>${escapeHtml(value.text)}</code> · ${escapeHtml(value.context)}`;
   if (value.type === 'telegram-usernames') {
     const links = value.handles.filter(handle => handlePattern.test(handle)).map(handle =>
@@ -155,10 +162,10 @@ function themedField(label: string, ids: Emblems, raw: boolean) {
   return rich + (prefix ? label.slice(prefix.length) : ' ' + (raw ? label : escapeHtml(label)));
 }
 
-function table(rows: NonNullable<View['rows']>, columns: NonNullable<View['columns']>, ids: Emblems) {
+function table(rows: NonNullable<View['rows']>, columns: NonNullable<View['columns']>, ids: Emblems, interfaceCopy = false) {
   return '<table bordered striped compact><tr>' +
     columns.map((label) => `<th>${escapeHtml(label)}</th>`).join('') + '</tr>' +
-    rows.map(([k, v]) => `<tr><td><b>${themedField(k, ids, false)}</b></td><td>${renderCell(v)}</td></tr>`).join('') +
+    rows.map(([k, v]) => `<tr><td><b>${themedField(k, ids, false)}</b></td><td>${renderCell(v, interfaceCopy)}</td></tr>`).join('') +
     '</table>';
 }
 
@@ -172,10 +179,10 @@ function rawTable(rows: NonNullable<View['rawRows']>, columns: readonly [string,
 const DEFAULT_COLUMNS = ['DETAIL', 'VALUE'] as const;
 const MAX_ROWS_PER_TABLE = 20;
 
-function tables(rows: NonNullable<View['rows']>, columns: NonNullable<View['columns']>, ids: Emblems) {
+function tables(rows: NonNullable<View['rows']>, columns: NonNullable<View['columns']>, ids: Emblems, interfaceCopy = false) {
   const parts: string[] = [];
   for (let offset = 0; offset < rows.length; offset += MAX_ROWS_PER_TABLE) {
-    parts.push(table(rows.slice(offset, offset + MAX_ROWS_PER_TABLE), columns, ids));
+    parts.push(table(rows.slice(offset, offset + MAX_ROWS_PER_TABLE), columns, ids, interfaceCopy));
   }
   return parts.join('');
 }
@@ -207,7 +214,23 @@ function renderButtonIcon(button: RichButton, ids: Emblems): string {
   return (premiumEmoji(button.iconEmoji, button.icon ? ids[button.icon] : undefined) ?? escapeHtml(button.iconEmoji)) + ' ';
 }
 
-function buttonLabel(button: RichButton, ids: Emblems): string {
+function lineCopy(value: string, icon: string) {
+  const prefix = leadingEmoji.exec(value)?.[1];
+  return pemoji(prefix ?? icon) + ' ' + escapeHtml(smallCapsText(prefix ? value.slice(prefix.length).trimStart() : value));
+}
+
+function buttonLabel(button: RichButton, ids: Emblems, polished = false): string {
+  if (polished) {
+    if (button.labelIsData) return escapeHtml(button.label);
+    if (hasPremiumPrefix.test(button.label)) return styleInterface(richEsc(button.label));
+    const prefix = leadingEmoji.exec(button.label)?.[1];
+    const glyph = button.iconEmoji ?? prefix ?? (button.url ? '🔗' : button.style === 'danger' ? '❌' :
+      button.style === 'success' ? '✅' : /prev|back/i.test(button.label) ? '⬅️' :
+      /next/i.test(button.label) ? '➡️' : /home/i.test(button.label) ? '🏠' : '🔹');
+    const mark = premiumEmoji(glyph, button.icon ? ids[button.icon] : undefined)
+      ?? escapeHtml(button.symbol ?? glyph);
+    return mark + ' ' + escapeHtml(smallCapsText(prefix ? button.label.slice(prefix.length).trimStart() : button.label));
+  }
   if (button.symbol) return escapeHtml(button.symbol) + ' ' + richEsc(button.label);
   if (button.iconEmoji) return renderButtonIcon(button, ids) + richEsc(button.label);
   const prefix = leadingEmoji.exec(button.label)?.[1];
@@ -215,12 +238,12 @@ function buttonLabel(button: RichButton, ids: Emblems): string {
   return rich && prefix ? rich + richEsc(button.label.slice(prefix.length)) : richEsc(button.label);
 }
 
-function renderRow(row: ButtonRow, ids: Emblems) {
+function renderRow(row: ButtonRow, ids: Emblems, polished = false) {
   // Labels keep their premium-emoji tags (the rich parser renders them);
   // richEsc escapes everything else so user-derived text stays safe.
   return '<tg-button-row align="center">' + row.map(button => {
     const style = button.style ?? 'primary';
-    const label = buttonLabel(button, ids);
+    const label = buttonLabel(button, ids, polished);
     if (button.url) {
       return `<tg-button type="url" style="${style}" url="${escapeHtml(button.url)}">${label}</tg-button>`;
     }
@@ -242,20 +265,20 @@ function renderImg(source: string | undefined, attachments: NonNullable<Card['at
   return `${caption ? `<p><b>${escapeHtml(caption)}</b></p>` : ''}<figure><img src="${src}" tg-spoiler/></figure>`;
 }
 
-export function renderView(view: View, ids: Emblems = {}): Card {
+export function renderView(view: View, ids: Emblems = {}, polished = false): Card {
   const heading = view.titleHtml ?? escapeHtml(view.title ?? '');
   const level = view.titleLevel ?? 4;
   const icon = view.iconEmoji
     ? premiumEmoji(view.iconEmoji, view.icon ? ids[view.icon] : ids.signal) ?? escapeHtml(view.iconEmoji)
     : emblem(view.icon, ids, pemoji('⚡'));
   const quote = view.quote ? `<aside><i>${escapeHtml(view.quote)}</i></aside>` : '';
-  const featured = view.featured ? `<p><b>${escapeHtml(view.featured)}</b></p>` : '';
+  const featured = view.featured ? `<p><b>${(polished && !view.featuredIsData ? lineCopy(view.featured, '✨') : escapeHtml(view.featured))}</b></p>` : '';
   const rows = view.rawRows?.length
     ? rawTable(view.rawRows, view.columns ?? ['DETAIL', 'STATUS'], ids)
     : view.rows?.length
-      ? tables(view.rows, view.columns ?? DEFAULT_COLUMNS, ids)
+      ? tables(view.rows, view.columns ?? DEFAULT_COLUMNS, ids, polished && view.interfaceRows)
       : '';
-  const lines = view.lines?.map((line) => `<p>${escapeHtml(line)}</p>`).join('') ?? '';
+  const lines = view.lines?.map((line) => `<p>${(polished && !view.linesAreData ? lineCopy(line, '🔹') : escapeHtml(line))}</p>`).join('') ?? '';
   const noteLines = view.noteLines?.filter(line => line.trim())
     .map(line => `<aside><i>${line}</i></aside>`).join('') ?? '';
   const sections = view.sections?.map(section =>
@@ -268,7 +291,7 @@ export function renderView(view: View, ids: Emblems = {}): Card {
     const heading = section.titleStyle === 'quote' ? `<aside><i>${title}</i></aside>` : `<h4>${title}</h4>`;
     return heading + tables(section.rows, section.columns ?? DEFAULT_COLUMNS, ids);
   }).join('') ?? '';
-  const buttons = view.buttons?.map(row => renderRow(row, ids)).join('') ?? '';
+  const buttons = view.buttons?.map(row => renderRow(row, ids, polished)).join('') ?? '';
   const attachments: NonNullable<Card['attachments']> = {};
   let img = '';
   if (view.nativePhoto?._ === 'inputPhoto') {
@@ -280,6 +303,7 @@ export function renderView(view: View, ids: Emblems = {}): Card {
   return {
     type: 'html', skipEntityDetection: true,
     ...(view.titleIsData ? { firstHeadingIsData: true } : {}),
+    ...(view.rowLabelsAreData ? { rowLabelsAreData: true } : {}),
     ...(Object.keys(attachments).length ? { attachments } : {}),
     content: img +
       `<h${level}>${icon} ${heading}</h${level}>` +
@@ -293,11 +317,11 @@ function withoutCustomEmoji(card: Card): Card {
 }
 
 /** Retry only definite Telegram rejections; never retry an ambiguous send. */
-export async function deliverView<T>(view: View, ids: Emblems, send: (card: Card) => Promise<T>): Promise<T> {
+export async function deliverView<T>(view: View, ids: Emblems, send: (card: Card) => Promise<T>, polished = false): Promise<T> {
   let current = view;
   let plain = false;
   for (;;) {
-    const card = renderView(current, ids);
+    const card = renderView(current, ids, polished);
     try {
       return await send(plain ? withoutCustomEmoji(card) : card);
     } catch (error) {

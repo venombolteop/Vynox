@@ -42,8 +42,8 @@ export function playerCard(v: PlayView, ids: Emoji = {}, queue = false) {
       String(i + 1).padStart(2, '0'),
       '<b>' + linkedTrack(t) + '</b>' + (t.artist || t.seconds ? '<br/>' + escape([t.artist, t.seconds ? format(t.seconds) : null].filter(Boolean).join(' · ')) : ''),
     ]) : [['Queue', 'Empty']], ids, ['#', 'UP NEXT']);
-    const footer = v.pending.length > 10 ? '<p>Showing the first 10 queued tracks.</p>' :
-      v.interrupted ? '<p>Use /reconnect or /skip to move on.</p>' : '';
+    const footer = v.pending.length > 10 ? cite('Showing the first 10 queued tracks.', ids, 'QUEUE') :
+      v.interrupted ? cite('Use /reconnect or /skip to move on.', ids, 'HELP') : '';
     return state + cite('Upcoming tracks', ids) + entries + footer +
       (v.run ? buttons(v.run, [{ text: 'Now Playing', icon: 'MUSIC', op: 'now' }], ids) : '');
   }
@@ -77,13 +77,13 @@ export function searchCard(tracks: (TrackLabel & { artist?: string; seconds?: nu
       (t.artist || t.seconds ? '<br/>' + escape([t.artist, t.seconds ? format(t.seconds) : null].filter(Boolean).join(' · ')) : '')]),
     ids, ['#', 'TRACK']) +
     buttonRow(tracks.slice(0, 5).map((_, i) => ({ text: String(i + 1), icon: 'PLAY', data: `vmselect:${token}:${i}` })), ids) +
-    '<p>Your selection is available for two minutes.</p>';
+    cite('Your selection is available for two minutes.', ids, 'CLOCK');
 }
 export function browseCard(tracks: readonly { source: string; id: string; title: string }[], ids: Emoji) {
   if (!tracks.length) return info('No tracks found', 'Try /search with a different name or link.', ids);
   const rows = tracks.slice(0, 10).map((t, i) => [String(i + 1).padStart(2, '0'),
     linkedTrack(t)] as const);
   return title('Track results', ids, 'SEARCH') + cite('Preview in this chat · Play in a group Voice Chat', ids) + table(rows, ids, ['#', 'TRACK']) +
-    '<p>In your group, send <code>/play</code> with the song name or link.</p>';
+    cite('In your group, send /play with the song name or link.', ids, 'HELP');
 }
 export { helpCard } from './menus.js';

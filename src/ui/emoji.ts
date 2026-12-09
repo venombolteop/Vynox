@@ -42,11 +42,12 @@ export function makePalette(raw: unknown, explicit: EmojiPalette = {}): { palett
     }
   }
   const palette: Partial<Record<Icon, string | Entry>> = {};
+  const fallback = ['🔹', '✨', '⚡', '📌', '🛡'].map(glyph => db.get(key(glyph))).find(Boolean);
   for (const role of Object.keys(standard) as Icon[]) {
     const exact = db.get(key(standard[role]));
     const nearby = aliases[role]?.map(glyph => db.get(key(glyph))).find(Boolean);
     const manual = explicit[role];
-    const selected = validEmojiId(manual) ? manual : exact ?? nearby;
+    const selected = validEmojiId(manual) ? manual : exact ?? nearby ?? fallback;
     if (selected) palette[role] = selected;
   }
   return { entries: db.size, palette: Object.freeze(palette), emojiFor: glyph => db.get(key(glyph))?.id };

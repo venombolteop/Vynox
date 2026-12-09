@@ -63,7 +63,7 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks across d
   assert.deepEqual(events.splice(0), ['end','now']);
   await message('/stop', {_: 'peerChat',chatId:123});
   assert.equal(events.length,1);
-  assert.match(events[0].content.content, /stop &lt;keyword&gt;.*end/);
+  assert.match(events[0].content.content, /\/stop &lt;keyword&gt;.*\/end/);
   events.length = 0;
   await message('/stop example', {_: 'peerChat',chatId:123});
   assert.equal(events.length,1);

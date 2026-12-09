@@ -85,7 +85,7 @@ export function chatLifecycleLogger(tg: LoggerClient, destination: number | unde
       const options = () => ({ silent: true, abortSignal: AbortSignal.any([signal, AbortSignal.timeout(7000)]) });
       await bounded(render(presenceCard(event, botUsername, palette),
         content => tg.sendRichMessage(peer, { content, ...options() }),
-        text => tg.sendText(peer, text, options())), 16_000);
+        text => tg.sendText(peer, text, options()), undefined, palette), 16_000);
     }).catch(() => { target = undefined; warn('Chat lifecycle card was not confirmed by the configured logger.'); })
       .finally(() => { waiting--; });
     return queue;

@@ -80,7 +80,7 @@ const send = async (m: Message, markup: string, editable = false, photo?: TrackP
     preferAnchor: groupChat && !cleanCommand && editable && markup.includes('<tg-emoji'),
     send: replyTo => bounded(render(markup,
       content => tg.sendRichMessage(peer, { content, ...options(replyTo) }),
-      text => tg.sendText(peer, text, options(replyTo)), artwork), 18000),
+      text => tg.sendText(peer, text, options(replyTo)), artwork, emoji), 18000),
     anchor: async () => (await bounded(tg.sendText(peer, html(premiumIcon('MUSIC', emoji)),
       { threadId, silent: true, abortSignal: AbortSignal.timeout(2500) }), 2700)).id,
     clean: id => tg.deleteMessagesById(peer, [id]),
@@ -102,7 +102,7 @@ const commandReply = (m: Message) => {
 type MusicReply = ReturnType<typeof commandReply>['reply'];
 const editPanel = (chatId: number, peer: Chat['inputPeer'], id: number, markup: string, photo?: TrackPhoto) => bounded(render(markup,
   richMessage => tg.editMessage({ chatId: peer, message: id, richMessage }),
-  text => tg.editMessage({ chatId: peer, message: id, text }), photo ?? commandArt.peek(chatId)), 14000);
+  text => tg.editMessage({ chatId: peer, message: id, text }), photo ?? commandArt.peek(chatId), emoji), 14000);
 function keepRecent<K, V>(map: Map<K, V>, key: K, value: V, limit = 128) {
   map.delete(key);
   map.set(key, value);
@@ -518,7 +518,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vm):/.test(query.d
   if (!human(actor) || (!dm && !group(chat))) return;
   const edit = async (content: string) => {
     const art = await commandArt.get(chat.id, chat.inputPeer);
-    return bounded(render(content, richMessage => query.editMessage({ richMessage }), text => query.editMessage({ text }), art), 14000);
+    return bounded(render(content, richMessage => query.editMessage({ richMessage }), text => query.editMessage({ text }), art, emoji), 14000);
   };
   const answer = (text?: string) => bounded(query.answer(text ? { text } : undefined), 4000).catch(() => {});
   if (data.startsWith('vmlog:')) {

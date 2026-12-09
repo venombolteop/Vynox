@@ -45,5 +45,5 @@ export function liveGreetingCard(kind: Greeting, template: string | undefined, n
   const text = greetingText(kind, template, names, group);
   return { title: 'Goodbye',
     quote: 'See you around.',
-    lines: text.split('\n').filter((line) => line.trim()), icon: 'guide', iconEmoji: '👋' };
+    linesAreData: true, lines: text.split('\n').filter((line) => line.trim()), icon: 'guide', iconEmoji: '👋' };
 }

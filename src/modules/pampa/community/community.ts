@@ -26,7 +26,7 @@ async function isAdmin(tg: CommunityClient, chat: Chat, message: Message) {
 export function getNote(state: GroupState, chat: number, key: string): View {
   const value = state.getNote(chat, key);
   return value
-    ? box('Saved note', 'Group note', '#' + key, value.split('\n').filter(line => line.trim()))
+    ? { ...box('Saved note', 'Group note', '#' + key, value.split('\n').filter(line => line.trim())), linesAreData: true }
     : box('Note not found', 'Group note', '#' + key, ['Use /notes to browse available notes.']);
 }
 export async function noteCommand(tg: CommunityClient, state: GroupState, chat: Chat, message: Message,
@@ -76,16 +76,16 @@ export async function greetingCommand(tg: CommunityClient, state: GroupState, ch
     box(title, 'Departure messages.', summary, lines, rows);
   if (command === kind && (!args || args === 'noformat')) {
     const current = state.greeting(chat.id, kind);
-    return reply(current.enabled ? 'Enabled' : 'Disabled',
+    return { ...reply(current.enabled ? 'Enabled' : 'Disabled',
       (current.text ?? defaults[kind]).split('\n').filter(line => line.trim()),
-      [['Status', current.enabled ? 'On' : 'Off'], ['Template', current.text ? 'Custom' : 'Default']]);
+      [['Status', current.enabled ? 'On' : 'Off'], ['Template', current.text ? 'Custom' : 'Default']]), linesAreData: true };
   }
   if (command === kind && args.toLowerCase() === 'preview') {
     const current = state.greeting(chat.id, kind);
     const sender = message.sender;
     const name = sender.type === 'user' ? sender.firstName : sender.displayName;
     const text = greetingText(kind, current.text, name, chat.title);
-    return { ...reply(current.enabled ? 'Preview · enabled' : 'Preview · disabled', text.split('\n')) };
+    return { ...reply(current.enabled ? 'Preview · enabled' : 'Preview · disabled', text.split('\n')), linesAreData: true };
   }
   if (!await isAdmin(tg, chat, message)) return reply('Only a verified group admin can change greetings.');
   if (command === kind) {

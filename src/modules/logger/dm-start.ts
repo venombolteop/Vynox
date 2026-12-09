@@ -56,7 +56,7 @@ export class DmStartLogger {
       if (!peer || this.signal.aborted) return;
       const msg = await bounded(renderUi(dmStartCard(event, this.ids, this.emojiFor),
         content => this.tg.sendRichMessage(peer, { content, ...this.options() }),
-        plain => this.tg.sendText(peer, plain, this.options())), 15_000);
+        plain => this.tg.sendText(peer, plain, this.options()), undefined, this.ids), 15_000);
       if (this.mediaActive < 4 && Number.isSafeInteger(msg.id) && msg.id > 0) void this.attachPublicAvatar(event.user, msg.id);
     }).catch(() => undefined).finally(() => { this.pending--; });
     this.tail = receipt.then(() => {});

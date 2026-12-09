@@ -297,7 +297,7 @@ export class PlaybackLogger {
       const options = () => ({ silent: true, abortSignal: AbortSignal.any([this.options.signal, AbortSignal.timeout(6_000)]) });
       await bounded(renderUi(result,
         content => this.options.tg.sendRichMessage(target, { content, ...options() }),
-        text => this.options.tg.sendText(target, text, options()), photo), 13_000);
+        text => this.options.tg.sendText(target, text, options()), photo, this.options.emoji), 13_000);
     }).catch(() => this.warn('Playback logger delivery was not confirmed.')).finally(() => { this.waiting--; });
     return this.tail;
   }

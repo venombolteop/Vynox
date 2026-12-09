@@ -97,8 +97,11 @@ export function parseList(input: string): string[] {
     .filter(value => value.length <= 64).slice(0, 20);
 }
 
+const dataInFeatured = new Set(['Anti-flood', 'Blacklist hit', 'AFK status', 'AFK on', 'Approval status',
+  'Member approved', 'Already approved', 'Approval removed', 'Not approved']);
 function box(title: string, detail: string, rows?: View['rows'], lines?: string[], icon: View['icon'] = 'signal'): View {
-  return { title, quote: 'Group protection', featured: detail, rows, lines, icon, iconEmoji: '🛰' };
+  return { title, quote: 'Group protection', featured: detail, rows, lines, icon, iconEmoji: '🛰',
+    featuredIsData: dataInFeatured.has(title), rowLabelsAreData: title === 'Blacklist' || title === 'Blacklist updated' };
 }
 
 function admin(member: Member) {
@@ -494,8 +497,8 @@ async function autoFilter({ chat, message, state, tg }: GuardContext, user: User
     const rendered = renderFilter(filter.reply, user, chat).trim();
     const buttons = filter.buttons ?? [];
     const textView: View | undefined = rendered || buttons.length ? {
-      title: 'SAVED FILTER', quote: '#' + trigger, lines: rendered.split('\n').filter(line => line.trim()),
-      icon: 'guide', iconEmoji: '🛰', buttons,
+      title: 'SAVED FILTER', quote: '#' + trigger, linesAreData: true, lines: rendered.split('\n').filter(line => line.trim()),
+      icon: 'guide', iconEmoji: '🛰', buttons: buttons.map(row => row.map(button => ({ ...button, labelIsData: true }))),
     } : undefined;
     if (media) return {
       view: textView,

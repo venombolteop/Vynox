@@ -50,7 +50,7 @@ export async function coupleCommand(tg: Client, state: GroupState, chat: Chat,
 function view(a: string, b: string, date: string): View {
   return {
     title: 'Couple of the day', quote: 'Fresh pair, every midnight UTC.', icon: 'guide', iconEmoji: '💗',
-    featured: `💗 ${a} × ${b}`,
+    featuredIsData: true, featured: `💗 ${a} × ${b}`,
     rows: [['Date', date], ['Couple', `${a} + ${b}`]],
     lines: ['The pair stays the same for the whole day. Come back tomorrow.'],
   };

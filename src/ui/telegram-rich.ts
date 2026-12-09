@@ -1,3 +1,4 @@
+import { premiumIcon, type EmojiPalette } from './emoji.js';
 import { styleRichUi } from './small-caps.js';
 import type { TrackPhoto } from './track-cover.js';
 
@@ -72,6 +73,6 @@ export async function editableReply<T>(options: {
 
 /** Render production UI with styling; protocol-only tests may use render directly. */
 export function renderUi<T>(content: string, emit: Parameters<typeof render<T>>[1],
-  emitPlain?: Parameters<typeof render<T>>[2], photo?: Parameters<typeof render<T>>[3]): Promise<T> {
-  return render(styleRichUi(content), emit, emitPlain, photo);
+  emitPlain?: Parameters<typeof render<T>>[2], photo?: Parameters<typeof render<T>>[3], palette?: EmojiPalette): Promise<T> {
+  return render(styleRichUi(content, { styleReplyValues: true, icon: palette ? role => premiumIcon(role, palette) : undefined }), emit, emitPlain, photo);
 }

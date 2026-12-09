@@ -109,7 +109,8 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
   const greetingTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const banners = new RichBanners(photoUploader(tg));
   const richContent = (card: Card, peer: InputPeerLike, deadline: ImageDeadline) => {
-    const styled = { ...card, content: styleRichUi(card.content, { firstHeadingIsData: card.firstHeadingIsData }) };
+    const styled = { ...card, content: styleRichUi(card.content, { firstHeadingIsData: card.firstHeadingIsData, styleRowLabels: !card.rowLabelsAreData, styleButtons: false,
+      icon: role => pemoji(role === 'QUEUE' ? '📋' : 'ℹ️') }) };
     return styled.attachments ? deadline.run(() => banners.content(styled, peer)) : banners.content(styled, peer);
   };
   const noGallery = { ensure: async () => {}, pick: () => undefined };
@@ -131,7 +132,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
       return deliverView(themedGroupReply(next), emblems, async card => {
         const richMessage = await richContent(card, chat.inputPeer, deadline);
         return tg.editMessage({ chatId: chat.inputPeer, message: query.messageId, richMessage });
-      });
+      }, true);
     });
   };
   const imageDrop = async (type: WaifuCommand, deadline: ImageDeadline): Promise<View> => {
@@ -147,7 +148,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
   const sendRich = (peer: InputPeerLike, view: View, target: Partial<Reply>, deadline: ImageDeadline, silent?: boolean) =>
     deliverView(themedGroupReply(view), emblems, async (card) => tg.sendRichMessage(peer, {
       content: await richContent(card, peer, deadline), ...target, silent,
-    }));
+    }), true);
   const sendResult = async (chat: number, peer: InputPeerLike, view: View, target: Partial<Reply>) => {
     const deadline = new ImageDeadline();
     return sendRich(peer, await prepareArt(view, deadline, chat, peer), target, deadline, true);

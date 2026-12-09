@@ -74,7 +74,7 @@ export function funCommand(command: FunCommand, args: string, rand: () => number
       return card('Decision', 'Final answer, no refunds.', [pick(decider, rand)], 'core');
     case 'weebify':
       return args.trim()
-        ? card('Weebified', 'Your text, but louder.', [boldify(args.trim().slice(0, 200))], 'core')
+        ? { ...card('Weebified', 'Your text, but louder.', [boldify(args.trim().slice(0, 200))], 'core'), linesAreData: true }
         : card('Weebify', 'Your text, but louder.', ['Send /weebify followed by some text.']);
     case 'flirt':
       return card('Flirt mode', 'Use responsibly.', [pick(flirts, rand)], 'core');
@@ -90,8 +90,8 @@ export function funCommand(command: FunCommand, args: string, rand: () => number
       if (options.length < 2) {
         return card('Pick a winner', 'Random, unbiased.', ['Give at least two options: /pickwinner a, b, c']);
       }
-      return card('Winner picked', 'Random, unbiased.',
-        [`🏆 ${options[Math.floor(rand() * options.length)]!}`, ...options.map(option => `· ${option}`)], 'core');
+      return { ...card('Winner picked', 'Random, unbiased.',
+        [`🏆 ${options[Math.floor(rand() * options.length)]!}`, ...options.map(option => `· ${option}`)], 'core'), linesAreData: true };
     }
     case 'hyperlink': {
       const match = /^([\s\S]+?)\s+(https?:\/\/\S+)$/i.exec(args.trim());
@@ -101,7 +101,7 @@ export function funCommand(command: FunCommand, args: string, rand: () => number
       const text = match[1]!.trim().slice(0, 200);
       return {
         title: 'Hyperlink', quote: 'Fancy links, one command.', icon: 'guide',
-        buttons: [[{ label: `🔗 ${text}`, url: match[2]! }]],
+        buttons: [[{ label: `🔗 ${text}`, url: match[2]!, labelIsData: true }]],
       };
     }
   }

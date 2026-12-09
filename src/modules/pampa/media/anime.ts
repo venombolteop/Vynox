@@ -68,7 +68,7 @@ export function mediaView(kind: 'Anime' | 'Manga', data: Record<string, unknown>
   if (genres) rows.push(['Genres', genres]);
   return {
     title: name, titleIsData: true, quote: kind + ' · AniList', icon: 'guide', iconEmoji: '🔍',
-    rows, lines: lines(clean(data.description as string | undefined, 400)),
+    rows, linesAreData: true, lines: lines(clean(data.description as string | undefined, 400)),
     linkRows: data.siteUrl ? [['Open on AniList', String(data.siteUrl)]] : undefined,
   };
 }
@@ -84,7 +84,7 @@ export function characterView(data: Record<string, unknown>): View {
       ...(data.favourites != null ? [['Favourites', String(data.favourites)] as [string, string]] : []),
       ...(shows ? [['Known from', shows] as [string, string]] : []),
     ],
-    lines: lines(clean(data.description as string | undefined, 400)),
+    linesAreData: true, lines: lines(clean(data.description as string | undefined, 400)),
   };
 }
 
