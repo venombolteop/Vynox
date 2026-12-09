@@ -9,12 +9,15 @@ import { downloadTelegram, telegramTrack } from '../media/platforms/telegram.js'
 import { Rooms, type PlayView, type Track, type Operation } from '../playback/rooms.js';
 import { TelegramVoice } from '../voice/telegram.js';
 import { isAdmin, mayControl, commands, parseCommand, seekSeconds } from '../modules/music/access.js';
+import { deployedRevision, markReady, ownerScope, updateCard, Updater } from '../modules/update/controller.js';
 import { Settings } from '../modules/settings/store.js';
 import { currentLyrics } from '../modules/lyrics/view.js';
 import { helpCard, info, playerCard, searchCard } from '../ui/cards.js';
 
 process.umask(0o077);
 const cfg = config();
+const updater = new Updater(cfg.ownerId, cfg.enableUpdates);
+const revision = await deployedRevision();
 if (!cfg.botToken || !/^\d+:[A-Za-z0-9_-]{25,}$/.test(cfg.botToken)) throw new Error('Set a dedicated VM_BOT_TOKEN.');
 await mkdir(cfg.stateDir, { recursive: true, mode: 0o700 });
 const client = (name: string) => new TelegramClient({ apiId: cfg.apiId, apiHash: cfg.apiHash,
@@ -84,6 +87,7 @@ const progress = setInterval(() => {
 progress.unref();
 const dispatcher = Dispatcher.for(tg);
 const busy = new Set<number>();
+let requestingUpdate = false;
 type Selection = { group: number; actor: number; messageId?: number; tracks: Track[]; expires: number };
 const selections = new Map<string, Selection>();
 const expire = () => {
@@ -170,11 +174,17 @@ async function handle(m: Message, chat: Chat, actor: User, name: typeof commands
     if (!panels.has(chat.id)) await send(m, playerCard(rooms.view(chat.id), cfg.emoji));
     return;
   }
+  if (requestingUpdate || await updater.waiting() || requestingUpdate) {
+    await status('Update pending', 'Wait for the host update before queuing more music.'); return;
+  }
   if (name !== 'search' && settings.mode(chat.id) === 'admins' && !await isAdmin(tg, actor, chat)) {
     await status('Admin play mode', 'Only group admins can start or queue new tracks.'); return;
   }
   if (!args && !(name === 'play' && m.replyToMessage)) {
     await status('Play music', 'Use /play <song>, /search <song>, /playlist <link>, or reply with /play to Telegram audio.'); return;
+  }
+  if (requestingUpdate || await updater.waiting() || requestingUpdate) {
+    await status('Update pending', 'Wait for the host update before queuing more music.'); return;
   }
   if (busy.has(chat.id)) { await status('One request at a time', 'A music request is already being prepared.'); return; }
   busy.add(chat.id);
@@ -218,6 +228,26 @@ async function handle(m: Message, chat: Chat, actor: User, name: typeof commands
     }
   } finally { busy.delete(chat.id); }
 }
+dispatcher.onNewMessage(filters.command(['update', 'updatestatus']), m => {
+  const scope = ownerScope(m, id => cfg.chats.has(id));
+  if (!updater.isOwner(scope)) return;
+  const match = /^\/(update|updatestatus)(?:@([a-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(m.text.trim());
+  if (!match || (match[2] && match[2].toLowerCase() !== me.username?.toLowerCase())) return;
+  const args = match[3] ?? '';
+  void (async () => {
+    if (match[1]?.toLowerCase() === 'updatestatus') {
+      const state = await updater.status(scope, revision, args);
+      if (state) await send(m, info('VenomMusic Next update', state, cfg.emoji));
+      return;
+    }
+    if (requestingUpdate) { await send(m, updateCard('busy', cfg.emoji)); return; }
+    requestingUpdate = true;
+    try {
+      const state = await updater.request(scope, args, () => busy.size > 0 || rooms.occupied());
+      if (state) await send(m, updateCard(state, cfg.emoji));
+    } finally { requestingUpdate = false; }
+  })().catch(() => console.error('Update command response could not be delivered.'));
+});
 dispatcher.onNewMessage(filters.command([...commands]), m => {
   const chat = m.chat, actor = m.sender;
   if (m.isOutgoing || !group(chat) || !human(actor)) return;
@@ -243,6 +273,8 @@ dispatcher.onCallbackQuery(async query => {
     if (selections.get(pick[1]!) !== entry || entry.expires <= Date.now()) {
       await answer('This selection expired.'); return;
     }
+    if (requestingUpdate || await updater.waiting() || requestingUpdate) { await answer('The host update is pending.'); return; }
+    if (selections.get(pick[1]!) !== entry || entry.expires <= Date.now()) { await answer('This selection expired.'); return; }
     if (busy.has(chat.id)) { await answer('Another request is loading.'); return; }
     busy.add(chat.id); selections.delete(pick[1]!);
     await answer('Adding track…');
@@ -279,6 +311,15 @@ dispatcher.onCallbackQuery(async query => {
   finally { busy.delete(chat.id); }
 });
 dispatcher.onError(() => { console.error('A Telegram update could not be processed.'); return true; });
+if (revision) {
+  // Acknowledge this exact process only after bot/assistant authorization
+  // and handler installation. An old PID cannot satisfy host verification.
+  try { await markReady(cfg.stateDir, revision); }
+  catch {
+    await Promise.allSettled([tg.destroy(), assistant.destroy()]);
+    throw new Error('Could not write managed release readiness.');
+  }
+}
 console.log('VenomMusic Next ready for allowlisted test groups.');
 async function close() {
   if (shutdown.signal.aborted) return;

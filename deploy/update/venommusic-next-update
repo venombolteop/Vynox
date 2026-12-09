@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 027
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+readonly service=venommusic-next.service
+readonly runtime=venom-next
+readonly builder=venom-next-build
+readonly root=/var/lib/venommusic-next-update
+readonly state=/var/lib/venommusic-next
+readonly request=$root/queue/request
+readonly helper=/usr/local/libexec/venommusic-next-build
+[[ $EUID -eq 0 ]] || exit 10
+is_sha() { [[ ${1:-} =~ ^[0-9a-f]{40}$ ]]; }
+as_builder() {
+  runuser -u "$builder" -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/venom-next-build \
+    USER="$builder" LOGNAME="$builder" "$helper" "$@"
+}
+status() {
+  local report tmp
+  report=$1
+  tmp=$(mktemp "$root/.status.XXXXXXXX")
+  printf 'v1\n%s\n%s\n%s\n' "$report" "$(date +%s)" "${2:--}" > "$tmp"
+  chown root:"$runtime" "$tmp"
+  chmod 0640 "$tmp"
+  mv -Tf -- "$tmp" "$root/status"
+}
+ready() {
+  local expected=$1 pid mark
+  for _ in {1..40}; do
+    pid=$(systemctl show "$service" -p MainPID --value) || return 1
+    if [[ $pid =~ ^[1-9][0-9]*$ ]] && systemctl is-active --quiet "$service"; then
+      # Never read a runtime-owned file as root. Bound the read for malformed
+      # files and accept only the new service's exact SHA and MainPID.
+      mark=$(timeout 1s runuser -u "$runtime" -- /usr/bin/head -c 80 -- "$state/.vm-ready" 2>/dev/null || true)
+      if [[ $mark == "$expected $pid" ]] && [[ $(systemctl show "$service" -p MainPID --value) == "$pid" ]]; then
+        return 0
+      fi
+    fi
+    sleep 1
+  done
+  return 1
+}
+exec 9>>"$root/lock"
+flock -n 9 || exit 0
+old=$(as_builder current 2>/dev/null || true)
+if [[ -z $old && ( -L /var/lib/venommusic-next-build/current || -e /var/lib/venommusic-next-build/current ) ]]; then status recovery-needed; exit 11; fi
+if [[ -n $old ]] && ! is_sha "$old"; then exit 11; fi
+if [[ -e $request || -L $request ]]; then
+  if [[ ! -f $request || -L $request || $(stat -c %u -- "$request") != "$(id -u "$runtime")" ]]; then
+    rm -f -- "$request"
+    exit 12
+  fi
+  claim=$(stat -c %Y -- "$request")
+  if (( $(date +%s) - claim > 1200 )); then rm -f -- "$request"; exit 0; fi
+elif [[ -n $old ]]; then
+  # A manual one-shot is allowed to bootstrap the first release, but does not
+  # update a configured server without a queued request.
+  exit 0
+fi
+trap 'rm -f -- "$request"' EXIT
+status building
+if ! next=$(as_builder fetch) || ! is_sha "$next"; then status failed; exit 13; fi
+if [[ $next == "$old" ]]; then status unchanged "$next"; exit 0; fi
+if ! as_builder build "$next"; then status failed "$next"; exit 14; fi
+status restarting "$next"
+if ! as_builder activate "$next"; then status failed "$next"; exit 15; fi
+if systemctl restart "$service" && ready "$next"; then
+  status ready "$next"
+else
+  echo 'New release did not reach readiness.' >&2
+  if [[ -n $old ]] && as_builder activate "$old" && systemctl restart "$service" && ready "$old"; then
+    status rolled-back "$next"
+  else
+    if [[ -z $old ]]; then
+      # Failed bootstrap: there is no previous build to serve.
+      as_builder clear "$next" || true
+      systemctl stop "$service" || true
+    fi
+    status recovery-needed "$next"
+  fi
+  exit 16
+fi

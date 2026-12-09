@@ -1,0 +1,27 @@
+[Unit]
+Description=VenomMusic Next isolated managed bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=venom-next
+Group=venom-next
+WorkingDirectory=/var/lib/venommusic-next-build/current
+EnvironmentFile=/etc/venommusic-next.env
+Environment=VM_STATE_DIR=/var/lib/venommusic-next
+StateDirectory=venommusic-next
+StateDirectoryMode=0700
+ExecStart=/usr/bin/env VM_STATE_DIR=/var/lib/venommusic-next /usr/bin/node dist/bot/index.js
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=60
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/venommusic-next-update/queue
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,66 @@
+# Owner updates for VenomMusic Next
+
+Linux/systemd host setup for **VenomMusic-Next only**. The bot itself stays unprivileged and does not call sudo, Git or a shell. It can create one empty request for the installed host updater. The host fetches only `venombolteop/VenomMusic-Next` main, builds and tests under a separate UID, switches the release, restarts only `venommusic-next.service`, and checks that exact process reached Telegram ready. If a previous release exists, it restores it when the new release fails readiness. Runtime credentials, assistant session and SQLite state live outside Git.
+
+## One-time setup on the Next test VPS
+
+Install Node.js 24, Git, FFmpeg, Bash, util-linux, OpenSSH client and systemd. The examples assume Node is `/usr/bin/node` and that you run installation from a checked-out copy of **VenomMusic-Next**. Do not replace or change the existing VenomMusic service.
+
+1. Create dedicated users and directories. If these names already exist, check that they are your **Next test deployment** users before continuing.
+
+   ```sh
+   getent group venom-next >/dev/null || sudo groupadd --system venom-next
+   id venom-next >/dev/null 2>&1 || sudo useradd --system --gid venom-next --no-create-home --shell /usr/sbin/nologin venom-next
+   id venom-next-build >/dev/null 2>&1 || sudo useradd --system --gid venom-next --create-home --home-dir /home/venom-next-build --shell /usr/sbin/nologin venom-next-build
+   sudo chmod 0700 /home/venom-next-build
+   sudo install -d -o venom-next-build -g venom-next -m 0750 /var/lib/venommusic-next-build
+   sudo install -d -o venom-next -g venom-next -m 0700 /var/lib/venommusic-next
+   sudo install -d -o root -g venom-next -m 0750 /var/lib/venommusic-next-update
+   sudo install -d -o root -g venom-next -m 0770 /var/lib/venommusic-next-update/queue
+   ```
+
+2. Give `venom-next-build` a **read-only deploy key for the new private repo**. Keep its private key in the builder account's `~/.ssh`, not the bot account. Verify GitHub's SSH host key before accepting it. Clone once as the builder:
+
+   ```sh
+   sudo -H -u venom-next-build git clone git@github.com:venombolteop/VenomMusic-Next.git /var/lib/venommusic-next-build/repo
+   ```
+
+3. Install the two root-owned helpers and units. Never call a script from a bot-writable directory as root.
+
+   ```sh
+   sudo install -d -m 0755 /usr/local/libexec
+   sudo install -o root -g root -m 0755 deploy/update/venommusic-next-build /usr/local/libexec/
+   sudo install -o root -g root -m 0755 deploy/update/venommusic-next-update /usr/local/libexec/
+   sudo install -o root -g root -m 0644 deploy/update/venommusic-next.service deploy/update/venommusic-next-update.service deploy/update/venommusic-next-update.path /etc/systemd/system/
+   sudo systemctl daemon-reload
+   ```
+
+4. **First deployment only:** create `/etc/venommusic-next.env` from `.env.example` and fill it in locally. Use the test bot token, test assistant, test chat IDs, and your numeric Telegram user ID in `VM_OWNER_ID`. Set `VM_ENABLE_UPDATES=1` and `VM_STATE_DIR=/var/lib/venommusic-next`. Never overwrite a working config or share secrets. Limit access with `sudo chown root:venom-next /etc/venommusic-next.env && sudo chmod 0640 /etc/venommusic-next.env`.
+
+5. **First deployment only:** build, then log in as the test assistant locally on the VPS. The update service will activate the verified release after this login. Add the test assistant to the test group before authorizing it.
+
+   ```sh
+   SHA=$(sudo -H -u venom-next-build /usr/local/libexec/venommusic-next-build fetch) &&
+   sudo -H -u venom-next-build /usr/local/libexec/venommusic-next-build build "$SHA" &&
+   sudo -u venom-next /usr/bin/node --env-file=/etc/venommusic-next.env "/var/lib/venommusic-next-build/releases/$SHA/dist/tools/login.js"
+   ```
+
+6. Start the watcher and bootstrap the first release. Install the backend marker **after** the watcher starts. Enable the bot for future host reboots after successful bootstrap.
+
+   ```sh
+   sudo systemctl enable --now venommusic-next-update.path &&
+   printf 'systemd\n' | sudo tee /var/lib/venommusic-next-update/backend >/dev/null &&
+   sudo systemctl start venommusic-next-update.service &&
+   sudo systemctl enable venommusic-next.service
+   ```
+
+Use `/updatestatus` in the bot's DM to see which release is running. Only the owner can request `/update`, in their DM or in a configured test group. Active, queued or interrupted playback blocks an update; let it finish or use `/stop` first. A queued update blocks new music requests until it finishes. Queue/rollback does not update the separately operated media API. The bot remains on the old release if build/tests fail. This mechanism is not wired to Docker or other hosting providers.
+
+Troubleshoot from the host without printing credentials:
+
+```sh
+systemctl status venommusic-next-update.path venommusic-next.service
+sudo journalctl -u venommusic-next-update.service -n 60 --no-pager
+```
+
+Keep the previous release until live testing is complete. The installer does not delete old builds automatically; review disk space periodically and remove only known inactive release directories by verified revision, never the runtime state directory. Update helper or unit changes require a fresh manual install of those root-owned files.

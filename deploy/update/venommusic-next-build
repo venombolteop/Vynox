@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 027
+export PATH=/usr/local/bin:/usr/bin:/bin
+readonly root=/var/lib/venommusic-next-build
+readonly repo=$root/repo
+readonly source=git@github.com:venombolteop/VenomMusic-Next.git
+[[ $(id -un) == venom-next-build && $EUID -ne 0 ]] || exit 20
+is_sha() { [[ ${1:-} =~ ^[0-9a-f]{40}$ ]]; }
+revision() { git -C "$repo" rev-parse --verify "refs/remotes/origin/main^{commit}"; }
+current() {
+  local link
+  link=$(readlink -- "$root/current") || return 1
+  [[ $link =~ ^releases/([0-9a-f]{40})$ ]] || return 1
+  printf '%s\n' "${BASH_REMATCH[1]}"
+}
+valid_release() {
+  local sha=$1 dir=$root/releases/$1
+  is_sha "$sha" && [[ -d $dir && ! -L $dir && -f "$dir/dist/bot/index.js" &&
+    -d "$dir/node_modules" && -f "$dir/.vm-revision" ]] && [[ $(<"$dir/.vm-revision") == "$sha" ]]
+}
+case "${1:-}" in
+  current) current ;;
+  fetch)
+    [[ $(git -C "$repo" remote get-url origin) == "$source" ]] || exit 21
+    # Only this configured upstream and branch. No arguments from Telegram.
+    export GIT_TERMINAL_PROMPT=0
+    git -C "$repo" fetch --no-tags "$source" +refs/heads/main:refs/remotes/origin/main >&2
+    next=$(revision)
+    if prev=$(current); then
+      git -C "$repo" merge-base --is-ancestor "$prev" "$next" || {
+        echo 'Refusing a non-fast-forward update.' >&2; exit 22;
+      }
+    fi
+    is_sha "$next" && printf '%s\n' "$next"
+    ;;
+  build)
+    next=${2:-}
+    is_sha "$next" && [[ $(revision) == "$next" ]] || exit 23
+    if valid_release "$next"; then exit 0; fi
+    mkdir -p "$root/releases"
+    stage=$(mktemp -d "$root/releases/.build.XXXXXXXX")
+    trap 'rm -rf -- "$stage"' EXIT
+    git -C "$repo" archive "$next" | tar -x -C "$stage"
+    (
+      cd "$stage"
+      npm ci --no-audit --no-fund
+      npm test
+      npm run smoke:native
+      npm prune --omit=dev --no-audit --no-fund
+      printf '%s\n' "$next" > .vm-revision
+      chmod -R g+rX,o-rwx .
+    ) >&2
+    # Never replace an existing release, including an active build.
+    [[ ! -e $root/releases/$next && ! -L $root/releases/$next ]] || exit 24
+    mv -T -- "$stage" "$root/releases/$next"
+    ;;
+  activate)
+    next=${2:-}
+    valid_release "$next" || exit 25
+    candidate="$root/.current.$$"
+    trap 'rm -f -- "$candidate"' EXIT
+    ln -s -- "releases/$next" "$candidate"
+    mv -Tf -- "$candidate" "$root/current"
+    ;;
+  clear)
+    next=${2:-}
+    is_sha "$next" && [[ $(current) == "$next" ]] || exit 26
+    rm -f -- "$root/current"
+    ;;
+  *) exit 27 ;;
+esac

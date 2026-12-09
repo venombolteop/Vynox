@@ -17,7 +17,11 @@ export function config(env = process.env) {
     const value = env['VM_EMOJI_' + key]?.trim();
     return value && /^[1-9]\d{0,18}$/.test(value) ? [[key, value]] : [];
   })) as Record<string, string>;
+  const owner = env.VM_OWNER_ID?.trim();
+  const ownerId = owner && /^[1-9][0-9]{0,15}$/.test(owner) ? Number(owner) : undefined;
+  const enableUpdates = env.VM_ENABLE_UPDATES === '1';
+  if (enableUpdates && (!ownerId || !Number.isSafeInteger(ownerId))) throw new Error('Set VM_OWNER_ID before enabling updates.');
   const mediaBase = env.VM_MEDIA_URL?.trim() || undefined;
-  return { apiId, apiHash, chats, ffmpeg, sample, emoji, mediaBase, mediaKey: env.VM_MEDIA_KEY?.trim(),
+  return { apiId, apiHash, ownerId, enableUpdates, chats, ffmpeg, sample, emoji, mediaBase, mediaKey: env.VM_MEDIA_KEY?.trim(),
     botToken: env.VM_BOT_TOKEN?.trim(), stateDir: resolve(env.VM_STATE_DIR || 'state') };
 }

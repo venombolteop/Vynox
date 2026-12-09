@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch isolated VenomMusic Next update requests
+
+[Path]
+PathExists=/var/lib/venommusic-next-update/queue/request
+Unit=venommusic-next-update.service
+
+[Install]
+WantedBy=multi-user.target

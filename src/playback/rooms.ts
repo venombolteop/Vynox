@@ -183,6 +183,9 @@ export class Rooms {
       throw error;
     }
   }
+  occupied() {
+    return this.work.size > 0 || [...this.rooms.values()].some(r => !!r.current || !!r.interrupted || r.pending.length > 0);
+  }
   async close() {
     this.closing = true;
     await Promise.allSettled([...this.rooms].map(([id, r]) => this.serial(id, async () => {

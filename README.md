@@ -63,3 +63,7 @@ Fill in the Telegram application API ID/hash, test bot token, and allowed test g
 For the first check, point `VM_TEST_AUDIO` at a local audio file and try `/play sample`. For search/playlists/lyrics, configure the existing Venom media API URL and optional key. If only testing local media, clear the API URL. See [the live verification checklist](docs/voice-test.md).
 
 Only allowlisted groups are handled. Queue state is in memory; play mode uses local SQLite. This is not a drop-in production replacement. See the [migration coverage list](docs/coverage.md). No production rollout is performed by this repo.
+
+## Owner-only updates
+
+On the isolated systemd deployment, the owner can run `/update` and `/updatestatus` in DM or an allowed test group. Install the [Next-only systemd updater](docs/update.md) once. The bot has no sudo or Git credentials, refuses updates during playback, and never restarts original VenomMusic.
