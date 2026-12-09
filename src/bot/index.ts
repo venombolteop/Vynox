@@ -19,9 +19,10 @@ import { Settings } from '../modules/settings/store.js';
 import { currentLyrics } from '../modules/lyrics/view.js';
 import { editableReply, renderUi as render } from '../ui/telegram-rich.js';
 import { makePalette, readEmojiCatalog, premiumIcon } from '../ui/emoji.js';
+import { currentPanel } from '../ui/player-panel.js';
 import { TrackCovers, type TrackPhoto } from '../ui/track-cover.js';
 import { actionReceipt, botHealth, loopStatus, requestMode, voteReceipt } from '../ui/replies.js';
-import { browseCard, info, playerCard, searchCard } from '../ui/cards.js';
+import { browseCard, info, playerCard, playerTiming, searchCard } from '../ui/cards.js';
 import { homeCard, helpForInput, menuCard, statusCard, type MenuContext } from '../ui/menus.js';
 import { MenuSessions } from '../modules/menu/sessions.js';
 
@@ -540,10 +541,11 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vm):/.test(query.d
     } finally { busy.delete(chat.id); }
     return;
   }
-  const match = /^vm:([a-f0-9]{16}):(queue|now|pause|resume|skip|stop)$/.exec(data);
+  const match = /^vm:([a-f0-9]{16}):(progress|queue|now|pause|resume|skip|stop)$/.exec(data);
   const existing = rooms.view(chat.id);
   if (!match || existing.run !== match[1] || !existing.current) { await answer('This player is no longer active.'); return; }
   const op = match[2]!;
+  if (op === 'progress') { await answer(playerTiming(existing).notice); return; }
   if (!isControl(op)) {
     const panel = panels.get(chat.id);
     await answer();
@@ -553,10 +555,10 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vm):/.test(query.d
       panel.queue = op === 'queue';
       updatePanel(chat.id, latest);
     } else {
-      const photo = op === 'now' ? await covers.get(chat.id, chat.inputPeer, latest.current) : undefined;
-      const current = rooms.view(chat.id);
-      if (current.run === latest.run)
-        await editPanel(chat.inputPeer, query.messageId, playerCard(current, emoji, op === 'queue'), photo).catch(() => {});
+      const target = await currentPanel(latest, () => rooms.view(chat.id),
+        track => covers.get(chat.id, chat.inputPeer, track), op === 'queue');
+      if (target)
+        await editPanel(chat.inputPeer, query.messageId, playerCard(target.view, emoji, op === 'queue'), target.photo).catch(() => {});
     }
     return;
   }
@@ -565,8 +567,12 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vm):/.test(query.d
   busy.add(chat.id);
   await answer();
   try {
-    if (await rooms.control(chat.id, op, match[1]) && panels.get(chat.id)?.id !== query.messageId)
-      await edit(playerCard(rooms.view(chat.id), emoji)).catch(() => {});
+    if (await rooms.control(chat.id, op, match[1]) && panels.get(chat.id)?.id !== query.messageId) {
+      const target = await currentPanel(rooms.view(chat.id), () => rooms.view(chat.id),
+        track => covers.get(chat.id, chat.inputPeer, track));
+      if (target && panels.get(chat.id)?.id !== query.messageId)
+        await editPanel(chat.inputPeer, query.messageId, playerCard(target.view, emoji), target.photo).catch(() => {});
+    }
   } catch { await edit(info('Control not completed', 'Use /now to check the current stream.', emoji)).catch(() => {}); }
   finally { busy.delete(chat.id); }
 })().catch(() => console.warn('A playback button could not be processed.')); });

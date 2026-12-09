@@ -12,6 +12,17 @@ export function info(heading: string, description: string, ids: Emoji = {}) {
   const context = symbol === 'UPDATE' ? 'Music · Deployment' : symbol === 'ERROR' || symbol === 'WARN' ? 'Music · Check status' : 'Music · Command result';
   return runtimeReply(ids, heading, context, symbol, [['Details', description, symbol]]);
 }
+export function playerTiming(v: Pick<PlayView, 'current' | 'elapsed' | 'paused'>) {
+  const duration = v.current?.seconds;
+  const total = typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? duration : undefined;
+  const elapsed = Number.isFinite(v.elapsed) ? Math.max(0, v.elapsed) : 0;
+  const played = format(total ? Math.min(elapsed, total) : elapsed);
+  return {
+    label: total ? played + ' ' + progressIcons(elapsed / total * 10) + ' ' + format(total) : played + ' elapsed',
+    notice: (v.paused ? 'Paused · ' : 'Playing · ') + played + (total ? ' / ' + format(total) : ' elapsed'),
+  };
+}
+
 type Button = { text: string; icon: Icon; op: Operation | 'queue' | 'now'; style?: 'primary' | 'success' | 'danger' };
 const buttons = (run: string, items: Button[], ids: Emoji) => buttonRow(items.map(item => ({
   text: item.text, icon: item.icon, style: item.style,
@@ -41,17 +52,13 @@ export function playerCard(v: PlayView, ids: Emoji = {}, queue = false) {
   if (!first && !v.pending.length) return runtimeReply(ids, 'Voice Chat idle', 'Music · This group', 'MUSIC',
     [['Player', v.failed ? 'Stopped unexpectedly' : 'Not playing', 'STATUS'], ['Upcoming', '0', 'QUEUE']], 'Use /play to request a track.');
   if (!first) return playerCard(v, ids, true);
-  const total = first.seconds && first.seconds > 0 ? first.seconds : undefined;
-  const time = total ? format(Math.min(v.elapsed, total)) + ' / ' + format(total) : format(v.elapsed);
-  const progress = total ? '<p><b>' + progressIcons(v.elapsed / total * 10) + '</b>  ' + time + '</p>' :
-    '<p><b>Elapsed</b>  ' + time + '</p>';
   return title(v.paused ? 'Playback paused' : 'Now Playing', ids) + cite(first.video ? 'VenomMusic · Video Chat' : 'VenomMusic · Voice Chat', ids) +
-    '<p><b>' + linkedTrack(first) + '</b></p>' + progress +
-    table([...(first.artist ? [['Artist', escape(first.artist)] as [string, string]] : []),
+    table([['Title', linkedTrack(first), 'MUSIC'], ...(first.artist ? [['Artist', escape(first.artist)] as [string, string]] : []),
       ['Requested by', `<a href="tg://user?id=${first.requestedBy}">${escape(first.label)}</a>`],
       ['Up next', v.pending[0] ? linkedTrack(v.pending[0]) : 'Queue is empty'], ...(v.loop !== 'off' ? [['Loop', escape(v.loop)] as [string, string]] : []),
       ...(v.votes ? [['Skip votes', v.votes + ' / 3'] as [string, string]] : [])], ids) +
-    (v.run ? buttons(v.run, [v.paused ? { text: 'Resume', icon: 'PLAY', op: 'resume', style: 'success' } :
+    (v.run ? buttonRow([{ text: playerTiming(v).label, icon: 'CLOCK', data: `vm:${v.run}:progress` }], ids) +
+      buttons(v.run, [v.paused ? { text: 'Resume', icon: 'PLAY', op: 'resume', style: 'success' } :
       { text: 'Pause', icon: 'PAUSE', op: 'pause' }, { text: 'Skip', icon: 'SKIP', op: 'skip' },
     { text: 'End', icon: 'STOP', op: 'stop', style: 'danger' }], ids) +
     buttons(v.run, [{ text: 'Queue', icon: 'QUEUE', op: 'queue' }], ids) : '');

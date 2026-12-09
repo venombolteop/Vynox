@@ -44,7 +44,7 @@ test('status, search and alerts share theme, and progress uses readable segments
   assert.match(info('Playback unavailable','Audio failed',ids), /❌ Playback unavailable/);
   const track = { source: 'sample', id: 'a', title: 'Title', requestedBy: 1, label: 'Name', seconds: 20 };
   const result = playerCard({ pending: [], loop: 'off', votes:0, current:track, paused:false, elapsed:10,run:token }, ids);
-  assert.match(result, /<p><b>▰▰▰▰▰▱▱▱▱▱<\/b>  0:10 \/ 0:20<\/p><table/);
+  assert.match(result, /:progress">[^<]*0:10 ▰▰▰▰▰▱▱▱▱▱ 0:20<\/tg-button>/);
   assert.doesNotMatch(result, /🟩|⬛/);
   assert.equal(progressIcons(2), '▰▰▱▱▱▱▱▱▱▱');
   assert.equal(progressIcons(0), '▱'.repeat(10));

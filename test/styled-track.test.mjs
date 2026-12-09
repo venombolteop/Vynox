@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { formatIst } from '../dist/ui/clock.js';
 import { smallCapsText, styleRichUi } from '../dist/ui/small-caps.js';
 import { linkedTrack } from '../dist/ui/track-link.js';
+import { currentPanel } from '../dist/ui/player-panel.js';
 import { renderUi } from '../dist/ui/telegram-rich.js';
-import { lyricsCard, browseCard, searchCard, playerCard } from '../dist/ui/cards.js';
+import { lyricsCard, browseCard, searchCard, playerCard, playerTiming } from '../dist/ui/cards.js';
 import { actionReceipt, voteReceipt } from '../dist/ui/replies.js';
 
 const track = {source:'api',id:'7lCDEYXw3mM',title:'Dil: Shreya Version & Remix',artist:'T-Series',requestedBy:3,label:'TestUser',seconds:90};
@@ -51,4 +52,35 @@ test('displayed wall-clock timestamps use IST across midnight, not the server ti
   assert.equal(formatIst(Date.UTC(2026, 11, 9, 20, 59, 2)), '2026-12-10 02:29:02 IST');
   assert.equal(formatIst(Date.UTC(2026, 11, 9, 20, 59, 2), 'date'), '2026-12-10 IST');
   assert.equal(formatIst(Infinity), 'Not available');
+});
+
+test('Now Playing puts the linked title in the table and progress in its own rich row', () => {
+  const output = playerCard(view, { CLOCK: '10' });
+  const body = output.slice(0, output.indexOf('<tg-button-row'));
+  assert.match(body, /<table[^>]*>[\s\S]*<b>Title<\/b><\/td><td><a href="https:\/\/www.youtube.com/);
+  assert.doesNotMatch(body, /[▰▱]|0:24/);
+  assert.match(output, /<tg-button-row align="center"><tg-button[^>]+data="vm:0123456789abcdef:progress"><tg-emoji emoji-id="10">[^<]+<\/tg-emoji> 0:24 ▰▰▱▱▱▱▱▱▱▱ 1:30<\/tg-button><\/tg-button-row>/);
+  assert.doesNotMatch(playerCard(view, {}, true), /:progress/);
+  assert.match(playerCard({ ...view, current: { ...track, seconds: undefined } }), /:progress"[^>]*>[^<]*0:24 elapsed/);
+  assert.deepEqual(playerTiming({ ...view, paused: true, elapsed: 150 }), {
+    label: '1:30 ▰▰▰▰▰▰▰▰▰▰ 1:30', notice: 'Paused · 1:30 / 1:30',
+  });
+});
+
+test('older player controls reuse the spoiler cover without applying stale edits', async () => {
+  const photo = { _: 'inputPhoto', id: 12n, accessHash: 20n, fileReference: Buffer.from([1]) };
+  const before = { ...view, paused: true };
+  const stable = await currentPanel(before, () => ({ ...before, elapsed: 25 }), async source => {
+    assert.equal(source.id, track.id);
+    return photo;
+  });
+  await renderUi(playerCard(stable.view), async rich => {
+    assert.match(rich.content, /tg:\/\/photo\?id=track-cover" tg-spoiler/);
+    assert.match(rich.content, /:progress/);
+    assert.equal(rich.attachments['track-cover'], photo);
+  }, undefined, stable.photo);
+  assert.equal(await currentPanel(before, () => ({ ...before, run: 'new' }), async () => photo), undefined);
+  assert.equal(await currentPanel(before, () => ({ ...before, paused: false }), async () => photo), undefined);
+  assert.equal((await currentPanel(before, () => before, async () => { throw new Error('no art'); })).photo, undefined);
+  assert.equal((await currentPanel(before, () => before, async () => assert.fail('queue is text only'), true)).photo, undefined);
 });
