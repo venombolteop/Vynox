@@ -15,8 +15,11 @@ export function chatConfig(env: Env) {
   // Pre-migration test IDs are only assistant login hints, not a hidden blocklist.
   const warmChats = ids(env.VM_TEST_CHATS, false);
   for (const id of restrict) warmChats.add(id);
-  const max = Number(env.VM_MAX_ACTIVE_GROUPS?.trim() || 4);
-  if (!Number.isInteger(max) || max < 1 || max > 16) throw new Error('VM_MAX_ACTIVE_GROUPS must be between 1 and 16.');
+  const rawMax = env.VM_MAX_ACTIVE_GROUPS?.trim() || '4';
+  const max = rawMax === '0' ? Number.POSITIVE_INFINITY : Number(rawMax);
+  if (max !== Number.POSITIVE_INFINITY && (!Number.isInteger(max) || max < 1 || max > 16)) {
+    throw new Error('VM_MAX_ACTIVE_GROUPS must be 0 (unlimited) or between 1 and 16.');
+  }
   return {
     allows: (id: number) => Number.isSafeInteger(id) && id < 0 && (restrict.size === 0 || restrict.has(id)),
     restricted: restrict.size > 0,

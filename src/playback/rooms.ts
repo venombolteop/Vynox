@@ -22,7 +22,7 @@ export class Rooms {
   private readonly slots = new Set<number>();
   private closing = false;
   constructor(private readonly voice: VoicePort, private readonly changed: (id: number, view: PlayView) => void = () => {},
-    private readonly now = () => performance.now(), private readonly maxGroups = 16) {}
+    private readonly now = () => performance.now(), private readonly maxGroups: number = 16) {}
   private room(id: number) {
     let r = this.rooms.get(id);
     if (!r) {
@@ -171,7 +171,7 @@ export class Rooms {
     catch (error) { if (initial) throw error; }
   }
   private async begin(id: number, r: Session, track: Request, offset: number, paused: boolean) {
-    if (!this.slots.has(id) && this.slots.size >= this.maxGroups) {
+    if (!this.slots.has(id) && Number.isFinite(this.maxGroups) && this.slots.size >= this.maxGroups) {
       r.interrupted = { token: randomUUID(), track, offset, paused };
       throw new Error('All playback slots are busy. Use /reconnect when a group finishes.');
     }
