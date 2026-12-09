@@ -7,3 +7,5 @@ state/
 *.session*
 *.sqlite*
 *.pcm
+
+smart_emoji_db.json

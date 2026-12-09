@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, rename, rm, writeFile, lstat } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { EmojiPalette } from '../../ui/emoji.js';
 import { info } from '../../ui/cards.js';
 
 const defaultRoot = '/var/lib/venommusic-next-update';
@@ -112,4 +113,4 @@ export class Updater {
     return state + commit;
   }
 }
-export const updateCard = (state: Result, emoji?: Record<string, string>) => info('VenomMusic Next update', results[state], emoji);
+export const updateCard = (state: Result, emoji?: EmojiPalette) => info('VenomMusic Next update', results[state], emoji);

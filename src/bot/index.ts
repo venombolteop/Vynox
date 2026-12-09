@@ -12,10 +12,13 @@ import { isAdmin, mayControl, commands, parseCommand, seekSeconds } from '../mod
 import { deployedRevision, markReady, ownerScope, updateCard, Updater } from '../modules/update/controller.js';
 import { Settings } from '../modules/settings/store.js';
 import { currentLyrics } from '../modules/lyrics/view.js';
+import { render } from '../ui/telegram-rich.js';
+import { loadEmojiPalette } from '../ui/emoji.js';
 import { helpCard, info, playerCard, searchCard } from '../ui/cards.js';
 
 process.umask(0o077);
 const cfg = config();
+const { palette: emoji, entries: emojiCount } = await loadEmojiPalette(cfg.emojiFile, cfg.emoji);
 const updater = new Updater(cfg.ownerId, cfg.enableUpdates);
 const revision = await deployedRevision();
 if (!cfg.botToken || !/^\d+:[A-Za-z0-9_-]{25,}$/.test(cfg.botToken)) throw new Error('Set a dedicated VM_BOT_TOKEN.');
@@ -41,18 +44,6 @@ if (!me.isBot || cfg.botToken.split(':')[0] !== String(me.id)) {
   await Promise.allSettled([assistant.destroy(), tg.destroy()]);
   throw new Error('Stored bot session is not for the configured token. Use a fresh test state directory.');
 }
-const rich = (content: string) => ({ type: 'html' as const, content, skipEntityDetection: true });
-const withoutEmoji = (content: string) => content.replace(/<tg-emoji emoji-id="\d+">([^<]*)<\/tg-emoji>/g, '$1');
-const rpcName = (error: unknown) => error && typeof error === 'object' && 'text' in error ? String(error.text) : '';
-async function render<T>(content: string, emit: (c: ReturnType<typeof rich>) => Promise<T>): Promise<T> {
-  try { return await emit(rich(content)); }
-  catch (error) {
-    const name = rpcName(error);
-    if (content !== withoutEmoji(content) && /^(?:CUSTOM_EMOJI_INVALID|EMOJI_DOCUMENT_INVALID|RICH_MESSAGE_CUSTOM_EMOJI_INVALID|PREMIUM_ACCOUNT_REQUIRED)$/.test(name))
-      return emit(rich(withoutEmoji(content)));
-    throw error;
-  }
-}
 const group = (chat: Chat | User): chat is Chat =>
   chat.type === 'chat' && ['supergroup', 'group'].includes(chat.chatType) && cfg.chats.has(chat.id);
 const human = (user: Chat | User): user is User => user.type === 'user' && !user.isBot && !user.isDeleted;
@@ -70,7 +61,7 @@ function updatePanel(chatId: number, v: PlayView) {
     const newest = rooms.view(chatId);
     // An older track-end notification must never overwrite a newer song.
     if (v.run !== newest.run || v.paused !== newest.paused) return;
-    await render(playerCard(newest, cfg.emoji, panel.queue), richMessage =>
+    await render(playerCard(newest, emoji, panel.queue), richMessage =>
       tg.editMessage({ chatId: panel.peer, message: panel.id, richMessage })).catch(() => {});
   });
   revisions.set(chatId, task);
@@ -98,8 +89,8 @@ const trackFor = (u: User, track: Track) => ({ ...track, requestedBy: u.id, labe
 const add = (chat: number, u: User, tracks: Track[]) => rooms.enqueueMany(chat, tracks.map(t => trackFor(u, t)));
 const isControl = (op: string): op is Operation => ['pause', 'resume', 'skip', 'stop'].includes(op);
 async function handle(m: Message, chat: Chat, actor: User, name: typeof commands[number], args: string) {
-  const status = async (heading: string, body: string) => { await send(m, info(heading, body, cfg.emoji)); };
-  if (name === 'start' || name === 'help') { await send(m, helpCard(cfg.emoji)); return; }
+  const status = async (heading: string, body: string) => { await send(m, info(heading, body, emoji)); };
+  if (name === 'start' || name === 'help') { await send(m, helpCard(emoji)); return; }
   if (name === 'settings' || name === 'playmode') {
     if (name === 'playmode' && args) {
       const mode = args.toLowerCase();
@@ -112,9 +103,9 @@ async function handle(m: Message, chat: Chat, actor: User, name: typeof commands
       'Members can queue new tracks. Use /playmode admins to restrict new requests.');
     return;
   }
-  if (name === 'lyrics') { await send(m, await currentLyrics(media, rooms.view(chat.id), cfg.emoji)); return; }
+  if (name === 'lyrics') { await send(m, await currentLyrics(media, rooms.view(chat.id), emoji)); return; }
   if (name === 'now' || name === 'queue') {
-    const sent = await send(m, playerCard(rooms.view(chat.id), cfg.emoji, name === 'queue'));
+    const sent = await send(m, playerCard(rooms.view(chat.id), emoji, name === 'queue'));
     if (name === 'now' && rooms.view(chat.id).current) panels.set(chat.id, { peer: chat.inputPeer, id: sent.id });
     return;
   }
@@ -171,7 +162,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: typeof commands
       await status('Playback controls', 'Only an admin or the current track requester can do that.'); return;
     }
     if (!await rooms.control(chat.id, name, existing.run ?? null)) { await status('Playback controls', 'That action is not available now.'); return; }
-    if (!panels.has(chat.id)) await send(m, playerCard(rooms.view(chat.id), cfg.emoji));
+    if (!panels.has(chat.id)) await send(m, playerCard(rooms.view(chat.id), emoji));
     return;
   }
   if (requestingUpdate || await updater.waiting() || requestingUpdate) {
@@ -208,20 +199,20 @@ async function handle(m: Message, chat: Chat, actor: User, name: typeof commands
       const token = randomBytes(8).toString('hex');
       const entry: Selection = { actor: actor.id, group: chat.id, tracks, expires: Date.now() + 120_000 };
       selections.set(token, entry);
-      try { entry.messageId = (await send(m, searchCard(tracks, token, cfg.emoji, catalog ? catalog.platform + ' · ' + catalog.title : undefined))).id; }
+      try { entry.messageId = (await send(m, searchCard(tracks, token, emoji, catalog ? catalog.platform + ' · ' + catalog.title : undefined))).id; }
       catch (error) { selections.delete(token); throw error; }
     } else {
       const before = rooms.view(chat.id);
       const loading = await send(m, info(before.current || before.interrupted ? 'Adding to queue' : 'Preparing audio',
-        name === 'playlist' ? tracks.length + ' playable tracks' : tracks[0]!.title, cfg.emoji));
+        name === 'playlist' ? tracks.length + ' playable tracks' : tracks[0]!.title, emoji));
       let v: PlayView;
       try { v = await add(chat.id, actor, name === 'playlist' ? tracks : tracks.slice(0, 1)); }
       catch (error) {
-        await render(info('Playback unavailable', error instanceof Error ? error.message : 'Try again.', cfg.emoji),
+        await render(info('Playback unavailable', error instanceof Error ? error.message : 'Try again.', emoji),
           richMessage => tg.editMessage({ chatId: chat.inputPeer, message: loading.id, richMessage })).catch(() => {});
         return;
       }
-      const markup = playerCard(v, cfg.emoji, !!(before.current || before.interrupted));
+      const markup = playerCard(v, emoji, !!(before.current || before.interrupted));
       await render(markup, richMessage => tg.editMessage({ chatId: chat.inputPeer, message: loading.id, richMessage }));
       if (!before.current && !before.interrupted) panels.set(chat.id, { peer: chat.inputPeer, id: loading.id });
       else updatePanel(chat.id, v);
@@ -237,14 +228,14 @@ dispatcher.onNewMessage(filters.command(['update', 'updatestatus']), m => {
   void (async () => {
     if (match[1]?.toLowerCase() === 'updatestatus') {
       const state = await updater.status(scope, revision, args);
-      if (state) await send(m, info('VenomMusic Next update', state, cfg.emoji));
+      if (state) await send(m, info('VenomMusic Next update', state, emoji));
       return;
     }
-    if (requestingUpdate) { await send(m, updateCard('busy', cfg.emoji)); return; }
+    if (requestingUpdate) { await send(m, updateCard('busy', emoji)); return; }
     requestingUpdate = true;
     try {
       const state = await updater.request(scope, args, () => busy.size > 0 || rooms.occupied());
-      if (state) await send(m, updateCard(state, cfg.emoji));
+      if (state) await send(m, updateCard(state, emoji));
     } finally { requestingUpdate = false; }
   })().catch(() => console.error('Update command response could not be delivered.'));
 });
@@ -254,7 +245,7 @@ dispatcher.onNewMessage(filters.command([...commands]), m => {
   const parsed = parseCommand(m.text, me.username ?? undefined);
   if (!parsed) return;
   void handle(m, chat, actor, parsed.name, parsed.args).catch(() =>
-    send(m, info('Request not completed', 'Check /now before retrying.', cfg.emoji)).catch(() => {}));
+    send(m, info('Request not completed', 'Check /now before retrying.', emoji)).catch(() => {}));
 });
 dispatcher.onCallbackQuery(async query => {
   const chat = query.chat, actor = query.user, data = query.dataStr ?? '';
@@ -282,10 +273,10 @@ dispatcher.onCallbackQuery(async query => {
       const before = rooms.view(chat.id);
       const v = await add(chat.id, actor, [track]);
       if (!before.current && !before.interrupted) panels.set(chat.id, { peer: chat.inputPeer, id: query.messageId });
-      await edit(playerCard(v, cfg.emoji, !!(before.current || before.interrupted))).catch(() => {});
+      await edit(playerCard(v, emoji, !!(before.current || before.interrupted))).catch(() => {});
       if (before.current) updatePanel(chat.id, v);
     } catch {
-      await edit(info('Playback unavailable', 'Check /now, the media API and Voice Chat before retrying.', cfg.emoji)).catch(() => {});
+      await edit(info('Playback unavailable', 'Check /now, the media API and Voice Chat before retrying.', emoji)).catch(() => {});
     } finally { busy.delete(chat.id); }
     return;
   }
@@ -297,7 +288,7 @@ dispatcher.onCallbackQuery(async query => {
     const panel = panels.get(chat.id);
     if (panel?.id === query.messageId) panel.queue = op === 'queue';
     await answer();
-    await edit(playerCard(existing, cfg.emoji, op === 'queue')).catch(() => {});
+    await edit(playerCard(existing, emoji, op === 'queue')).catch(() => {});
     return;
   }
   if (!await mayControl(tg, actor, chat, existing.current.requestedBy)) { await answer('Only admins or the requester can control this track.'); return; }
@@ -306,8 +297,8 @@ dispatcher.onCallbackQuery(async query => {
   await answer();
   try {
     if (await rooms.control(chat.id, op, match[1]) && panels.get(chat.id)?.id !== query.messageId)
-      await edit(playerCard(rooms.view(chat.id), cfg.emoji)).catch(() => {});
-  } catch { await edit(info('Control not completed', 'Use /now to check the current stream.', cfg.emoji)).catch(() => {}); }
+      await edit(playerCard(rooms.view(chat.id), emoji)).catch(() => {});
+  } catch { await edit(info('Control not completed', 'Use /now to check the current stream.', emoji)).catch(() => {}); }
   finally { busy.delete(chat.id); }
 });
 dispatcher.onError(() => { console.error('A Telegram update could not be processed.'); return true; });
@@ -320,7 +311,7 @@ if (revision) {
     throw new Error('Could not write managed release readiness.');
   }
 }
-console.log('VenomMusic Next ready for allowlisted test groups.');
+console.log(`VenomMusic Next ready for allowlisted test groups. Premium catalogue entries: ${emojiCount}.`);
 async function close() {
   if (shutdown.signal.aborted) return;
   shutdown.abort();

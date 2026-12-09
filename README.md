@@ -67,3 +67,9 @@ Only allowlisted groups are handled. Queue state is in memory; play mode uses lo
 ## Owner-only updates
 
 On the isolated systemd deployment, the owner can run `/update` and `/updatestatus` in DM or an allowed test group. Install the [Next-only systemd updater](docs/update.md) once. The bot has no sudo or Git credentials, refuses updates during playback, and never restarts original VenomMusic.
+
+## Premium emoji catalogue
+
+Point `VM_SMART_EMOJI_FILE` at the same JSON format used by PampaRobot, e.g. `{"🎧":{"ids":["5170245200409644210"]}}`. Reuse a local copy readable by the Next bot user; do not commit the catalogue or put it into an image. The Next systemd service uses `ProtectHome=yes`, so use a Next-owned location outside `/home`, e.g. `/var/lib/venommusic-next/smart_emoji_db.json`. If unspecified, the bot also checks for a local `smart_emoji_db.json` in its working directory.
+
+Titles, table fields and buttons prefer matching catalogue icons, then a nearby icon, then an optional manual ID or catalogue fallback. If the catalogue is absent or Telegram rejects a custom emoji, the bot can still send its cards with standard emoji. Telegram permissions and rendering still need a live check.
