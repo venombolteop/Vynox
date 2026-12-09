@@ -20,7 +20,7 @@ export type SystemInfo = Readonly<{
 const GiB = 2 ** 30;
 const gib = (bytes: number) => Math.round((bytes / GiB) * 10) / 10;
 
-async function prettyOs(): Promise<string> {
+export async function prettyOs(): Promise<string> {
   try {
     const release = await readFile('/etc/os-release', 'utf8');
     const pretty = /^PRETTY_NAME="(.+)"$/m.exec(release)?.[1];

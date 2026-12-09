@@ -7,8 +7,24 @@ export type PlayView = { current?: Request; interrupted?: Request; interruption?
   elapsed: number; failed?: boolean; loop: Loop; votes: number };
 export type RoomEvent = {
   phase: 'started' | 'queued' | 'paused' | 'resumed' | 'skipped' | 'ended' | 'finished' | 'interrupted' | 'failed' | 'seeked' | 'reconnected';
-  track?: Track; queue?: number; elapsed?: number; startedMs?: number; added?: number;
+  chatId: number; track?: Request; queue?: number; elapsed?: number; startedMs?: number; added?: number;
+  previousPosition?: number; cleared?: number; votes?: number; loop?: Loop;
+  cause?: 'slots-full' | 'start-failed' | 'voice-interrupted' | 'source-failed' |
+    'call-not-available' | 'call-connection-failed' | 'media-prepare-failed';
 };
+function startFailure(error: unknown): NonNullable<RoomEvent['cause']> {
+  if (error instanceof Error) {
+    switch (error.message) {
+      case 'Open Voice Chat and add the playback assistant to this group. Its account must already know the group.':
+        return 'call-not-available';
+      case 'Voice Chat connection failed. Check that the assistant can speak in this group.':
+        return 'call-connection-failed';
+      case 'Audio could not be prepared. Check the source, media API and FFmpeg.':
+        return 'media-prepare-failed';
+    }
+  }
+  return 'start-failed';
+}
 export interface VoicePort {
   start(chat: number, track: Track, finish: (failed: boolean) => void, offset?: number): Promise<number | void>;
   pause(chat: number): Promise<boolean>;
@@ -51,8 +67,8 @@ export class Rooms {
       elapsed: r.current ? this.position(r) : r.interrupted?.offset ?? 0, run: r.run, failed: r.failed,
       loop: r.loop, votes: r.voters.size };
   }
-  private event(event: RoomEvent) {
-    try { this.onEvent(event); } catch { /* Logging never changes playback. */ }
+  private event(chatId: number, event: Omit<RoomEvent, 'chatId'>) {
+    try { this.onEvent({ ...event, chatId }); } catch { /* Logging never changes playback. */ }
   }
   enqueue(id: number, track: Request) { return this.enqueueMany(id, [track]); }
   enqueueMany(id: number, tracks: readonly Request[]) {
@@ -71,7 +87,7 @@ export class Rooms {
       if (!tracks.length || r.pending.length + tracks.length > (r.current && r.loop === 'queue' ? 29 : 30)) throw new Error('This would exceed the 30-track queue.');
       const willStart = !r.current && !r.interrupted;
       r.pending.push(...tracks);
-      if (tracks.length > (willStart ? 1 : 0)) this.event({
+      if (tracks.length > (willStart ? 1 : 0)) this.event(id, {
         phase: 'queued', track: tracks[willStart ? 1 : 0],
         queue: r.pending.length - (willStart ? 1 : 0), added: tracks.length - (willStart ? 1 : 0),
       });
@@ -90,24 +106,25 @@ export class Rooms {
       const track = r.current ?? r.interrupted?.track;
       const elapsed = r.current ? this.position(r) : r.interrupted?.offset;
       if (op === 'stop') {
+        const cleared = r.pending.length;
         r.run = undefined; this.rooms.delete(id);
         try { await this.voice.stop(id); } finally { this.slots.delete(id); }
-        this.event({ phase: 'ended', track, elapsed, queue: 0 });
+        this.event(id, { phase: 'ended', track, elapsed, queue: 0, cleared });
       } else if (op === 'skip') {
         if (!r.current && !r.interrupted && !r.pending.length) return false;
-        this.event({ phase: 'skipped', track, elapsed, queue: r.pending.length });
+        this.event(id, { phase: 'skipped', track, elapsed, queue: r.pending.length });
         r.interrupted = undefined;
         await this.next(id, r, false);
       } else if (op === 'pause' && !r.paused) {
         if (!await this.voice.pause(id)) return false;
         r.elapsed += Math.max(0, this.now() - r.since);
         r.paused = true;
-        this.event({ phase: 'paused', track, elapsed: this.position(r), queue: r.pending.length });
+        this.event(id, { phase: 'paused', track, elapsed: this.position(r), queue: r.pending.length });
       } else if (op === 'resume' && r.paused) {
         if (!await this.voice.resume(id)) return false;
         r.since = this.now();
         r.paused = false;
-        this.event({ phase: 'resumed', track, elapsed: this.position(r), queue: r.pending.length });
+        this.event(id, { phase: 'resumed', track, elapsed: this.position(r), queue: r.pending.length });
       } else return false;
       this.emit(id);
       return true;
@@ -142,7 +159,7 @@ export class Rooms {
       r.voters.add(actor);
       const count = r.voters.size;
       if (count >= 3) {
-        this.event({ phase: 'skipped', track: r.current, elapsed: this.position(r), queue: r.pending.length });
+        this.event(id, { phase: 'skipped', track: r.current, elapsed: this.position(r), queue: r.pending.length, votes: count });
         await this.next(id, r, false);
       }
       this.emit(id);
@@ -154,9 +171,9 @@ export class Rooms {
       const r = this.rooms.get(id);
       if (this.closing || !r?.current || r.run !== run || !r.current.seconds ||
           !Number.isInteger(seconds) || seconds < 0 || seconds >= r.current.seconds) return false;
-      const track = r.current, paused = r.paused;
+      const track = r.current, paused = r.paused, previousPosition = this.position(r);
       await this.retire(id, r);
-      try { await this.begin(id, r, track, seconds, paused, 'seeked'); }
+      try { await this.begin(id, r, track, seconds, paused, 'seeked', previousPosition); }
       finally { this.emit(id); }
       return true;
     });
@@ -192,11 +209,11 @@ export class Rooms {
     catch (error) { if (initial) throw error; }
   }
   private async begin(id: number, r: Session, track: Request, offset: number, paused: boolean,
-    phase: 'started' | 'seeked' | 'reconnected' = 'started') {
+    phase: 'started' | 'seeked' | 'reconnected' = 'started', previousPosition?: number) {
     const startedAt = this.now();
     if (!this.slots.has(id) && Number.isFinite(this.maxGroups) && this.slots.size >= this.maxGroups) {
       r.interrupted = { token: randomUUID(), track, offset, paused };
-      this.event({ phase: 'failed', track, elapsed: offset, queue: r.pending.length });
+      this.event(id, { phase: 'failed', track, elapsed: offset, queue: r.pending.length, cause: 'slots-full' });
       throw new Error('All playback slots are busy. Use /reconnect when a group finishes.');
     }
     this.slots.add(id);
@@ -209,12 +226,12 @@ export class Rooms {
           const current = r.current;
           if (failed) {
             const position = this.position(r);
-            this.event({ phase: 'interrupted', track: current, elapsed: position, queue: r.pending.length });
+            this.event(id, { phase: 'interrupted', track: current, elapsed: position, queue: r.pending.length, cause: 'voice-interrupted' });
             r.interrupted = { token: randomUUID(), track: current, offset: current.seconds ? Math.min(position, current.seconds - 1) : 0, paused: r.paused };
             r.failed = true;
             await this.retire(id, r);
           } else {
-            this.event({ phase: 'finished', track: current, elapsed: this.position(r), queue: r.pending.length });
+            this.event(id, { phase: 'finished', track: current, elapsed: this.position(r), queue: r.pending.length, loop: r.loop });
             if (r.loop === 'queue' && r.pending.length < 30) r.pending.push(current);
             await this.next(id, r, false, r.loop === 'track' ? current : undefined);
           }
@@ -224,9 +241,9 @@ export class Rooms {
       r.current = typeof seconds === 'number' && seconds > 0 ? { ...track, seconds: offset + Math.ceil(seconds) } : track;
       r.since = this.now(); r.elapsed = offset * 1000; r.paused = false; r.failed = false; r.interrupted = undefined;
       if (paused && await this.voice.pause(id)) r.paused = true;
-      this.event({ phase, track: r.current, elapsed: offset, queue: r.pending.length, startedMs: this.now() - startedAt });
+      this.event(id, { phase, track: r.current, elapsed: offset, queue: r.pending.length, startedMs: this.now() - startedAt, loop: r.loop, previousPosition });
     } catch (error) {
-      this.event({ phase: 'failed', track, elapsed: offset, queue: r.pending.length, startedMs: this.now() - startedAt });
+      this.event(id, { phase: 'failed', track, elapsed: offset, queue: r.pending.length, startedMs: this.now() - startedAt, cause: startFailure(error) });
       r.run = undefined; r.current = undefined; r.paused = false;
       r.interrupted = { token: randomUUID(), track, offset, paused }; r.failed = true;
       try { await this.voice.stop(id); } finally { this.slots.delete(id); }

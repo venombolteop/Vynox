@@ -1,12 +1,13 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { InputPeerLike, TelegramClient } from '@mtcute/node';
+import type { Chat, InputPeerLike, TelegramClient, User } from '@mtcute/node';
 import { bounded } from '../../bot/time.js';
-import type { Track } from '../../playback/rooms.js';
+import type { RoomEvent } from '../../playback/rooms.js';
 import type { EmojiPalette, Icon } from '../../ui/emoji.js';
 import { buttonRow, escape, quote, table, title } from '../../ui/layout.js';
 import { renderUi } from '../../ui/telegram-rich.js';
+import type { Settings } from '../settings/store.js';
 import { linkedTrack, trackUrl } from '../../ui/track-link.js';
 
 const phases = {
@@ -14,21 +15,23 @@ const phases = {
   skipped: 'Track skipped', ended: 'Playback ended', finished: 'Track finished', interrupted: 'Playback interrupted',
   failed: 'Playback failed', seeked: 'Playback position changed', reconnected: 'Playback reconnected',
 } as const;
-type Phase = keyof typeof phases;
-export type PlaybackEvent = {
-  phase: Phase;
-  track?: Track;
-  queue?: number;
-  added?: number;
-  elapsed?: number;
-  startedMs?: number;
-  at?: number;
-};
+export type PlaybackEvent = RoomEvent & { at?: number };
+const failureNotes = {
+  'source-failed': 'Media lookup or source validation failed',
+  'slots-full': 'All playback slots were busy',
+  'call-not-available': 'Voice chat was unavailable or the assistant could not access it',
+  'call-connection-failed': 'Voice chat connection failed; check assistant speaking rights',
+  'media-prepare-failed': 'Audio preparation failed; check the media source, media API and FFmpeg',
+  'start-failed': 'Could not start playback',
+  'voice-interrupted': 'Voice connection or stream was interrupted',
+} as const;
+const loopLabels = { off: 'Off', track: 'Current track', queue: 'Entire queue' } as const;
 type Context = { chatId: number; actorId: number };
 type CallbackContext = Context & { messageId: number };
-type LoggerClient = Pick<TelegramClient, 'getFullChat' | 'sendRichMessage' | 'sendText'>;
+type LoggerClient = Pick<TelegramClient, 'getFullChat' | 'getChat' | 'getChatMember' | 'sendRichMessage' | 'sendText'>;
 type LoggerOptions = {
   tg: LoggerClient; stateDir: string; ownerId?: number; destination?: number; emoji: EmojiPalette;
+  sharing?: Pick<Settings, 'logShareOwner' | 'setLogShare'>;
   signal: AbortSignal; clock?: () => number; warn?: (message: string) => void;
 };
 type Ticket = Context & { messageId?: number; expires: number };
@@ -42,9 +45,28 @@ function time(value: number) {
 function finiteCount(value: unknown, maximum: number): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= maximum;
 }
-export function playbackLogCard(event: PlaybackEvent, palette: EmojiPalette, now = Date.now()) {
+const labelText = (value: string) =>
+  escape(Array.from(value.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]+/gu, ' ').trim()).slice(0, 120).join(''));
+
+type SourceGroup = { ref: string; identity?: { id: number; name: string; username?: string } };
+const publicHandle = (value?: string | null) => value && /^[a-z][a-z0-9_]{2,31}$/i.test(value) ? value : undefined;
+
+function sourceMarkup(group?: SourceGroup) {
+  if (!group) return '';
+  const identity = group.identity;
+  if (!identity) return 'Private or unresolved group';
+  const handle = publicHandle(identity.username);
+  const name = labelText(identity.name);
+  return handle ? (name ? name + ' · ' : '') + '<a href="https://t.me/' + handle + '">@' + handle + '</a>'
+    : name || 'Private group';
+}
+
+export function playbackLogCard(event: PlaybackEvent, palette: EmojiPalette, now = Date.now(), destination?: number) {
   const track = event.track;
   const link = track && trackUrl(track);
+  // The same verified private chat already has access to its own playback
+  // metadata. Never include identifying details in a cross-chat log.
+  const sameChat = destinationId(destination) && event.chatId === destination;
   const at = finiteCount(event.at, 8_640_000_000_000_000) ? event.at : now;
   const icon: Icon = event.phase === 'failed' || event.phase === 'interrupted' ? 'WARN' :
     event.phase === 'queued' ? 'QUEUE' : event.phase === 'ended' ? 'STOP' : 'MUSIC';
@@ -55,16 +77,37 @@ export function playbackLogCard(event: PlaybackEvent, palette: EmojiPalette, now
     rows.push(['Track', linkedTrack(track), 'MUSIC']);
     if (track.artist) rows.push(['Artist', escape(track.artist.slice(0, 100)), 'INFO']);
   }
+  if (!link && sameChat && track?.source === 'telegram' && track.telegram?.chat === destination) {
+    const name = labelText(track.title);
+    if (name) rows.push(['Track', name, 'MUSIC']);
+  }
+  if (sameChat && track && positiveId(track.requestedBy)) {
+    rows.push(['Requested by', '<a href="tg://user?id=' + track.requestedBy + '">' +
+      (labelText(track.label ?? '') || 'Open profile') + '</a>', 'USER']);
+  }
   if (track) rows.push(['Format', track.video ? 'Video and audio' : 'Audio', track.video ? 'PLAY' : 'MUSIC']);
   if (finiteCount(track?.seconds, 86_400)) rows.push(['Duration', time(track.seconds), 'CLOCK']);
   const timeline: Array<readonly [string, string, Icon]> = [];
-  if (finiteCount(event.elapsed, 86_400)) timeline.push(['Position', time(event.elapsed), 'CLOCK']);
+  if (event.phase === 'seeked' && finiteCount(event.previousPosition, 86_400))
+    timeline.push(['Previous position', time(event.previousPosition), 'CLOCK']);
+  if (finiteCount(event.elapsed, 86_400)) {
+    timeline.push([event.phase === 'seeked' ? 'New position' : 'Position', time(event.elapsed), 'CLOCK']);
+    if (['started', 'paused', 'resumed', 'seeked', 'reconnected'].includes(event.phase) && finiteCount(track?.seconds, 86_400))
+      timeline.push(['Remaining', time(Math.max(0, track.seconds - event.elapsed)), 'CLOCK']);
+  }
   if (event.phase === 'queued' && finiteCount(event.added, 30) && Number.isInteger(event.added) && event.added >= 1)
     timeline.push(['Added tracks', String(event.added), 'QUEUE']);
   if (finiteCount(event.queue, 1_000)) timeline.push(['Upcoming', String(Math.trunc(event.queue)), 'QUEUE']);
+  if (event.phase === 'ended' && finiteCount(event.cleared, 30) && Number.isInteger(event.cleared))
+    timeline.push(['Cleared from queue', String(event.cleared), 'QUEUE']);
+  if (event.phase === 'skipped' && finiteCount(event.votes, 3) && event.votes === 3)
+    timeline.push(['Skipped by votes', '3 / 3', 'VOTES']);
+  if (event.loop && Object.hasOwn(loopLabels, event.loop)) timeline.push(['Loop', loopLabels[event.loop], 'UPDATE']);
+  if ((event.phase === 'failed' || event.phase === 'interrupted') && event.cause && Object.hasOwn(failureNotes, event.cause))
+    timeline.push(['Reason', escape(failureNotes[event.cause]), 'WARN']);
   if (finiteCount(event.startedMs, 600_000)) timeline.push(['Startup time', (event.startedMs / 1_000).toFixed(2) + ' s', 'CLOCK']);
   timeline.push(['Time (UTC)', new Date(at).toISOString().slice(0, 19).replace('T', ' '), 'CLOCK']);
-  return title(phases[event.phase], palette, icon) + quote('VenomMusic Next · Playback logger', palette) +
+  return title(phases[event.phase], palette, icon) + quote('Playback logger', palette) +
     table(rows, palette, ['Track details', 'Value']) +
     quote('Playback event', palette, 'CLOCK') + table(timeline, palette, ['Metric', 'Value']) +
     (link ? buttonRow([{ text: 'Open video', icon: 'PLAY', symbol: '↗', url: link }], palette) : '');
@@ -73,6 +116,7 @@ export function playbackLogCard(event: PlaybackEvent, palette: EmojiPalette, now
 /** Keep exact destination and owner bound to the persisted opt-in. */
 export class PlaybackLogger {
   private readonly state: string;
+  private readonly refKey = randomBytes(32);
   private readonly clock: () => number;
   private readonly warn: (message: string) => void;
   private enabled = false;
@@ -122,6 +166,65 @@ export class PlaybackLogger {
       (context.chatId === context.actorId || destinationId(context.chatId));
   }
 
+  reference(chatId: number) {
+    return 'VM-' + createHmac('sha256', this.refKey).update(String(chatId)).digest('hex').slice(0, 10).toUpperCase();
+  }
+
+  private async membership(chatId: InputPeerLike, userId: InputPeerLike, expected: number, creator = false) {
+    try {
+      const member = await bounded(this.options.tg.getChatMember({ chatId, userId }), 4000);
+      return !!member && member.user.id === expected && !member.user.isBot && !member.user.isDeleted &&
+        (creator ? member.status === 'creator' : ['creator', 'admin', 'member'].includes(member.status));
+    } catch { return false; }
+  }
+
+  async shareGroup(chat: Chat, actor: User, arg: string) {
+    const id = this.options.destination;
+    const settings = this.options.sharing;
+    if (!settings || !destinationId(id)) return 'A private playback logger is not configured.';
+    if (this.options.signal.aborted || !destinationId(chat.id) || actor.isBot || actor.isDeleted || !positiveId(actor.id) ||
+        !await this.membership(chat.inputPeer, actor.inputPeer, actor.id, true))
+      return 'Only this group’s verified owner can change playback sharing.';
+    const mode = arg.trim().toLowerCase();
+    if (mode === 'off') {
+      settings.setLogShare(chat.id, id);
+      return 'Group name and ID sharing is off. Public group details may still be shown.';
+    }
+    if (mode !== 'on') return settings.logShareOwner(chat.id, id)
+      ? 'Group name and ID sharing is on. Use /playlogshare off to revoke.'
+      : 'Group name and ID sharing is off. /playlogshare on shares this group’s name and ID with the configured private logger.';
+    const peer = await this.target();
+    if (!peer || !await this.membership(peer, actor.inputPeer, actor.id))
+      return 'To share details, you must also be a member of the configured private logger.';
+    if (this.options.signal.aborted) return 'Bot is shutting down.';
+    settings.setLogShare(chat.id, id, actor.id);
+    return 'Group name and ID sharing is on. Requester and private track details are not shared across groups.';
+  }
+
+  private async source(chatId: number, target: InputPeerLike): Promise<SourceGroup | undefined> {
+    if (!destinationId(chatId)) return;
+    const ref = this.reference(chatId);
+    try {
+      const chat = await bounded(this.options.tg.getChat(chatId), 2500);
+      if (chat.id !== chatId || chat.isMin || !['group', 'supergroup', 'gigagroup', 'community'].includes(chat.chatType)) return { ref };
+      const username = publicHandle(chat.username);
+      const id = this.options.destination;
+      if (username || chatId === id) return { ref, identity: { id: chatId, name: chat.title, username } };
+      if (destinationId(id)) {
+        const shareOwner = this.options.sharing?.logShareOwner(chatId, id);
+        if (positiveId(shareOwner)) {
+          const [groupOwner, loggerMember] = await Promise.all([
+            this.membership(chat.inputPeer, shareOwner, shareOwner, true),
+            this.membership(target, shareOwner, shareOwner),
+          ]);
+          if (groupOwner && loggerMember && this.options.sharing?.logShareOwner(chatId, id) === shareOwner)
+            return { ref, identity: { id: chatId, name: chat.title } };
+        }
+      }
+    } catch { /* keep the correlation reference without chat identity */ }
+    return { ref };
+  }
+
   private async target(): Promise<InputPeerLike | undefined> {
     const id = this.options.destination;
     if (!destinationId(id) || this.options.signal.aborted) return;
@@ -130,7 +233,7 @@ export class PlaybackLogger {
       // Verify each delivery so changing a logger to public is respected.
       // Any linked discussion is conservatively disallowed.
       if (chat.id !== id || !chat.isMember || chat.isMin ||
-          !['group', 'supergroup', 'channel'].includes(chat.chatType) ||
+          !chat.full || !['group', 'supergroup', 'channel'].includes(chat.chatType) ||
           chat.username || chat.usernames?.some(name => name.active) ||
           ('linkedChatId' in chat.full && !!chat.full.linkedChatId) ||
           ('hasLink' in chat.raw && !!chat.raw.hasLink) ||
@@ -160,7 +263,8 @@ export class PlaybackLogger {
       table([
         ['Status', this.enabled ? 'On' : 'Off', this.enabled ? 'OK' : 'WARN'],
         ['Destination', destinationId(this.options.destination) ? 'Configured logger; private access required' : 'Not configured', 'GROUP'],
-        ['Privacy', 'Public YouTube details only; no requesters or private chat details.', 'INFO'],
+        ['Event details', 'Source group, track, timing, queue and outcome', 'MUSIC'],
+        ['Privacy', 'Private group name/ID requires /playlogshare. Requesters and Telegram track names stay in their own chat.', 'INFO'],
       ], ids) + (notice ? quote(notice, ids) : '') +
       buttonRow([
         { text: 'Enable', icon: 'OK', style: 'success', data: 'vmlog:' + token + ':on' },
@@ -207,16 +311,24 @@ export class PlaybackLogger {
       return Promise.resolve();
     const admitted = this.clock();
     const generation = this.generation;
-    // Capture only the rendered, sanitized projection rather than retain raw event objects.
-    const markup = playbackLogCard(event, this.options.emoji, admitted);
+    const markup = playbackLogCard(event, this.options.emoji, admitted, this.options.destination);
+    const chatId = event.chatId;
     this.waiting++;
     const deliverable = () => this.enabled && this.generation === generation && !this.options.signal.aborted && this.clock() - admitted < 45_000;
     this.tail = this.tail.then(async () => {
       if (!deliverable()) return;
       const target = await this.target();
       if (!target || !deliverable()) return;
+      const group = await this.source(chatId, target);
+      if (!deliverable()) return;
+      const context = group ? quote('Playback source', this.options.emoji, 'GROUP') + table([
+        ['Source group', sourceMarkup(group), 'GROUP'],
+        ...(group.identity ? [['Group ID', String(group.identity.id), 'INFO'] as const] : []),
+        ['Group reference', escape(group.ref), 'INFO'],
+      ], this.options.emoji) : '';
+      const result = context ? markup.replace('</table>', '</table>' + context) : markup;
       const options = () => ({ silent: true, abortSignal: AbortSignal.any([this.options.signal, AbortSignal.timeout(6_000)]) });
-      await bounded(renderUi(markup,
+      await bounded(renderUi(result,
         content => this.options.tg.sendRichMessage(target, { content, ...options() }),
         text => this.options.tg.sendText(target, text, options())), 13_000);
     }).catch(() => this.warn('Playback logger delivery was not confirmed.')).finally(() => { this.waiting--; });

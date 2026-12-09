@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Settings } from '../dist/modules/settings/store.js';
 import { PlaybackLogger, playbackLogCard } from '../dist/modules/logger/playback.js';
 
 const loggerId = -1001234567890;
@@ -13,17 +14,26 @@ const valid = {
   inputPeer: { _: 'inputPeerChannel', channelId: 1234567890, accessHash: 123n },
 };
 const track = { source: 'api', id: '7lCDEYXw3mM', title: 'Song & Name', artist: 'Artist Name', seconds: 243 };
-const event = { phase: 'started', track, queue: 2, elapsed: 11, startedMs: 2452, at: 1768000020000 };
+const sourceId = -1002200220022;
+const event = { chatId: sourceId, phase: 'started', track, queue: 2, elapsed: 11, startedMs: 2452, at: 1768000020000 };
 const tokenOf = markup => markup.match(/data="vmlog:([a-f0-9]{16}):on"/)?.[1];
 
 async function fixture(t) {
   const stateDir = await mkdtemp(join(tmpdir(), 'venom-playback-logger-'));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   const messages = [];
-  const state = { info: valid, clock: 1768000020000, reads: 0, plain: 0, warnings: 0 };
+  const settings = new Settings(join(stateDir, 'settings.sqlite'));
+  t.after(() => settings.close());
+  const source = { id: sourceId, chatType: 'supergroup', inputPeer: 'source-peer', title: 'Private <Music>', isMin: false };
+  const state = { info: valid, source, creator: true, member: true, clock: 1768000020000, reads: 0, plain: 0, warnings: 0 };
   const options = {
     tg: {
       async getFullChat(id) { assert.equal(id, loggerId); state.reads++; return state.info; },
+      async getChat() { return state.source; },
+      async getChatMember({ chatId }) {
+        return { user: { id: 42 }, status: chatId === source.inputPeer ?
+          (state.creator ? 'creator' : 'admin') : (state.member ? 'member' : 'left') };
+      },
       async sendRichMessage(peer, options) {
         assert.deepEqual(peer, valid.inputPeer);
         assert.equal(options.silent, true);
@@ -31,7 +41,7 @@ async function fixture(t) {
       },
       async sendText() { state.plain++; },
     },
-    stateDir, ownerId: 42, destination: loggerId, emoji: {},
+    stateDir, sharing: settings, ownerId: 42, destination: loggerId, emoji: {},
     signal: new AbortController().signal, clock: () => state.clock, warn: () => { state.warnings++; },
   };
   return { stateDir, messages, state, options, logger: new PlaybackLogger(options) };
@@ -117,6 +127,62 @@ test('private tracks, malformed video IDs, and requester or chat data are not di
     assert.match(card, /0:45/);
     assert.doesNotMatch(card, /Secret|PrivateTitle|821236147|1001222333444|81293023|private\/123|youtube\.com/);
   }
+});
+
+test('playback source link and numeric group ID are exposed only for the exact public source', async t => {
+  const f = await fixture(t);
+  await f.logger.command(owner, 'enable', async () => 501);
+  await f.logger.log(event);
+  assert.match(f.messages[0], new RegExp(f.logger.reference(sourceId)));
+  assert.doesNotMatch(f.messages[0], /Private &lt;Music&gt;|-1002200220022/);
+  f.state.source = { ...f.state.source, title: 'Public & Music', username: 'MusicGroup' };
+  await f.logger.log(event);
+  assert.match(f.messages[1], /Public &amp; Music.*href="https:\/\/t.me\/MusicGroup"/);
+  assert.match(f.messages[1], /-1002200220022/);
+  f.state.source = { ...f.state.source, id: -88 };
+  await f.logger.log(event);
+  assert.doesNotMatch(f.messages[2], /MusicGroup|-1002200220022/);
+});
+
+test('private name and ID opt-in is exact-target, creator-only, revocable, and never includes a cross-chat requester', async t => {
+  const f = await fixture(t);
+  const actor = { id: 42, inputPeer: 'owner-peer' };
+  await f.logger.command(owner, 'enable', async () => 501);
+  f.state.creator = false;
+  assert.match(await f.logger.shareGroup(f.state.source, actor, 'on'), /verified owner/);
+  f.state.creator = true;
+  f.state.member = false;
+  assert.match(await f.logger.shareGroup(f.state.source, actor, 'on'), /must also be a member/);
+  f.state.member = true;
+  assert.match(await f.logger.shareGroup(f.state.source, actor, 'on'), /sharing is on/);
+  const fresh = new PlaybackLogger(f.options);
+  const report = { ...event, track: { ...track, requestedBy: 42, label: 'Secret Requester' } };
+  await fresh.log(report);
+  assert.match(f.messages[0], /Private &lt;Music&gt;/);
+  assert.match(f.messages[0], /-1002200220022/);
+  assert.doesNotMatch(f.messages[0], /Secret Requester|tg:\/\/user/);
+  f.state.member = false;
+  await fresh.log(report);
+  assert.doesNotMatch(f.messages[1], /Private &lt;Music&gt;|-1002200220022/);
+  f.state.member = true;
+  await f.logger.shareGroup(f.state.source, actor, 'off');
+  await fresh.log(report);
+  assert.doesNotMatch(f.messages[2], /Private &lt;Music&gt;|-1002200220022/);
+});
+
+test('same-chat playback keeps clickable requester and Telegram title, but no message ID', () => {
+  const exact = { ...event, chatId: loggerId, phase: 'seeked', previousPosition: 3,
+    track: { source: 'telegram', id: 'file', title: 'My <track>', seconds: 30, label: 'A & B',
+      requestedBy: 42, telegram: { chat: loggerId, message: 999123 } } };
+  const visible = playbackLogCard(exact, {}, event.at, loggerId);
+  assert.match(visible, /My &lt;track&gt;/);
+  assert.match(visible, /tg:\/\/user\?id=42">A &amp; B/);
+  assert.match(visible, /Previous position[^]*0:03/);
+  assert.match(visible, /New position[^]*0:11/);
+  assert.match(visible, /Remaining[^]*0:19/);
+  assert.doesNotMatch(visible, /999123/);
+  assert.doesNotMatch(playbackLogCard(exact, {}, event.at, -888), /My &lt;track&gt;|A &amp; B|tg:\/\/user/);
+  assert.match(playbackLogCard({ ...event, phase: 'failed', cause: 'source-failed' }, {}), /Media lookup or source validation failed/);
 });
 
 test('turning off playback logger drops queued sends; ambiguous sends are not retried', async t => {

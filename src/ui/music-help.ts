@@ -125,7 +125,7 @@ export const guides: Record<HelpCommand, CommandGuide> = {
     'Configured numeric bot owner only',
     'Opens the playback logger control card and can enable or disable logging.',
     [['/logger enable', 'Enable playback event cards in the configured private logger.'], ['/logger disable', 'Stop sending playback events.']],
-    'The card has Enable and Disable buttons. Startup and group-report logging are separate.'),
+    'The card has Enable and Disable buttons. Playback timings and outcomes go to the private logger. Requester and Telegram track names stay in their own chat. Startup and group-report logging are separate.'),
   update: guide('owner', 'Update this Next instance', 'UPDATE', '/update', 'Owner DM or supported group',
     'Configured numeric bot owner only', 'Queues the configured systemd updater for the private main branch when the bot is idle.',
     [['/update', 'Queue an update with no arguments. Then check /updatestatus.']],

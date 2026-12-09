@@ -229,6 +229,8 @@ test('playback lifecycle reports verified activity and startup latency without b
   await r.control(-1,'stop');
   assert.deepEqual(events.map(x=>x.phase),['queued','started','paused','resumed','finished','started','ended']);
   assert.equal(events[1].startedMs,250);
+  assert.ok(events.every(x => x.chatId === -1));
+  assert.equal(events.at(-1).cleared, 0);
   assert.equal(events[0].added,1);
   assert.equal(events.at(-1).track.id,'b');
 });

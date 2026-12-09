@@ -43,6 +43,7 @@ const covers = new TrackCovers(tg, fetch, Date.now, shutdown.signal);
 const media = new Media(cfg, fetch, track => downloadTelegram(tg, track, shutdown.signal), shutdown.signal);
 const assistant = client('assistant');
 const boot = performance.now();
+const startedAt = new Date();
 const me = await tg.start({ botToken: cfg.botToken }).catch(async () => {
   await Promise.allSettled([assistant.destroy(), tg.destroy()]);
   throw new Error('Bot login failed. Verify the dedicated bot token.');
@@ -93,7 +94,9 @@ const know = (chat: Chat) => {
 const logPresence = chatLifecycleLogger(tg, cfg.scope.loggerId, me.username ?? undefined, emoji, shutdown.signal);
 const presenceSeen = new PresenceDedupe();
 const absent = new Map<number, number>();
-const announce = startupAnnouncer(tg, cfg.scope.loggerId, me, authorized, emoji);
+const announce = startupAnnouncer(tg, cfg.scope.loggerId, me, authorized, emoji, {
+  ownerId: cfg.ownerId, emojiCount, revision, startedAt,
+});
 type Panel = { peer: Chat['inputPeer']; id: number; queue?: boolean };
 const panels = new Map<number, Panel>();
 const revisions = new Map<number, Promise<unknown>>();
@@ -116,7 +119,7 @@ function updatePanel(chatId: number, v: PlayView) {
 }
 const settings = new Settings(join(cfg.stateDir, 'groups.sqlite'));
 const playbackLogger = new PlaybackLogger({
-  tg, stateDir: cfg.stateDir, ownerId: cfg.ownerId, destination: cfg.scope.loggerId, emoji, signal: shutdown.signal,
+  tg, stateDir: cfg.stateDir, ownerId: cfg.ownerId, destination: cfg.scope.loggerId, emoji, signal: shutdown.signal, sharing: settings,
 });
 const unavailable: VoicePort = {
   async start() { throw new Error('Playback assistant is offline. Authorize it locally, then restart Next.'); },
@@ -308,7 +311,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
       else await status('Control unavailable', 'That action is not available for the current queue or playback position.');
     } catch {
       await report(info('Control not completed', name === 'seek' || name === 'reconnect' ?
-        'Check Voice Chat and the assistant’s access. Use /now before retrying.' :
+        'Check Voice Chat and the assistant’s access. Use /now before retrying. Ref: ' + playbackLogger.reference(chat.id) :
         'Check /queue before trying this action again.', emoji));
     } finally { busy.delete(chat.id); }
     return;
@@ -353,7 +356,9 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
       const problem = error instanceof Error ? error.message : '';
       const detail = /^(?:Use |Give |Reply to |Protected audio|Media API|Spotify did not|Apple Music did not|SoundCloud did not|JioSaavn did not|Resso did not)/.test(problem)
         ? problem : 'This source could not be read. Try a song name or a supported audio file.';
-      await show(info('Source unavailable', detail, emoji)); return;
+      if (name !== 'search') void playbackLogger.log({ chatId: chat.id, phase: 'failed', cause: 'source-failed' });
+      await show(info('Source unavailable', name === 'search' ? detail :
+        detail + ' · Ref: ' + playbackLogger.reference(chat.id), emoji)); return;
     }
     const { catalog } = result;
     const tracks: Track[] = name === 'vplay' ? result.tracks.flatMap(t =>
@@ -379,7 +384,8 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
       let v: PlayView;
       try { v = await add(chat.id, actor, name === 'playlist' ? tracks : tracks.slice(0, 1)); }
       catch (error) {
-        await editPanel(chat.inputPeer, loading.id, info('Playback unavailable', error instanceof Error ? error.message : 'Try again.', emoji))
+        await editPanel(chat.inputPeer, loading.id, info('Playback unavailable', (error instanceof Error ? error.message : 'Try again.') +
+          ' · Ref: ' + playbackLogger.reference(chat.id), emoji))
           .catch(() => console.warn('Playback failure card could not be edited.'));
         return;
       }
@@ -396,6 +402,16 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     }
   } finally { busy.delete(chat.id); }
 }
+dispatcher.onNewMessage(filters.command('playlogshare'), m => {
+  const chat = m.chat, actor = m.sender;
+  if (m.isOutgoing || !group(chat) || !human(actor) || commandContext(chat, actor) !== 'group') return;
+  const match = /^\/playlogshare(?:@([a-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(m.text.trim());
+  if (!match || (match[1] && match[1].toLowerCase() !== me.username?.toLowerCase())) return;
+  void playbackLogger.shareGroup(chat, actor, match[2] ?? '')
+    .then(result => send(m, info('Playback log sharing', result, emoji)))
+    .catch(() => console.warn('Playback log sharing setting could not be confirmed.'));
+  return PropagationAction.Stop;
+}, -2);
 dispatcher.onNewMessage(filters.command('logger'), m => {
   if (m.chat.type === 'chat' && m.chat.chatType === 'channel') return;
   const scope = ownerScope(m);
@@ -431,7 +447,7 @@ dispatcher.onNewMessage(filters.command(['update', 'updatestatus']), m => {
 }, -2);
 dispatcher.onNewMessage(m => {
   if (m.chat.type === 'chat' && m.chat.id === cfg.scope.loggerId) {
-    void announce({ id: m.chat.id, peer: m.chat.inputPeer });
+    void announce(m.chat.id);
   }
 }, -3);
 dispatcher.onNewMessage(filters.command(commandNames), m => {

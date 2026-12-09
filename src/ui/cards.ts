@@ -83,14 +83,4 @@ export function browseCard(tracks: readonly { source: string; id: string; title:
   return title('Track results', ids, 'SEARCH') + cite('Preview in this chat · Play in a group Voice Chat', ids) + table(rows, ids, ['#', 'TRACK']) +
     '<p>In your group, send <code>/play</code> with the song name or link.</p>';
 }
-export function startupCard(bot: string | undefined, assistant: string | undefined,
-  assistantOnline: boolean, ids: Emoji = {}) {
-  const handle = (value: string | undefined) => value && /^[a-z][a-z0-9_]{2,31}$/i.test(value) ?
-    `<a href="https://t.me/${value}">@${value}</a>` : 'No public username';
-  return title('VenomMusic Next · Startup', ids) + cite('Bot and playback assistant', ids) +
-    table([['Bot', 'Online · ' + handle(bot)], ['Assistant', assistantOnline ? 'Online · ' + handle(assistant) : 'Offline · local login required'],
-      ['Chat access', 'All groups where the bot is a member'],
-      ['Music', assistantOnline ? 'Voice Chat client ready' : 'Unavailable until the assistant logs in']], ids);
-}
-
 export { helpCard } from './menus.js';
