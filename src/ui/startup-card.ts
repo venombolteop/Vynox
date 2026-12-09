@@ -1,3 +1,4 @@
+import { formatIst } from './clock.js';
 import type { EmojiPalette } from './emoji.js';
 import { escape, quote, table, title } from './layout.js';
 import { smallCapsText } from './small-caps.js';
@@ -25,7 +26,6 @@ const usernameLink = (value: string | null) => value && /^[a-z][a-z0-9_]{2,31}$/
 const displayName = (value: string) =>
   escape(Array.from(value.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]+/gu, ' ').trim()).slice(0, 120).join('') || 'Not available');
 const state = (value: string) => smallCapsText(value);
-const utc = (at: Date) => at.toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
 
 export function startupStatus(assistantOnline: boolean, ids: EmojiPalette) {
   return title('Startup report', ids, 'STATUS') +
@@ -38,7 +38,7 @@ export function startupCard(bot: StartupIdentity, assistant: StartupIdentity | n
   const account = assistant && !assistant.isBot ? assistant : null;
   const owner = safeId(details.ownerId);
   const revision = details.revision && /^[0-9a-f]{40}$/.test(details.revision) ? details.revision.slice(0, 8) : null;
-  return startupStatus(!!account, ids) + '<p>' + escape(utc(details.startedAt)) + '</p>' +
+  return startupStatus(!!account, ids) + '<p>' + escape(formatIst(details.startedAt)) + '</p>' +
     quote('Bot account', ids, 'BOT') + table([
       ['Display name', displayName(bot.displayName), 'USER'],
       ['Username', usernameLink(bot.username), 'USER'],

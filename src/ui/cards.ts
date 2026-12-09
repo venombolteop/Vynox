@@ -2,7 +2,7 @@ import type { Operation, PlayView } from '../playback/rooms.js';
 import { progressIcons, type EmojiPalette as Emoji, type Icon } from './emoji.js';
 import { escape, quote as cite, table, title, buttonRow } from './layout.js';
 
-import { linkedTrack, trackUrl, type TrackLabel } from './track-link.js';
+import { linkedTrack, type TrackLabel } from './track-link.js';
 import { runtimeReply, timeLabel as format } from './replies.js';
 export function info(heading: string, description: string, ids: Emoji = {}) {
   const symbol: Icon = /update|deploy/i.test(heading) ? 'UPDATE' :
@@ -41,7 +41,6 @@ export function playerCard(v: PlayView, ids: Emoji = {}, queue = false) {
   if (!first && !v.pending.length) return runtimeReply(ids, 'Voice Chat idle', 'Music · This group', 'MUSIC',
     [['Player', v.failed ? 'Stopped unexpectedly' : 'Not playing', 'STATUS'], ['Upcoming', '0', 'QUEUE']], 'Use /play to request a track.');
   if (!first) return playerCard(v, ids, true);
-  const watch = trackUrl(first);
   const total = first.seconds && first.seconds > 0 ? first.seconds : undefined;
   const time = total ? format(Math.min(v.elapsed, total)) + ' / ' + format(total) : format(v.elapsed);
   const progress = total ? '<p><b>' + progressIcons(v.elapsed / total * 10) + '</b>  ' + time + '</p>' :
@@ -55,10 +54,7 @@ export function playerCard(v: PlayView, ids: Emoji = {}, queue = false) {
     (v.run ? buttons(v.run, [v.paused ? { text: 'Resume', icon: 'PLAY', op: 'resume', style: 'success' } :
       { text: 'Pause', icon: 'PAUSE', op: 'pause' }, { text: 'Skip', icon: 'SKIP', op: 'skip' },
     { text: 'End', icon: 'STOP', op: 'stop', style: 'danger' }], ids) +
-    buttonRow([
-      { text: 'Queue', icon: 'QUEUE', symbol: '≡', data: `vm:${v.run}:queue` },
-      ...(watch ? [{ text: 'Open video', icon: 'PLAY' as const, symbol: '↗', url: watch }] : []),
-    ], ids) : '');
+    buttons(v.run, [{ text: 'Queue', icon: 'QUEUE', op: 'queue' }], ids) : '');
 }
 export function lyricsCard(name: string | TrackLabel, body: string, ids: Emoji) {
   return title('Lyrics', ids, 'LYRICS') + cite('Music · Current track', ids) +

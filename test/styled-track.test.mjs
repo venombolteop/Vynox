@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { formatIst } from '../dist/ui/clock.js';
 import { smallCapsText, styleRichUi } from '../dist/ui/small-caps.js';
 import { linkedTrack } from '../dist/ui/track-link.js';
 import { renderUi } from '../dist/ui/telegram-rich.js';
@@ -36,4 +37,18 @@ test('all track-bearing music cards keep the original title and link validated v
   assert.ok(card(searchCard([track],'key',{},'Spotify · Some Exact Title')).includes('Some Exact Title'));
   assert.equal(linkedTrack({...track,source:'telegram'}),'Dil: Shreya Version &amp; Remix');
   assert.equal(linkedTrack({...track,id:'../unsafe'}),'Dil: Shreya Version &amp; Remix');
+});
+
+test('player buttons prefer catalog emoji without adding a separate video link button', () => {
+  const card = playerCard(view, { PAUSE: '10', SKIP: '20', STOP: '30', QUEUE: '40' });
+  for (const id of ['10', '20', '30', '40']) assert.match(card, new RegExp('<tg-button[^>]*><tg-emoji emoji-id="' + id + '"'));
+  assert.ok(card.includes(link));
+  assert.doesNotMatch(card, /Open video|type="url"/);
+  assert.match(playerCard(view, {}), />Ⅱ Pause<\/tg-button>/);
+});
+
+test('displayed wall-clock timestamps use IST across midnight, not the server timezone', () => {
+  assert.equal(formatIst(Date.UTC(2026, 11, 9, 20, 59, 2)), '2026-12-10 02:29:02 IST');
+  assert.equal(formatIst(Date.UTC(2026, 11, 9, 20, 59, 2), 'date'), '2026-12-10 IST');
+  assert.equal(formatIst(Infinity), 'Not available');
 });

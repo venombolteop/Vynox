@@ -30,7 +30,7 @@ test('cards, tables, rich callbacks and update cards all use the same loaded pal
   const card = playerCard(view, palette);
   assert.match(card, new RegExp('<h4><tg-emoji emoji-id="' + ids.music));
   assert.match(card, /<td>👤/);
-  assert.match(card, /data="vm:1234567890abcdef:pause">Ⅱ Pause/);
+  assert.match(card, /data="vm:1234567890abcdef:pause"><tg-emoji emoji-id="5170245200409644211">[^<]+<\/tg-emoji> Pause/);
   assert.match(helpCard(palette), /<td>[^<]+<b>/);
   assert.match(lyricsCard('Song', 'Line', palette), new RegExp(ids.lyrics));
   assert.match(updateCard('queued', palette), new RegExp(ids.update));

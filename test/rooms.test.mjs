@@ -84,7 +84,7 @@ test('rich cards escape metadata and keep centered quotes, tables and legible ca
   assert.match(markup, /<aside><i>VenomMusic/);
   assert.match(markup, /<table bordered striped compact>/);
   assert.match(markup, /&lt;tg-button&gt;fake/);
-  assert.match(markup, /Ⅱ Pause/);
+  assert.match(markup, /<tg-emoji emoji-id="5170245200409644210">[^<]+<\/tg-emoji> Pause/);
   assert.match(markup, /data="vm:[a-f0-9]{16}:pause"/);
   assert.match(searchCard([track('x','<unsafe>')], 'abcd', {}), /&lt;unsafe&gt;/);
 });

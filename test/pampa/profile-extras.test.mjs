@@ -86,7 +86,7 @@ test('only current verified membership is surfaced and anonymous admins are not 
   const date = Date.UTC(2024, 2, 6) / 1000;
   assert.deepEqual(rows(userProfileExtras(user, undefined, member({
     _: 'channelParticipant', userId: id, date, rank: 'Helper',
-  }))), { Role: 'Member', 'Member tag': 'Helper', Joined: '2024-03-06 UTC' });
+  }))), { Role: 'Member', 'Member tag': 'Helper', Joined: '2024-03-06 IST' });
   const admin = { _: 'channelParticipantAdmin', userId: id, promotedBy: 33, date, rank: 'Private rank' };
   assert.deepEqual(userProfileExtras(user, undefined, member({
     ...admin, adminRights: { _: 'chatAdminRights', anonymous: true },

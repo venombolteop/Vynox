@@ -119,7 +119,7 @@ function updatePanel(chatId: number, v: PlayView) {
 }
 const settings = new Settings(join(cfg.stateDir, 'groups.sqlite'));
 const playbackLogger = new PlaybackLogger({
-  tg, stateDir: cfg.stateDir, ownerId: cfg.ownerId, destination: cfg.scope.loggerId, emoji, signal: shutdown.signal,
+  tg, stateDir: cfg.stateDir, ownerId: cfg.ownerId, destination: cfg.scope.loggerId, emoji, signal: shutdown.signal, covers,
 });
 const unavailable: VoicePort = {
   async start() { throw new Error('Playback assistant is offline. Authorize it locally, then restart Next.'); },

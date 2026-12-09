@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
+import { formatIst } from '../../../ui/clock.js';
 import type { ButtonRow, CardCell, View } from './cards.js';
 import { escapeHtml, telegramUsername } from './cards.js';
 import { ageSourceLabel } from '../media/age.js';
@@ -407,8 +408,7 @@ export type StartupSnapshot = Readonly<{
   image?: string;
 }>;
 
-const bootTimestamp = (date: Date) =>
-  `${date.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+const bootTimestamp = (date: Date) => formatIst(date, 'minute');
 
 /** Detailed, unique card delivered to the logger group on every boot. */
 export function startupView(snapshot: StartupSnapshot): View {

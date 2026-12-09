@@ -1,7 +1,7 @@
 import { styleRichUi } from './small-caps.js';
 import type { TrackPhoto } from './track-cover.js';
 
-const coverHtml = '<figure><img src="tg://photo?id=track-cover"/></figure>';
+const coverHtml = '<figure><img src="tg://photo?id=track-cover" tg-spoiler/></figure>';
 const imageRejected = /^(?:RICH_MESSAGE_(?:PHOTO|FILE_ID|DOCUMENT|MEDIA)_INVALID|RICH_MESSAGE_PHOTO_NO_MEDIA_FOUND|FILE_ID_INVALID|FILE_REFERENCE_(?:EXPIRED|INVALID)|PHOTO_(?:INVALID|INVALID_DIMENSIONS|CONTENT_TYPE_INVALID|EXT_INVALID)|MEDIA_INVALID)$/;
 const rich = (content: string, photo?: TrackPhoto) => ({ type: 'html' as const,
   content: photo ? coverHtml + content : content, skipEntityDetection: true,

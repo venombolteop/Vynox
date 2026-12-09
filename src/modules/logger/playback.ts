@@ -1,3 +1,4 @@
+import { formatIst } from '../../ui/clock.js';
 import { createHmac, randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -6,6 +7,7 @@ import { bounded } from '../../bot/time.js';
 import type { RoomEvent } from '../../playback/rooms.js';
 import type { EmojiPalette, Icon } from '../../ui/emoji.js';
 import { buttonRow, escape, quote, table, title } from '../../ui/layout.js';
+import { trackCoverUrl, type TrackCovers } from '../../ui/track-cover.js';
 import { renderUi } from '../../ui/telegram-rich.js';
 import { linkedTrack, trackUrl } from '../../ui/track-link.js';
 
@@ -30,6 +32,7 @@ type CallbackContext = Context & { messageId: number };
 type LoggerClient = Pick<TelegramClient, 'getFullChat' | 'getChat' | 'sendRichMessage' | 'sendText'>;
 type LoggerOptions = {
   tg: LoggerClient; stateDir: string; ownerId?: number; destination?: number; emoji: EmojiPalette;
+  covers?: Pick<TrackCovers, 'get'>;
   signal: AbortSignal; clock?: () => number; warn?: (message: string) => void;
 };
 type Ticket = Context & { messageId?: number; expires: number };
@@ -104,11 +107,10 @@ export function playbackLogCard(event: PlaybackEvent, palette: EmojiPalette, now
   if ((event.phase === 'failed' || event.phase === 'interrupted') && event.cause && Object.hasOwn(failureNotes, event.cause))
     timeline.push(['Reason', escape(failureNotes[event.cause]), 'WARN']);
   if (finiteCount(event.startedMs, 600_000)) timeline.push(['Startup time', (event.startedMs / 1_000).toFixed(2) + ' s', 'CLOCK']);
-  timeline.push(['Time (UTC)', new Date(at).toISOString().slice(0, 19).replace('T', ' '), 'CLOCK']);
+  timeline.push(['Event time', formatIst(at), 'CLOCK']);
   return title(phases[event.phase], palette, icon) + quote('Playback logger', palette) +
     table(rows, palette, ['Track details', 'Value']) +
-    quote('Playback event', palette, 'CLOCK') + table(timeline, palette, ['Metric', 'Value']) +
-    (link ? buttonRow([{ text: 'Open video', icon: 'PLAY', symbol: '↗', url: link }], palette) : '');
+    quote('Playback event', palette, 'CLOCK') + table(timeline, palette, ['Metric', 'Value']);
 }
 
 /** Keep exact destination and owner bound to the persisted opt-in. */
@@ -272,6 +274,8 @@ export class PlaybackLogger {
     const generation = this.generation;
     const markup = playbackLogCard(event, this.options.emoji, admitted, this.options.destination);
     const chatId = event.chatId;
+    const coverTrack = event.track && trackCoverUrl(event.track)
+      ? { source: event.track.source, id: event.track.id } : undefined;
     this.waiting++;
     const deliverable = () => this.enabled && this.generation === generation && !this.options.signal.aborted && this.clock() - admitted < 45_000;
     this.tail = this.tail.then(async () => {
@@ -286,10 +290,16 @@ export class PlaybackLogger {
         ['Group reference', escape(group.ref), 'INFO'],
       ], this.options.emoji) : '';
       const result = context ? markup.replace('</table>', '</table>' + context) : markup;
+      const covers = this.options.covers;
+      const destination = this.options.destination;
+      const photo = covers && coverTrack && destinationId(destination)
+        ? await bounded(Promise.resolve().then(() => covers.get(destination, target, coverTrack)), 4700).catch(() => undefined)
+        : undefined;
+      if (!deliverable()) return;
       const options = () => ({ silent: true, abortSignal: AbortSignal.any([this.options.signal, AbortSignal.timeout(6_000)]) });
       await bounded(renderUi(result,
         content => this.options.tg.sendRichMessage(target, { content, ...options() }),
-        text => this.options.tg.sendText(target, text, options())), 13_000);
+        text => this.options.tg.sendText(target, text, options()), photo), 13_000);
     }).catch(() => this.warn('Playback logger delivery was not confirmed.')).finally(() => { this.waiting--; });
     return this.tail;
   }

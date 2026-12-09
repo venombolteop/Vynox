@@ -185,3 +185,37 @@ test('turning off playback logger drops queued sends; ambiguous sends are not re
   assert.equal(f.state.plain, 0);
   assert.equal(f.state.warnings, 1);
 });
+
+test('playback logger uploads spoiler art only to the verified destination and preserves the text-only fallback', async t => {
+  const f = await fixture(t);
+  const cards = [];
+  const photo = { _: 'inputPhoto', id: 19n, accessHash: 20n, fileReference: Buffer.from([1]) };
+  let calls = 0;
+  f.options.covers = { async get(chat, peer, selected) {
+    calls++;
+    assert.equal(chat, loggerId);
+    assert.deepEqual(peer, valid.inputPeer);
+    assert.deepEqual(selected, { source: 'api', id: track.id });
+    return photo;
+  } };
+  f.options.tg.sendRichMessage = async (_peer, request) => {
+    cards.push(request.content);
+    if (cards.length === 1) throw Object.assign(new Error(), { text: 'FILE_REFERENCE_EXPIRED' });
+  };
+  const logger = new PlaybackLogger(f.options);
+  await logger.command(owner, 'enable', async () => 501);
+  await logger.log(event);
+  assert.equal(calls, 1);
+  assert.equal(cards.length, 2);
+  assert.match(cards[0].content, /tg:\/\/photo\?id=track-cover" tg-spoiler/);
+  assert.equal(cards[0].attachments['track-cover'], photo);
+  assert.equal(cards[1].attachments, undefined);
+  assert.match(cards[1].content, /<a href="https:\/\/www.youtube.com/);
+  assert.match(cards[1].content, /IST/);
+  assert.doesNotMatch(cards[1].content, /<tg-button/);
+  await logger.log({ ...event, track: { ...track, source: 'telegram' } });
+  f.state.info = { ...valid, username: 'PublicLogger' };
+  await logger.log(event);
+  assert.equal(calls, 1, 'no thumbnail fetch for a private attachment or unverified destination');
+  assert.equal(cards.length, 3);
+});

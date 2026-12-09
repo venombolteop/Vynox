@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
+import { formatIst } from '../../../ui/clock.js';
 import type { ChatMember, FullUser, User } from '@mtcute/node';
 import { escapeHtml, telegramUsername } from '../ui/cards.js';
 import type { View } from '../ui/cards.js';
@@ -48,7 +49,7 @@ function membership(user: User, member?: ChatMember | null): Rows {
   if (status !== 'restricted' && 'date' in raw && Number.isSafeInteger(raw.date) && raw.date > 0 &&
     raw.date * 1000 <= Date.now()) {
     const joined = new Date(raw.date * 1000);
-    if (Number.isFinite(joined.getTime())) rows.push(['Joined', joined.toISOString().slice(0, 10) + ' UTC']);
+    if (Number.isFinite(joined.getTime())) rows.push(['Joined', formatIst(joined, 'date')]);
   }
   return rows;
 }

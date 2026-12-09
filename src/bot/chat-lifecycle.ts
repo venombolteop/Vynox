@@ -1,3 +1,4 @@
+import { formatIst } from '../ui/clock.js';
 import type { Chat, ChatMemberUpdate, InputPeerLike, Message, TelegramClient } from '@mtcute/node';
 import { bounded } from './time.js';
 import { buttonRow, escape, quote, table, title } from '../ui/layout.js';
@@ -61,7 +62,7 @@ export function presenceCard(event: ChatPresence, botUsername: string | undefine
       ['Chat', name, 'GROUP'],
       ['Type', type ?? 'Chat', 'INFO'],
       ['Bot', bot ? '@' + bot : 'VenomMusic Next', 'BOT'],
-      ['Time (UTC)', new Date(event.at).toISOString().slice(0, 19).replace('T', ' '), 'CLOCK'],
+      ['Event time', formatIst(event.at), 'CLOCK'],
     ], palette) + (user ? buttonRow([{ text: 'Open chat', icon: 'GROUP', symbol: '↗', url: 'https://t.me/' + user }], palette) : '');
 }
 

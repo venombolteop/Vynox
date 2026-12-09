@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
+import { formatIst } from '../../../ui/clock.js';
 import { explicitReply } from '../ui/delivery.js';
 import { getMarkedPeerId } from '@mtcute/core';
 import type { Chat, ChatMember, FullUser, Message, TelegramClient, User } from '@mtcute/node';
@@ -132,7 +133,7 @@ function presence(user: User) {
     case 'online': return 'Online';
     case 'offline': {
       const date = user.lastOnline;
-      return date && Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : NOT_AVAILABLE;
+      return date && Number.isFinite(date.getTime()) ? formatIst(date, 'minute') : NOT_AVAILABLE;
     }
     case 'recently': return 'Seen recently';
     case 'within_week': return 'Seen within a week';

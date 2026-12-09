@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
+import { formatIst } from '../../../ui/clock.js';
 import { tl } from '@mtcute/core';
 import type { DatabaseSync } from 'node:sqlite';
 import type { View } from '../ui/cards.js';
@@ -145,13 +146,13 @@ export function packLogsLimit(arg: string) {
 }
 
 export function packLogsView(entries: readonly PackLog[], status: 'ok' | 'usage' | 'unavailable' = 'ok'): View {
-  const view: View = { title: 'Emoji pack logs', icon: 'guide', iconEmoji: '🧾', quote: 'Owner-only diagnostics · UTC' };
+  const view: View = { title: 'Emoji pack logs', icon: 'guide', iconEmoji: '🧾', quote: 'Owner-only diagnostics · IST' };
   if (status === 'usage') return { ...view, rows: [['Usage', '/logs [1–15]'], ['Example', '/logs 10']] };
   if (status === 'unavailable') return { ...view, featured: 'Could not read the diagnostic store.' };
   if (!entries.length) return { ...view, featured: 'No recent emoji pack events.',
     lines: ['Older builds did not save this history. New conversion results will appear here.'] };
-  return { ...view, columns: ['TIME (UTC)', 'RESULT'], rows: entries.map(event => {
-    const when = new Date(event.time).toISOString().slice(5, 19).replace('T', ' ');
+  return { ...view, columns: ['TIME (IST)', 'RESULT'], rows: entries.map(event => {
+    const when = formatIst(event.time);
     return [when, describePackLog(event)];
   }), lines: ['Only conversion stages and known error codes are saved.'] };
 }

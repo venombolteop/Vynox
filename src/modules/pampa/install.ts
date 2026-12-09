@@ -247,7 +247,8 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         const result = await stickerToolkit.command(tg, message, cmd as StickerCommand, arg, self?.username ?? undefined);
         if (result.media) {
           try {
-            await tg.sendMedia(chat.inputPeer, result.media, { ...target, silent: true });
+            await tg.sendMedia(chat.inputPeer, 'type' in result.media && result.media.type === 'photo' ? { ...result.media, spoiler: true } : result.media,
+              { ...target, silent: true });
           } catch {
             await send({ title: 'Sticker toolkit', iconEmoji: '🎨',
               featured: 'Telegram did not confirm the media send. Check this chat before retrying.' }, false);
@@ -542,7 +543,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
           if (result.format === 'sticker') {
             await sendMomentSticker(tg, chat.inputPeer, art, result.threadId);
           } else {
-            await tg.sendMedia(chat.inputPeer, { type: 'photo', file: art,
+            await tg.sendMedia(chat.inputPeer, { type: 'photo', file: art, spoiler: true,
               fileName: result.format === 'remix' ? 'pampa-remix.png' : 'pampa-moment.png' },
             { threadId: result.threadId, silent: true });
           }

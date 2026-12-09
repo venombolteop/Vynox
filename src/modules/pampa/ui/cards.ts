@@ -229,7 +229,7 @@ function renderRow(row: ButtonRow, ids: Emblems) {
 }
 
 function renderImg(source: string | undefined, attachments: NonNullable<Card['attachments']>,
-  spoiler = false, caption = '', viaPhoto = false): string {
+  caption = '', viaPhoto = false): string {
   if (!source) return '';
   let url: URL;
   try { url = new URL(source); } catch { return ''; }
@@ -239,9 +239,7 @@ function renderImg(source: string | undefined, attachments: NonNullable<Card['at
     attachments.art = url.href;
     src = 'tg://photo?id=art';
   }
-  return spoiler
-    ? `${caption ? `<p><b>${escapeHtml(caption)}</b></p>` : ''}<figure><img src="${src}" tg-spoiler/></figure>`
-    : `<img src="${src}"/>`;
+  return `${caption ? `<p><b>${escapeHtml(caption)}</b></p>` : ''}<figure><img src="${src}" tg-spoiler/></figure>`;
 }
 
 export function renderView(view: View, ids: Emblems = {}): Card {
@@ -275,9 +273,9 @@ export function renderView(view: View, ids: Emblems = {}): Card {
   let img = '';
   if (view.nativePhoto?._ === 'inputPhoto') {
     attachments.profile = view.nativePhoto;
-    img = '<figure><img src="tg://photo?id=profile"/></figure>';
+    img = '<figure><img src="tg://photo?id=profile" tg-spoiler/></figure>';
   } else {
-    img = renderImg(view.img, attachments, view.imgSpoiler, view.imgCaption, view.imgViaPhoto);
+    img = renderImg(view.img, attachments, view.imgCaption, view.imgViaPhoto);
   }
   return {
     type: 'html', skipEntityDetection: true,

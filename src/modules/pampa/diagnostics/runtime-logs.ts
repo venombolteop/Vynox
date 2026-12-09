@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
+import { formatIst } from '../../../ui/clock.js';
 import { DatabaseSync } from 'node:sqlite';
 import type { View } from '../ui/cards.js';
 import { describePackLog, type PackLog } from '../stickers/pack-logs.js';
@@ -72,23 +73,23 @@ export function diagnosticEntries(runtime: Entry[], packs: readonly PackLog[]): 
 }
 
 export function diagnosticsView(entries: readonly Entry[], status: 'ok' | 'usage' | 'unavailable' = 'ok'): View {
-  const base: View = { title: 'PampaRobot logs', icon: 'guide', iconEmoji: '🧾', quote: 'Owner-only diagnostics · UTC' };
+  const base: View = { title: 'PampaRobot logs', icon: 'guide', iconEmoji: '🧾', quote: 'Owner-only diagnostics · IST' };
   if (status === 'usage') return { ...base, rows: [['Download report', '/logs file'], ['Latest events', '/logs 10 (1–15)']] };
   if (status === 'unavailable') return { ...base, featured: 'Could not read a diagnostic store.' };
   return { ...base, featured: entries.length ? undefined : 'No retained events yet.',
-    columns: ['TIME (UTC)', 'EVENT'], rows: entries.map(row => [new Date(row.time).toISOString().slice(5, 19).replace('T', ' '), row.text]),
+    columns: ['TIME (IST)', 'EVENT'], rows: entries.map(row => [formatIst(row.time), row.text]),
     lines: ['Use /logs file for the full retained diagnostics report.'] };
 }
 
 export function diagnosticsFile(entries: readonly Entry[], updaterStatus: string, now = Date.now()): Buffer {
   return Buffer.from([
     'VenomMusic Next diagnostic report',
-    `Exported: ${new Date(now).toISOString()}`,
+    `Exported: ${formatIst(now)}`,
     'Scope: retained bot events and emoji-pack diagnostics (up to 50 each, last 7 days).',
     'No raw journal, message contents, IDs, paths, or credentials.',
     '', 'LATEST UPDATER STATUS', updaterStatus,
-    '', 'EVENTS (newest first, UTC)',
-    ...(entries.length ? entries.map(row => `${new Date(row.time).toISOString()}  ${row.text}`) : ['No retained events.']),
+    '', 'EVENTS (newest first, IST)',
+    ...(entries.length ? entries.map(row => `${formatIst(row.time)}  ${row.text}`) : ['No retained events.']),
     '',
   ].join('\n'), 'utf8');
 }

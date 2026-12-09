@@ -49,7 +49,7 @@ test('exact private logger receives the detailed banner-free boot report once', 
   assert.match(content, /mtcute \d+\.\d+\.\d+/);
   assert.match(content, /NTgCalls \d+\.\d+\.\d+/);
   assert.match(content, /<code>aaaaaaaa<\/code>/);
-  assert.match(content, /2026-12-09 08:05:00 UTC/);
+  assert.match(content, /2026-12-09 13:35:00 IST/);
   assert.doesNotMatch(content, /<img|<figure|<tg-button|token|password|VenomMusic Next/i);
 });
 
