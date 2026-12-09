@@ -68,9 +68,11 @@ export const pampaCommands = ['grouphelp', 'groupsettings', 'rewind', 'setup', '
   ...modCommands, ...noteCommands, ...greetingCommands, ...protectionCommands, ...funCommands, ...karmaCommands,
   ...coupleCommands, ...animeCommands, ...pokedexCommands, ...waifuCommands, ...stickerCommands, 'age'] as const;
 
-export async function installPampa({ tg, dispatcher, self, stateDir, owner, emojiCatalog, commandArt, updateStatus, updating }: {
+export async function installPampa({ tg, dispatcher, self, stateDir, owner, emojiCatalog, commandArt, replyAlternates, updateStatus, updating }: {
   tg: TelegramClient; dispatcher: Dispatcher; self: User; stateDir: string; owner?: number;
-  emojiCatalog?: unknown; commandArt?: Pick<CommandArt, 'get'>; updateStatus: () => Promise<string>; updating: () => Promise<boolean>;
+  emojiCatalog?: unknown; commandArt?: Pick<CommandArt, 'get'>;
+  replyAlternates?: (chatId: number, threadId: number | undefined, command: number) => readonly number[];
+  updateStatus: () => Promise<string>; updating: () => Promise<boolean>;
 }) {
   const botId = self.id;
   const supportsChat = (chat: User | Chat) => chat.type === 'user'
@@ -162,7 +164,8 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
     const deadline = options.imageDeadline ?? new ImageDeadline();
     const prepared = await prepareArt(view, deadline, chatId, peer);
     options.onPrepared?.(prepared);
-    return deliverReply(target, reply => sendRich(peer, prepared, reply, deadline, options.silent));
+    const alternatives = target.replyTo === undefined ? [] : replyAlternates?.(chatId, target.threadId, target.replyTo);
+    return deliverReply(target, reply => sendRich(peer, prepared, reply, deadline, options.silent), alternatives);
   };
 
   const sendGreeting = async (chat: Chat, kind: Greeting, date: Date, users: readonly User[],

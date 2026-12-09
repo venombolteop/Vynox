@@ -6,6 +6,8 @@ import { TelegramClient, type Chat, type Message, type User } from '@mtcute/node
 import { config } from '../config/env.js';
 import { commandContext, isMusicGroup } from '../config/scope.js';
 import { bounded } from './time.js';
+import { ReplyAnchors, replyScope } from './reply-anchors.js';
+import { richReceiptIssue } from './rich-receipts.js';
 import { resolveMixtape } from './resolve-mixtape.js';
 import { Blindbeat, blindbeatCallback, blindbeatPlay } from '../modules/blindbeat/game.js';
 import { findBlindbeatTracks } from '../modules/blindbeat/lookup.js';
@@ -23,7 +25,7 @@ import { DmStartLogger } from '../modules/logger/dm-start.js';
 import { PlaybackLogger } from '../modules/logger/playback.js';
 import { Settings } from '../modules/settings/store.js';
 import { currentLyrics } from '../modules/lyrics/view.js';
-import { stableReply, renderUi as render } from '../ui/telegram-rich.js';
+import { ReplyTargetMissing, stableReply, renderUi as render } from '../ui/telegram-rich.js';
 import { makePalette, readEmojiCatalog } from '../ui/emoji.js';
 import { currentPanel } from '../ui/player-panel.js';
 import { CommandArt } from '../ui/command-art.js';
@@ -69,17 +71,38 @@ const authorized = await bounded((async () => {
 if (!authorized) void assistant.destroy().catch(() => {});
 const group = (chat: Chat | User): chat is Chat => isMusicGroup(chat);
 const human = (user: Chat | User): user is User => user.type === 'user' && !user.isBot && !user.isDeleted;
-const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, original?: number) => {
+const replyAnchors = new ReplyAnchors();
+let lastRichWarning = 0;
+function checkRichReceipt(sent: Message, markup: string, isGroup: boolean) {
+  if (Date.now() - lastRichWarning < 90_000) return;
+  try {
+    const expected = [...markup.matchAll(/<tg-emoji\b/g)].length;
+    const issue = richReceiptIssue(sent, expected, isGroup);
+    if (issue) {
+      lastRichWarning = Date.now();
+      console.warn('Next rich card:', issue, 'catalogue entries:', emojiCount);
+    }
+  } catch { /* diagnostics should not change a confirmed delivery */ }
+}
+const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, original?: number, quick = false) => {
   const peer = m.chat.inputPeer;
-  const threadId = m.chat.type === 'chat' && m.chat.isForum ? m.replyToMessage?.threadId ?? undefined : undefined;
-  const options = (replyTo?: number) => ({
-    ...(replyTo !== undefined ? { replyTo, mustReply: true } : {}), threadId, silent: true,
+  const scope = replyScope(m);
+  const threadId = scope && scope > 1 ? scope : undefined;
+  const options = (replyTo: number) => ({
+    replyTo, mustReply: true as const, threadId, silent: true,
     abortSignal: AbortSignal.timeout(8000),
   });
-  const artwork = await commandArt.get(m.chat.id, peer, photo);
-  return stableReply(m.id, original, replyTo => bounded(render(markup,
+  replyAnchors.remember(m);
+  // A slow image fetch must not cause the loading card to miss its original
+  // command. The live player's edit can attach the photo once it's ready.
+  if (quick && !photo) void commandArt.get(m.chat.id, peer);
+  const artwork = quick ? photo ?? commandArt.peek(m.chat.id) : await commandArt.get(m.chat.id, peer, photo);
+  const result = await stableReply(m.id, original, replyTo => bounded(render(markup,
     content => tg.sendRichMessage(peer, { content, ...options(replyTo) }),
-    text => tg.sendText(peer, text, options(replyTo)), artwork, emoji), 18000));
+    text => tg.sendText(peer, text, options(replyTo)), artwork, emoji), 18000), replyAnchors.before(m.chat.id, scope, m.id));
+  replyAnchors.add(m.chat.id, scope, result.sent.id);
+  checkRichReceipt(result.sent, markup, group(m.chat));
+  return result;
 };
 const send = async (m: Message, markup: string) => (await sendCardReply(m, markup)).sent;
 const commandReply = (m: Message) => {
@@ -87,10 +110,10 @@ const commandReply = (m: Message) => {
   let keepCommand = anchor.original === undefined;
   let confirmed: number | undefined;
   return {
-    reply: async (markup: string, cover?: TrackPhoto) => {
+    reply: async (markup: string, cover?: TrackPhoto, quick = false) => {
       // When cleanup is enabled, only erase the command if every outgoing card
       // retained an independent native reply target in this same chat.
-      const result = await sendCardReply(m, markup, cover, anchor.original);
+      const result = await sendCardReply(m, markup, cover, anchor.original, quick);
       const actualReply = result.sent.replyToMessage;
       if (result.replyTo !== anchor.original || actualReply?.origin !== 'same_chat' ||
           actualReply.id !== anchor.original) keepCommand = true;
@@ -104,7 +127,8 @@ const commandReply = (m: Message) => {
 type MusicReply = ReturnType<typeof commandReply>['reply'];
 const editPanel = (chatId: number, peer: Chat['inputPeer'], id: number, markup: string, photo?: TrackPhoto) => bounded(render(markup,
   richMessage => tg.editMessage({ chatId: peer, message: id, richMessage }),
-  text => tg.editMessage({ chatId: peer, message: id, text }), photo ?? commandArt.peek(chatId), emoji), 14000);
+  text => tg.editMessage({ chatId: peer, message: id, text }), photo ?? commandArt.peek(chatId), emoji), 14000)
+  .then(sent => { checkRichReceipt(sent, markup, sent.chat.type === 'chat' && isMusicGroup(sent.chat)); return sent; });
 function keepRecent<K, V>(map: Map<K, V>, key: K, value: V, limit = 128) {
   map.delete(key);
   map.set(key, value);
@@ -203,7 +227,9 @@ const blocked = (chatId: number) => busy.has(chatId) || busy.size >= busyLimit |
 let requestingUpdate = false;
 const pampa = await installPampa({
   tg, dispatcher, self: me, stateDir: cfg.stateDir, owner: cfg.ownerId,
-  emojiCatalog, commandArt, updating: async () => requestingUpdate || await updater.waiting() || requestingUpdate,
+  emojiCatalog, commandArt,
+  replyAlternates: (chatId, threadId, command) => replyAnchors.before(chatId, threadId ?? 0, command),
+  updating: async () => requestingUpdate || await updater.waiting() || requestingUpdate,
   updateStatus: async () => (await updater.status(cfg.ownerId
     ? { mode: 'dm', userId: cfg.ownerId } : undefined, revision)) ?? 'Updater status unavailable.',
 }).catch(async () => {
@@ -240,6 +266,7 @@ function trackPresence(event: ChatPresence | undefined) {
     keepRecent(absent, event.chat.id, event.at, 512);
     panels.delete(event.chat.id);
     hints.delete(event.chat.id);
+    replyAnchors.leave(event.chat.id);
     try { mixtapes.forget(event.chat.id); }
     catch { console.warn('Mixtape could not clear the departed group’s recent history.'); }
     void Promise.resolve(blindbeat.leave(event.chat.id)).catch(() => console.warn('Could not release a Blindbeat round.'));
@@ -249,7 +276,10 @@ function trackPresence(event: ChatPresence | undefined) {
   void logPresence(event);
 }
 dispatcher.onChatMemberUpdate(update => trackPresence(presenceFromMember(update, me.id)), -4);
-dispatcher.onNewMessage(message => trackPresence(presenceFromMessage(message, me.id)), -4);
+dispatcher.onNewMessage(message => {
+  trackPresence(presenceFromMessage(message, me.id));
+  replyAnchors.remember(message);
+}, -4);
 
 async function showMixtape(m: Message, actor: User, arg: string) {
   const chat = m.chat;
@@ -453,7 +483,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
   busy.add(chat.id);
   try {
     const note = await reply(info('Working on your request',
-      name === 'search' ? 'Searching for matching tracks…' : 'Checking the requested source…', emoji));
+      name === 'search' ? 'Searching for matching tracks…' : 'Checking the requested source…', emoji), undefined, true);
     const show = (markup: string) => editPanel(chat.id, chat.inputPeer, note.id, markup);
     let result: Awaited<ReturnType<Media['candidates']>>;
     try {
@@ -596,10 +626,18 @@ dispatcher.onNewMessage(filters.command(commandNames), m => {
   }
   know(chat);
   const response = commandReply(m);
-  void handle(m, chat, actor, parsed.name, parsed.args, response.reply).then(response.finish).catch(() =>
-    send(m, info('Request not completed', 'Check /now before retrying.', emoji)).catch(() => {
+  void handle(m, chat, actor, parsed.name, parsed.args, response.reply).then(response.finish).catch((error: unknown) => {
+    if (error instanceof ReplyTargetMissing) {
+      if (Date.now() - lastRichWarning >= 90_000) {
+        lastRichWarning = Date.now();
+        console.warn('Next rich card: no live reply target.');
+      }
+      return;
+    }
+    return send(m, info('Request not completed', 'Check /now before retrying.', emoji)).catch(() => {
       console.warn('A group command failed and its error card could not be delivered.');
-    }));
+    });
+  });
 });
 dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.test(query.dataStr ?? ''), query => { void (async () => {
   const chat = query.chat, actor = query.user, data = query.dataStr ?? '';

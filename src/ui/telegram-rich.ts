@@ -45,15 +45,20 @@ export async function render<T>(content: string, emit: (c: ReturnType<typeof ric
   }
 }
 
-/** Preserve a real Telegram reply target; only retry a definitive missing-reply rejection. */
+export class ReplyTargetMissing extends Error {
+  constructor() { super('No live Telegram reply target remained.'); }
+}
+
+/** No standalone send or temporary anchor after a failed reply. */
 export async function stableReply<T>(command: number, original: number | undefined,
-  send: (replyTo?: number) => Promise<T>): Promise<{ sent: T; replyTo?: number }> {
-  const target = original !== undefined && original !== command ? [original, command] : [command];
-  for (const replyTo of target) {
+  send: (replyTo: number) => Promise<T>, alternatives: readonly number[] = []): Promise<{ sent: T; replyTo: number }> {
+  const candidates = [...new Set([original, command, ...alternatives])]
+    .filter((id): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0).slice(0, 5);
+  for (const replyTo of candidates) {
     try { return { sent: await send(replyTo), replyTo }; }
     catch (error) { if (!missingReply(error)) throw error; }
   }
-  return { sent: await send() };
+  throw new ReplyTargetMissing();
 }
 
 /** Render production UI with styling; protocol-only tests may use render directly. */

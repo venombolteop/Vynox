@@ -18,13 +18,18 @@ export function isEmojiRejected(error: unknown): boolean {
   return /\b(CUSTOM_EMOJI_INVALID|CUSTOM_EMOJI_NOT_ALLOWED|DOCUMENT_INVALID|PREMIUM_ACCOUNT_REQUIRED|ENTITY_BOUNDS_INVALID)\b/.test(rpcText(error));
 }
 
-/** Reply to the real source. A Telegram rejection may allow one send without the missing reply, not a new anchor. */
-export async function deliverReply<T>(target: Target, send: (target: Target) => Promise<T>): Promise<T> {
-  try { return await send(target); }
-  catch (error) {
-    if (target.replyTo === undefined || !isReplyMissing(error)) throw error;
-    return send(target.threadId === undefined ? {} : { threadId: target.threadId });
+/** For a reply, try existing same-topic targets only. No direct-send fallback. */
+export async function deliverReply<T>(target: Target, send: (target: Target) => Promise<T>,
+  alternatives: readonly number[] = []): Promise<T> {
+  if (target.replyTo === undefined) return send(target);
+  let last: unknown;
+  const ids = [...new Set([target.replyTo, ...alternatives])].slice(0, 4);
+  for (const replyTo of ids) {
+    if (!Number.isSafeInteger(replyTo) || replyTo < 1) continue;
+    try { return await send({ ...target, replyTo, mustReply: true }); }
+    catch (error) { if (!isReplyMissing(error)) throw error; last = error; }
   }
+  throw last ?? new Error('No live Telegram reply target remained.');
 }
 
 export async function editInPlace<T>(edit: () => Promise<T>): Promise<T | undefined> {

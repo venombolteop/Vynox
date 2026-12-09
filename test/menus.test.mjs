@@ -90,10 +90,16 @@ test('native replies keep the original anchor without creating and deleting a te
   seen.length = 0;
   assert.deepEqual(await stableReply(42, undefined, async id => {
     seen.push(id);
-    if (id) throw Object.assign(new Error('reply gone'), { text: 'REPLY_MESSAGE_ID_INVALID' });
+    if (id === 42) throw Object.assign(new Error('reply gone'), { text: 'REPLY_MESSAGE_ID_INVALID' });
     return 92;
-  }), { sent: 92 });
-  assert.deepEqual(seen, [42, undefined]);
+  }, [40]), { sent: 92, replyTo: 40 });
+  assert.deepEqual(seen, [42, 40]);
+  seen.length = 0;
+  await assert.rejects(stableReply(42, undefined, async id => {
+    seen.push(id);
+    throw Object.assign(new Error('reply gone'), { text: 'REPLY_MESSAGE_ID_INVALID' });
+  }), /No live Telegram reply target/);
+  assert.deepEqual(seen, [42]);
 });
 
 test('personal welcome starts with a safe mention and keeps public rich links in home navigation', async () => {

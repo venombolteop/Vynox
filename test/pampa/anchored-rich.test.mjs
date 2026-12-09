@@ -11,13 +11,13 @@ import { renderView, deliverView } from '../../dist/modules/pampa/ui/cards.js';
 import { pemoji, setSmartEmojiEntries } from '../../dist/modules/pampa/ui/emoji-db.js';
 import { _normalizeInputRichMessage } from '../../node_modules/@mtcute/core/highlevel/methods/messages/normalize-rich-message.js';
 
-function rig(target, fail) {
+function rig(target, fail, alternatives = []) {
   const calls = [];
   return { calls, run: () => deliverReply(target, async (reply) => {
     calls.push(['send', reply]);
     if (fail && reply.replyTo === 24) throw new Error(fail);
     return 300;
-  }) };
+  }, alternatives) };
 }
 
 test('group help replies to the requesting message, with subsequent taps editing the same card', async () => {
@@ -39,8 +39,11 @@ test('only explicitly missing replies fall back in the same topic; DMs also repl
   await existing.run();
   assert.deepEqual(existing.calls, [['send', original]]);
   const missing = rig(original, 'REPLY_MESSAGE_ID_INVALID');
-  await missing.run();
-  assert.deepEqual(missing.calls, [['send', original], ['send', { threadId: 18 }]]);
+  await assert.rejects(missing.run(), /REPLY_MESSAGE_ID_INVALID/);
+  assert.deepEqual(missing.calls, [['send', original]]);
+  const alternate = rig(original, 'REPLY_MESSAGE_ID_INVALID', [22]);
+  await alternate.run();
+  assert.deepEqual(alternate.calls, [['send', original], ['send', { ...original, replyTo: 22 }]]);
   const timeout = rig(original, 'timeout');
   await assert.rejects(timeout.run(), /timeout/);
   assert.deepEqual(timeout.calls, [['send', original]]);
