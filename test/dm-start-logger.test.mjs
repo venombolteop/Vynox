@@ -11,16 +11,15 @@ const profilePhoto = {
   inputPhoto: { _: 'inputPhoto', id: 8n, accessHash: 9n, fileReference: new Uint8Array([1]) },
   raw: { dcId: 2, id: 8n, accessHash: 9n, fileReference: new Uint8Array([1]) },
 };
-const token = '0123456789abcdef';
 const event = { user, at: 1796799379000, withArgument: true };
 function setup() {
   const calls = { rich: [], media: [], lookups: [], downloads: [] };
-  const state = { public: false, protected: false, wrongId: false, abortSend: false, photo: profilePhoto };
+  const state = { public: false, protected: false, wrongId: false, abortSend: false, photo: profilePhoto, publicPhoto: null, changedAfterCard: false };
   const tg = {
     async getFullChat(id) {
       assert.equal(id, destination);
       return { id: destination, inputPeer: peer, isMember: true, chatType: 'supergroup', full: {}, raw: {},
-        username: state.public ? 'public_preview' : null };
+        username: (state.public || (state.changedAfterCard && calls.rich.length)) ? 'public_preview' : null };
     },
     async sendRichMessage(peer, input) {
       calls.rich.push({ peer, ...input });
@@ -30,7 +29,7 @@ function setup() {
     async sendText() { throw new Error('Unexpected fallback'); },
     async getFullUser(input) {
       calls.lookups.push(input);
-      return { ...user, id: state.wrongId ? 43 : 42, realPhoto: state.photo, contentProtectionIncoming: state.protected };
+      return { ...user, id: state.wrongId ? 43 : 42, realPhoto: state.photo, publicPhoto: state.publicPhoto, contentProtectionIncoming: state.protected };
     },
     async downloadAsBuffer(loc, opts) {
       calls.downloads.push({ loc, opts });
@@ -53,53 +52,54 @@ test('DM start cards preserve identity, escape input, show a native time quote a
   assert.equal(chatConfig({ VM_START_LOGGER: '0' }).logDmStarts, false);
 });
 
-test('repeat DM starts each send a protected card; no automatic profile lookup', async () => {
+test('repeat DM starts each send a protected card, with no media for a bot-visible primary photo', async () => {
   const { logger, calls } = setup();
-  assert.match(logger.record(event, token), /Share DP with admins/);
-  logger.record({ ...event, withArgument: false }, 'fedcba9876543210');
+  assert.match(logger.record(event), /Public Photo/);
+  logger.record({ ...event, withArgument: false });
   await new Promise(setImmediate);
   assert.equal(calls.rich.length, 2);
   assert.ok(calls.rich.every(call => call.forbidForwards && call.peer === peer));
-  assert.deepEqual(calls.lookups, []);
+  assert.equal(calls.lookups.length, 2);
+  assert.deepEqual(calls.downloads, []);
+  assert.deepEqual(calls.media, []);
 });
 
-test('only the matching user and original DM welcome can share; one-time spoiler photo replies to the log', async () => {
-  const { logger, calls } = setup();
-  logger.record(event, token);
-  logger.bind(token, 5);
-  assert.match(await logger.share('vmdp:' + token, user, 43, 5), /no longer/);
-  assert.match(await logger.share('vmdp:' + token, user, 42, 6), /no longer/);
-  assert.deepEqual(calls.lookups, []);
-  assert.match(await logger.share('vmdp:' + token, user, 42, 5), /Shared/);
+test('only the separately marked public photo is automatically attached as a protected spoiler', async () => {
+  const { logger, calls, state } = setup();
+  state.publicPhoto = { ...profilePhoto, inputPhoto: { ...profilePhoto.inputPhoto, id: 80n } };
+  logger.record(event);
+  await new Promise(setImmediate);
+  assert.equal(calls.media.length, 1);
+  assert.equal(calls.media[0].media.file.id.id, 80n);
   assert.equal(calls.media[0].media.file.spoiler, true);
   assert.equal(calls.media[0].replyTo, 10);
   assert.equal(calls.media[0].mustReply, true);
   assert.equal(calls.media[0].forbidForwards, true);
-  assert.match(await logger.share('vmdp:' + token, user, 42, 5), /no longer/);
-  assert.equal(calls.media.length, 1);
 });
 
-test('downloads an exact Telegram video rendition within a byte budget and sends it behind a spoiler', async () => {
+test('downloads an exact public Telegram video rendition within a byte budget and sends it behind a spoiler', async () => {
   const { logger, calls, state } = setup();
-  state.photo = { ...profilePhoto, raw: { ...profilePhoto.raw, videoSizes: [{ _: 'videoSize', type: 'u', size: 12, w: 320, h: 320 }] } };
-  logger.record(event, token);
-  logger.bind(token, 5);
-  assert.match(await logger.share('vmdp:' + token, user, 42, 5), /Shared/);
+  state.publicPhoto = { ...profilePhoto, raw: { ...profilePhoto.raw, videoSizes: [{ _: 'videoSize', type: 'u', size: 12, w: 320, h: 320 }] } };
+  logger.record(event);
+  await new Promise(setImmediate);
   assert.equal(calls.downloads[0].loc.thumbSize, 'u');
   assert.equal(calls.media[0].media.type, 'video');
   assert.equal(calls.media[0].media.spoiler, true);
 });
 
 test('public logger, unconfirmed receipt, and protected profile never forward media', async () => {
-  for (const field of ['public', 'protected', 'abortSend', 'wrongId']) {
+  for (const field of ['public', 'protected', 'abortSend', 'wrongId', 'changedAfterCard']) {
     const { logger, calls, state } = setup();
     state[field] = true;
-    logger.record(event, token);
-    logger.bind(token, 5);
-    assert.doesNotMatch(await logger.share('vmdp:' + token, user, 42, 5), /Shared/);
+    state.publicPhoto = profilePhoto;
+    logger.record(event);
+    await new Promise(setImmediate);
     assert.equal(calls.media.length, 0);
     assert.equal(calls.downloads.length, 0);
     if (field === 'public') assert.equal(calls.rich.length, 0);
-    if (field === 'abortSend') assert.equal(calls.rich.length, 1);
+    if (field === 'abortSend') {
+      assert.equal(calls.rich.length, 1);
+      assert.equal(calls.lookups.length, 0);
+    }
   }
 });
