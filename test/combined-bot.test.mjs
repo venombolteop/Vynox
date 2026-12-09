@@ -45,8 +45,10 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks across d
     async editMessage(options) { events.push(options); return { id: 90 }; },
     async answerCallbackQuery() {} };
   const dispatcher = Dispatcher.for(tg);
+  const art = { _: 'inputPhoto', id: 200n, accessHash: 0n, fileReference: new Uint8Array() };
   const pampa = await installPampa({ tg, dispatcher, stateDir, self: { id: 999, username: 'TestBot' },
     updating: async () => queued,
+    commandArt: { async get() { return art; } },
     emojiCatalog: {'📚': {ids:['6321228382583397177']}}, updateStatus: async () => 'Not configured.' });
   t.after(() => pampa.stop());
   dispatcher.onNewMessage(filters.command(commandNames), message => { events.push(parseCommand(message.text, 'TestBot').name); });
@@ -72,6 +74,8 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks across d
   assert.equal(events[0].replyTo, undefined);
   assert.match(events[0].content.content, /tg-emoji[^>]+6321228382583397177/);
   assert.match(events[0].content.content, /\/ban/);
+  assert.match(events[0].content.content, /tg-spoiler/);
+  assert.equal(events[0].content.attachments.profile, art);
   events.length = 0;
   await message('/grouphelp ban', {_: 'peerChat',chatId:123});
   assert.equal(events.length, 1);
@@ -96,6 +100,8 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks across d
   await pampa.editHelp({chat:{inputPeer:{_: 'inputPeerUser',userId:72}},messageId:90});
   assert.equal(events.length,1);
   assert.match(events[0].richMessage.content, /pampa:help:module:/);
+  assert.match(events[0].richMessage.content, /tg-spoiler/);
+  assert.equal(events[0].richMessage.attachments.profile, art);
   assert.equal(events[0].message, 90);
   events.length = 0;
   queued = true;

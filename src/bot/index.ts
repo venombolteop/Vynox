@@ -22,6 +22,7 @@ import { currentLyrics } from '../modules/lyrics/view.js';
 import { editableReply, renderUi as render } from '../ui/telegram-rich.js';
 import { makePalette, readEmojiCatalog, premiumIcon } from '../ui/emoji.js';
 import { currentPanel } from '../ui/player-panel.js';
+import { CommandArt } from '../ui/command-art.js';
 import { TrackCovers, type TrackPhoto } from '../ui/track-cover.js';
 import { actionReceipt, botHealth, loopStatus, requestMode, voteReceipt } from '../ui/replies.js';
 import { browseCard, info, playerCard, playerTiming, searchCard } from '../ui/cards.js';
@@ -43,6 +44,7 @@ const client = (name: string) => new TelegramClient({ apiId: cfg.apiId, apiHash:
 const tg = client('bot');
 const shutdown = new AbortController();
 const covers = new TrackCovers(tg, fetch, Date.now, shutdown.signal);
+const commandArt = new CommandArt(tg, shutdown.signal);
 const media = new Media(cfg, fetch, track => downloadTelegram(tg, track, shutdown.signal), shutdown.signal);
 const assistant = client('assistant');
 const boot = performance.now();
@@ -63,7 +65,7 @@ const authorized = await bounded((async () => {
 if (!authorized) void assistant.destroy().catch(() => {});
 const group = (chat: Chat | User): chat is Chat => isMusicGroup(chat);
 const human = (user: Chat | User): user is User => user.type === 'user' && !user.isBot && !user.isDeleted;
-const send = (m: Message, markup: string, editable = false, photo?: TrackPhoto, cleanCommand = false) => {
+const send = async (m: Message, markup: string, editable = false, photo?: TrackPhoto, cleanCommand = false) => {
   const peer = m.chat.inputPeer;
   const groupChat = group(m.chat);
   const threadId = m.chat.type === 'chat' && m.chat.isForum ? m.replyToMessage?.threadId ?? undefined : undefined;
@@ -71,13 +73,14 @@ const send = (m: Message, markup: string, editable = false, photo?: TrackPhoto, 
     ...(replyTo !== undefined ? { replyTo, mustReply: true } : {}), threadId, silent: true,
     abortSignal: AbortSignal.timeout(8000),
   });
+  const artwork = await commandArt.get(m.chat.id, peer, photo);
   return editableReply({
     // A reply to the command itself preserves the rich player without leaving a separate emoji message.
     replyTo: groupChat && (!cleanCommand || editable) ? m.id : undefined,
     preferAnchor: groupChat && !cleanCommand && editable && markup.includes('<tg-emoji'),
     send: replyTo => bounded(render(markup,
       content => tg.sendRichMessage(peer, { content, ...options(replyTo) }),
-      text => tg.sendText(peer, text, options(replyTo)), photo), 18000),
+      text => tg.sendText(peer, text, options(replyTo)), artwork), 18000),
     anchor: async () => (await bounded(tg.sendText(peer, html(premiumIcon('MUSIC', emoji)),
       { threadId, silent: true, abortSignal: AbortSignal.timeout(2500) }), 2700)).id,
     clean: id => tg.deleteMessagesById(peer, [id]),
@@ -97,9 +100,9 @@ const commandReply = (m: Message) => {
   };
 };
 type MusicReply = ReturnType<typeof commandReply>['reply'];
-const editPanel = (peer: Chat['inputPeer'], id: number, markup: string, photo?: TrackPhoto) => bounded(render(markup,
+const editPanel = (chatId: number, peer: Chat['inputPeer'], id: number, markup: string, photo?: TrackPhoto) => bounded(render(markup,
   richMessage => tg.editMessage({ chatId: peer, message: id, richMessage }),
-  text => tg.editMessage({ chatId: peer, message: id, text }), photo), 14000);
+  text => tg.editMessage({ chatId: peer, message: id, text }), photo ?? commandArt.peek(chatId)), 14000);
 function keepRecent<K, V>(map: Map<K, V>, key: K, value: V, limit = 128) {
   map.delete(key);
   map.set(key, value);
@@ -126,11 +129,12 @@ function updatePanel(chatId: number, v: PlayView) {
     const newest = rooms.view(chatId);
     // An older track-end notification must never overwrite a newer song.
     if (v.run !== newest.run || v.paused !== newest.paused) return;
-    const photo = panel.queue ? undefined : await covers.get(chatId, panel.peer, newest.current);
+    const cover = panel.queue ? undefined : await covers.get(chatId, panel.peer, newest.current);
+    const photo = await commandArt.get(chatId, panel.peer, cover);
     if (panels.get(chatId) !== panel) return;
     const latest = rooms.view(chatId);
     if (latest.run !== newest.run || latest.paused !== newest.paused) return;
-    await editPanel(panel.peer, panel.id, playerCard(latest, emoji, panel.queue), panel.queue ? undefined : photo).catch(() => {});
+    await editPanel(chatId, panel.peer, panel.id, playerCard(latest, emoji, panel.queue), photo).catch(() => {});
   });
   revisions.set(chatId, task);
   void task.finally(() => { if (revisions.get(chatId) === task) revisions.delete(chatId); });
@@ -189,7 +193,7 @@ const blocked = (chatId: number) => busy.has(chatId) || busy.size >= busyLimit;
 let requestingUpdate = false;
 const pampa = await installPampa({
   tg, dispatcher, self: me, stateDir: cfg.stateDir, owner: cfg.ownerId,
-  emojiCatalog, updating: async () => requestingUpdate || await updater.waiting() || requestingUpdate,
+  emojiCatalog, commandArt, updating: async () => requestingUpdate || await updater.waiting() || requestingUpdate,
   updateStatus: async () => (await updater.status(cfg.ownerId
     ? { mode: 'dm', userId: cfg.ownerId } : undefined, revision)) ?? 'Updater status unavailable.',
 }).catch(async () => {
@@ -374,7 +378,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
   try {
     const note = await reply(info('Working on your request',
       name === 'search' ? 'Searching for matching tracks…' : 'Checking the requested source…', emoji), true);
-    const show = (markup: string) => editPanel(chat.inputPeer, note.id, markup);
+    const show = (markup: string) => editPanel(chat.id, chat.inputPeer, note.id, markup);
     let result: Awaited<ReturnType<Media['candidates']>>;
     try {
       result = name === 'playlist' ? { tracks: await media.playlist(args) } :
@@ -411,7 +415,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
       let v: PlayView;
       try { v = await add(chat.id, actor, name === 'playlist' ? tracks : tracks.slice(0, 1)); }
       catch (error) {
-        await editPanel(chat.inputPeer, loading.id, info('Playback unavailable', (error instanceof Error ? error.message : 'Try again.') +
+        await editPanel(chat.id, chat.inputPeer, loading.id, info('Playback unavailable', (error instanceof Error ? error.message : 'Try again.') +
           ' · Ref: ' + playbackLogger.reference(chat.id), emoji))
           .catch(() => console.warn('Playback failure card could not be edited.'));
         return;
@@ -424,7 +428,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
         updatePanel(chat.id, v);
         // Playback already changed; do not report it as failed or send a
         // duplicate card just because an acknowledgement edit was rejected.
-        await editPanel(chat.inputPeer, loading.id, playerCard(rooms.view(chat.id), emoji, true)).catch(() => {});
+        await editPanel(chat.id, chat.inputPeer, loading.id, playerCard(rooms.view(chat.id), emoji, true)).catch(() => {});
       }
     }
   } finally { busy.delete(chat.id); }
@@ -512,7 +516,10 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vm):/.test(query.d
   const chat = query.chat, actor = query.user, data = query.dataStr ?? '';
   const dm = chat.type === 'user' && chat.id === actor.id;
   if (!human(actor) || (!dm && !group(chat))) return;
-  const edit = (content: string) => bounded(render(content, richMessage => query.editMessage({ richMessage }), text => query.editMessage({ text })), 14000);
+  const edit = async (content: string) => {
+    const art = await commandArt.get(chat.id, chat.inputPeer);
+    return bounded(render(content, richMessage => query.editMessage({ richMessage }), text => query.editMessage({ text }), art), 14000);
+  };
   const answer = (text?: string) => bounded(query.answer(text ? { text } : undefined), 4000).catch(() => {});
   if (data.startsWith('vmlog:')) {
     if (actor.id !== cfg.ownerId) { await answer('Owner only.'); return; }
@@ -585,7 +592,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vm):/.test(query.d
       const target = await currentPanel(latest, () => rooms.view(chat.id),
         track => covers.get(chat.id, chat.inputPeer, track), op === 'queue');
       if (target)
-        await editPanel(chat.inputPeer, query.messageId, playerCard(target.view, emoji, op === 'queue'), target.photo).catch(() => {});
+        await editPanel(chat.id, chat.inputPeer, query.messageId, playerCard(target.view, emoji, op === 'queue'), target.photo).catch(() => {});
     }
     return;
   }
@@ -598,7 +605,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vm):/.test(query.d
       const target = await currentPanel(rooms.view(chat.id), () => rooms.view(chat.id),
         track => covers.get(chat.id, chat.inputPeer, track));
       if (target && panels.get(chat.id)?.id !== query.messageId)
-        await editPanel(chat.inputPeer, query.messageId, playerCard(target.view, emoji), target.photo).catch(() => {});
+        await editPanel(chat.id, chat.inputPeer, query.messageId, playerCard(target.view, emoji), target.photo).catch(() => {});
     }
   } catch { await edit(info('Control not completed', 'Use /now to check the current stream.', emoji)).catch(() => {}); }
   finally { busy.delete(chat.id); }

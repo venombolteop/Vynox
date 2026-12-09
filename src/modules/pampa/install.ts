@@ -7,6 +7,7 @@ import type { InputPeerLike } from '@mtcute/core';
 import { type Dispatcher, filters, PropagationAction } from '@mtcute/dispatcher';
 import { html, type TelegramClient } from '@mtcute/node';
 import type { CallbackQuery, Chat, Message, User } from '@mtcute/node';
+import type { CommandArt } from '../../ui/command-art.js';
 import { styleRichUi } from '../../ui/small-caps.js';
 import { themedGroupReply } from './ui/replies.js';
 import { deliverView, rulesView } from './ui/cards.js';
@@ -24,7 +25,7 @@ import { profileCommand } from './profiles/profile.js';
 import { collectSystemInfo } from './diagnostics/sysinfo.js';
 import { setSmartEmojiEntries, pemoji } from './ui/emoji-db.js';
 import { AgeVerifier } from './media/age.js';
-import { waifuCommand, waifuCommands, waifuView, withApiArt, WaifuImArt } from './media/waifu.js';
+import { waifuCommand, waifuCommands, waifuView, withApiArt } from './media/waifu.js';
 import type { WaifuCommand } from './media/waifu.js';
 import { RulesStore, mayManageRules, normalizeRules } from './community/rules.js';
 import { commandArgument } from './commands.js';
@@ -67,9 +68,9 @@ export const pampaCommands = ['grouphelp', 'groupsettings', 'rewind', 'setup', '
   ...modCommands, ...noteCommands, ...greetingCommands, ...protectionCommands, ...funCommands, ...karmaCommands,
   ...coupleCommands, ...animeCommands, ...pokedexCommands, ...waifuCommands, ...stickerCommands, 'age'] as const;
 
-export async function installPampa({ tg, dispatcher, self, stateDir, owner, emojiCatalog, updateStatus, updating }: {
+export async function installPampa({ tg, dispatcher, self, stateDir, owner, emojiCatalog, commandArt, updateStatus, updating }: {
   tg: TelegramClient; dispatcher: Dispatcher; self: User; stateDir: string; owner?: number;
-  emojiCatalog?: unknown; updateStatus: () => Promise<string>; updating: () => Promise<boolean>;
+  emojiCatalog?: unknown; commandArt?: Pick<CommandArt, 'get'>; updateStatus: () => Promise<string>; updating: () => Promise<boolean>;
 }) {
   const botId = self.id;
   const supportsChat = (chat: User | Chat) => chat.type === 'user'
@@ -106,19 +107,33 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
   reportDiagnostic('ready');
   const greetingSeen = new GreetingDedupe();
   const greetingTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const artCache = new WaifuImArt(fetch);
   const banners = new RichBanners(photoUploader(tg));
   const richContent = (card: Card, peer: InputPeerLike, deadline: ImageDeadline) => {
     const styled = { ...card, content: styleRichUi(card.content, { firstHeadingIsData: card.firstHeadingIsData }) };
     return styled.attachments ? deadline.run(() => banners.content(styled, peer)) : banners.content(styled, peer);
   };
-  const prepareArt = async (view: View, deadline: ImageDeadline, decorate = true): Promise<View> => {
+  const noGallery = { ensure: async () => {}, pick: () => undefined };
+  const prepareArt = async (view: View, deadline: ImageDeadline, chat: number, peer: InputPeerLike): Promise<View> => {
     try {
-      return await deadline.run(() => withApiArt(view, artCache, decorate));
+      if (view.img !== undefined || view.nativePhoto || !commandArt)
+        return await withApiArt(view, noGallery, false);
+      const nativePhoto = await deadline.run(() => commandArt.get(chat, peer));
+      return nativePhoto ? { ...view, nativePhoto } : view;
     } catch (error) {
       if (!(error instanceof ImageTimeout)) throw error;
       return { ...view, img: '' };
     }
+  };
+  const editCard = (query: CallbackQuery, view: View) => {
+    const deadline = new ImageDeadline();
+    const chat = query.chat;
+    return editInPlace(async () => {
+      const next = await prepareArt(view, deadline, chat.id, chat.inputPeer);
+      return deliverView(themedGroupReply(next), emblems, async card => {
+        const richMessage = await richContent(card, chat.inputPeer, deadline);
+        return tg.editMessage({ chatId: chat.inputPeer, message: query.messageId, richMessage });
+      });
+    });
   };
   const imageDrop = async (type: WaifuCommand, deadline: ImageDeadline): Promise<View> => {
     try {
@@ -134,14 +149,18 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
     deliverView(themedGroupReply(view), emblems, async (card) => tg.sendRichMessage(peer, {
       content: await richContent(card, peer, deadline), ...target, silent,
     }));
-  // These cards never use remote artwork or a temporary anchor.
+  const sendResult = async (chat: number, peer: InputPeerLike, view: View, target: Partial<Reply>) => {
+    const deadline = new ImageDeadline();
+    return sendRich(peer, await prepareArt(view, deadline, chat, peer), target, deadline, true);
+  };
+  // Protection notices are kept off the artwork path so enforcement never waits on the gallery.
   const publishProtection = (peer: InputPeerLike, view: View, threadId?: number) =>
     sendRich(peer, view, { threadId }, new ImageDeadline());
 
   const sendCard = async (chatId: number, peer: InputPeerLike, view: View, target: Partial<Reply>,
-    options: { silent?: boolean; preferEmoji?: boolean; groupWithoutAnchor?: boolean; decorate?: boolean; imageDeadline?: ImageDeadline; onPrepared?: (view: View) => void } = {}) => {
+    options: { silent?: boolean; preferEmoji?: boolean; groupWithoutAnchor?: boolean; imageDeadline?: ImageDeadline; onPrepared?: (view: View) => void } = {}) => {
     const deadline = options.imageDeadline ?? new ImageDeadline();
-    const prepared = await prepareArt(view, deadline, options.decorate ?? false);
+    const prepared = await prepareArt(view, deadline, chatId, peer);
     options.onPrepared?.(prepared);
     return deliverAnchored({
         target, preferEmoji: options.preferEmoji, groupWithoutAnchor: options.groupWithoutAnchor,
@@ -201,14 +220,14 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
 
     const cmd = message.command[0];
     if (cmd === 'grouphelp') {
-      await sendCard(chat.id, chat.inputPeer, helpQueryView(arg), target, { preferEmoji: true, decorate: false });
+      await sendCard(chat.id, chat.inputPeer, helpQueryView(arg), target, { preferEmoji: true });
       return;
     }
     active++;
     try {
       if (cmd !== 'logs' && await updating()) {
         await sendCard(chat.id, chat.inputPeer, { title: 'Update pending', iconEmoji: '⏳',
-          lines: ['Try this group command again after the update.'] }, target, { decorate: false });
+          lines: ['Try this group command again after the update.'] }, target);
         return;
       }
       if (cmd === 'logs') {
@@ -219,7 +238,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         let entries;
         try { entries = diagnosticEntries(runtimeLogs?.retained() ?? [], stickerPacks.logs.retained()); }
         catch {
-          await sendCard(chat.id, chat.inputPeer, diagnosticsView([], 'unavailable'), target, { decorate: false });
+          await sendCard(chat.id, chat.inputPeer, diagnosticsView([], 'unavailable'), target);
           return;
         }
         if (request === 'file') {
@@ -231,7 +250,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         } else {
           const view = request === undefined ? diagnosticsView([], 'usage') :
             diagnosticsView(entries.slice(0, request), runtimeLogs ? 'ok' : entries.length ? 'ok' : 'unavailable');
-          await sendCard(chat.id, chat.inputPeer, view, target, { decorate: false });
+          await sendCard(chat.id, chat.inputPeer, view, target);
         }
         return;
       }
@@ -241,21 +260,21 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
       const protect = protectionCommands.find(value => value === cmd) as ProtectionCommand | undefined;
       const karma = karmaCommands.find(value => value === cmd) as KarmaCommand | undefined;
       const coupleCmd = coupleCommands.find(value => value === cmd) as CoupleCommand | undefined;
-      const send = (view: View, decorate = false, imageDeadline?: ImageDeadline) => sendCard(chat.id, chat.inputPeer, view, target,
-        { decorate, imageDeadline, preferEmoji: view.buttons?.some(row => row.some(button => button.callback?.startsWith('pampa:help:'))) });
+      const send = (view: View, imageDeadline?: ImageDeadline) => sendCard(chat.id, chat.inputPeer, view, target,
+        { imageDeadline, preferEmoji: view.buttons?.some(row => row.some(button => button.callback?.startsWith('pampa:help:'))) });
       if (stickerCommands.includes(cmd as StickerCommand)) {
         const result = await stickerToolkit.command(tg, message, cmd as StickerCommand, arg, self?.username ?? undefined);
         if (result.media) {
           try {
-            await tg.sendMedia(chat.inputPeer, 'type' in result.media && result.media.type === 'photo' ? { ...result.media, spoiler: true } : result.media,
+            await tg.sendMedia(chat.inputPeer, 'type' in result.media && (result.media.type === 'photo' || result.media.type === 'video') ? { ...result.media, spoiler: true } : result.media,
               { ...target, silent: true });
           } catch {
             await send({ title: 'Sticker toolkit', iconEmoji: '🎨',
-              featured: 'Telegram did not confirm the media send. Check this chat before retrying.' }, false);
+              featured: 'Telegram did not confirm the media send. Check this chat before retrying.' });
           }
         } else if (result.view) {
           try {
-            const sent = await sendCard(chat.id, chat.inputPeer, result.view, target, { decorate: false, silent: true });
+            const sent = await sendCard(chat.id, chat.inputPeer, result.view, target, { silent: true });
             if (result.token) stickerToolkit.bind(result.token, sent.id);
           } catch (error) {
             if (result.token) stickerToolkit.cancel(result.token);
@@ -291,22 +310,22 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
           const view = await rewindCommand(tg, rewind, chat, message, arg, self?.username ?? undefined);
           if (arg.toLowerCase() === 'share') {
             // Keep the shareable card out of the original message's reply chain, but in its topic.
-            await sendCard(chat.id, chat.inputPeer, view, { threadId: target.threadId }, { decorate: false });
+            await sendCard(chat.id, chat.inputPeer, view, { threadId: target.threadId }, {});
           } else {
-            await send(view, false);
+            await send(view);
           }
           return;
         }
-        if (cmd === 'fixgroup') { await send(await fixGroupCommand(tg, state, chat, message, arg), false); return; }
-        if (cmd === 'setup') { await send(await setups.command(tg, chat, message, arg), false); return; }
+        if (cmd === 'fixgroup') { await send(await fixGroupCommand(tg, state, chat, message, arg)); return; }
+        if (cmd === 'setup') { await send(await setups.command(tg, chat, message, arg)); return; }
         if (cmd === 'faqpack') {
-          await send(await faqPacks.command(tg, chat, message, arg), false);
+          await send(await faqPacks.command(tg, chat, message, arg));
           return;
         }
         if (cmd === 'moment') {
           const { view, token } = await moments.request(tg, chat, message, arg);
           try {
-            const sent = await sendCard(chat.id, chat.inputPeer, view, target, { decorate: false, silent: true });
+            const sent = await sendCard(chat.id, chat.inputPeer, view, target, { silent: true });
             if (token) moments.bind(token, sent.id);
           } catch (error) {
             if (token) moments.cancel(token);
@@ -337,11 +356,11 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         return;
       }
       const fun = funCommands.find(value => value === cmd) as FunCommand | undefined;
-      if (fun) { await send(funCommand(fun, arg), true); return; }
+      if (fun) { await send(funCommand(fun, arg)); return; }
       const waifu = waifuCommands.find(value => value === cmd) as WaifuCommand | undefined;
       if (waifu) {
         const deadline = new ImageDeadline();
-        await send(await imageDrop(waifu, deadline), false, deadline);
+        await send(await imageDrop(waifu, deadline), deadline);
         return;
       }
       const anime = animeCommands.find(value => value === cmd) as AnimeCommand | undefined;
@@ -369,7 +388,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         case 'id':
         case 'info':
         case 'chatinfo':
-          await send(await profileCommand(tg, message, cmd, arg), false);
+          await send(await profileCommand(tg, message, cmd, arg));
           return;
         case 'setrules':
         case 'clearrules': {
@@ -411,7 +430,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
           .catch(() => null);
         if (guard?.delete) await tg.deleteMessagesById(chat.id, [message.id]).catch(() => undefined);
         if (guard?.afkReturn) {
-          await sendCard(chat.id, chat.inputPeer, guard.afkReturn, target, { silent: true, decorate: false })
+          await sendCard(chat.id, chat.inputPeer, guard.afkReturn, target, { silent: true })
             .catch(() => undefined);
         }
         // A filter or AFK card doesn't consume a valid karma vote. A moderation block does.
@@ -422,7 +441,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
             return undefined;
           });
           if (vote) {
-            await sendCard(chat.id, chat.inputPeer, vote, target, { silent: true, decorate: false })
+            await sendCard(chat.id, chat.inputPeer, vote, target, { silent: true })
               .catch(() => { reportDiagnostic('karma-card'); console.error('PampaRobot recorded a karma vote but could not send its card.'); });
           }
         }
@@ -491,22 +510,16 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         const result = await moderationUndo.undo(tg, state, Number(botId), chat, query.user, query.messageId, data);
         await publishUndoResult(result, {
           answer,
-          edit: (view) => {
-            const deadline = new ImageDeadline();
-            return editInPlace(() => deliverView(themedGroupReply(view), emblems, async (card) =>
-              query.editMessage({ richMessage: await richContent(card, chat.inputPeer, deadline) })));
-          },
+          edit: view => editCard(query, view),
           reply: (view) => sendCard(chat.id, chat.inputPeer, view, commandTarget('group', query.messageId),
-            { decorate: false, silent: true }),
+            { silent: true }),
         });
         return;
       }
       if (data.startsWith(MOMENT_PREFIX)) {
         if (chat.type !== 'chat' || chatMode(chat) !== 'group') { await answer(); return; }
         const result = await moments.resolve(tg, chat, query.user, query.messageId, data);
-        const editMoment = (view: View) =>
-          editInPlace(() => deliverView(themedGroupReply(view), emblems, async (card) =>
-            query.editMessage({ richMessage: await richContent(card, chat.inputPeer, new ImageDeadline()) })));
+        const editMoment = (view: View) => editCard(query, view);
         const editNotice = (text: string) => editMoment(momentResult(text))
           .catch(() => { reportDiagnostic('moment-card'); console.warn('PampaRobot could not edit a Moment approval card.'); });
         if (result.status === 'palette') {
@@ -558,12 +571,8 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         const mode = chatMode(chat);
         if (!mode) { await answer(); return; }
         const result = await stickerToolkit.callback(tg, chat, query.user, query.messageId, data, self?.username ?? undefined);
-        const editPack = (view: View) => {
-          const deadline = new ImageDeadline();
-          return editInPlace(() => deliverView(themedGroupReply(view), emblems, async (card) =>
-            query.editMessage({ richMessage: await richContent(card, chat.inputPeer, deadline) })));
-        };
-        const replyPack = (view: View) => sendRich(chat.inputPeer, view, commandTarget(mode, query.messageId), new ImageDeadline(), true);
+        const editPack = (view: View) => editCard(query, view);
+        const replyPack = (view: View) => sendResult(chat.id, chat.inputPeer, view, commandTarget(mode, query.messageId));
         if (result.run) {
           await answer(result.toast);
           const run = result.run;
@@ -588,14 +597,10 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
           await faqPacks.callback(tg, chat, query.user, data);
         await publishUndoResult({ text: result.toast ?? (fromSetup ? 'Group settings updated.' : 'FAQ pack updated.'), view: result.view }, {
           answer,
-          edit: (view) => {
-            const deadline = new ImageDeadline();
-            return editInPlace(() => deliverView(themedGroupReply(view), emblems, async (card) =>
-              query.editMessage({ richMessage: await richContent(card, chat.inputPeer, deadline) })));
-          },
+          edit: view => editCard(query, view),
           // If the edit is rejected, keep fallback in the original reply chain;
           // do not post to the General topic if the original card is missing.
-          reply: (view) => sendRich(chat.inputPeer, view, commandTarget('group', query.messageId), new ImageDeadline(), true),
+          reply: (view) => sendResult(chat.id, chat.inputPeer, view, commandTarget('group', query.messageId)),
         });
         return;
       }
@@ -609,9 +614,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         try {
           await answer('Rolling a fresh pick…');
           const deadline = new ImageDeadline();
-          const view = await prepareArt(await imageDrop(type, deadline), deadline, false);
-          await editInPlace(() => deliverView(themedGroupReply(view), emblems, async (card) =>
-            query.editMessage({ richMessage: await richContent(card, chat.inputPeer, deadline) })));
+          await editCard(query, await imageDrop(type, deadline));
         } finally {
           taps.leave(chat.id);
         }
@@ -669,10 +672,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
       }
       try {
         await answer();
-        const deadline = new ImageDeadline();
-        const next = await prepareArt(view, deadline, false);
-        await editInPlace(() => deliverView(next, emblems, async (card) =>
-          query.editMessage({ richMessage: await richContent(card, chat.inputPeer, deadline) })));
+        await editCard(query, view);
       } finally {
         taps.leave(chat.id);
       }
@@ -696,13 +696,8 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
       if (!mode || !supportsChat(chat)) return;
       const threadId = chat.type === 'chat' && chat.isForum ? message.replyToMessage?.threadId ?? undefined : undefined;
       return sendCard(chat.id, chat.inputPeer, helpQueryView(input), commandTarget(mode, message.id, threadId),
-        { preferEmoji: true, decorate: false });
+        { preferEmoji: true });
     },
-    editHelp: async (query: CallbackQuery, topic = '') => {
-      const deadline = new ImageDeadline();
-      return editInPlace(() => deliverView(helpQueryView(topic), emblems, async card =>
-        tg.editMessage({ chatId: query.chat.inputPeer, message: query.messageId,
-          richMessage: await richContent(card, query.chat.inputPeer, deadline) })));
-    },
+    editHelp: (query: CallbackQuery, topic = '') => editCard(query, helpQueryView(topic)),
   };
 }

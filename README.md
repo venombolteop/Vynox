@@ -106,6 +106,10 @@ Point `VM_SMART_EMOJI_FILE` at the same JSON format used by PampaRobot, e.g. `{"
 
 Titles, table fields and buttons prefer matching catalogue icons, then a nearby icon, then an optional manual ID or catalogue fallback. If the catalogue is absent or Telegram rejects a custom emoji, the bot can still send its cards with standard emoji. Telegram permissions and rendering still need a live check.
 
+## Command artwork
+
+Music and Group Tools cards share the existing PampaRobot SFW gallery. New cards and callback edits use a native Telegram spoiler photo when available. Track thumbnails, profile photos and explicitly returned media take precedence. The gallery is cached, media preparation has a ten-second limit, and cards still work without artwork if the service is unavailable. System startup announcements and diagnostic file attachments keep their existing formats.
+
 ## DM start logger
 
 With a verified private logger configured, each incoming DM `/start` creates a card, including repeat starts. It lists the Telegram name, username, ID, Premium status, available app language, whether an argument was supplied, and the event time. It never includes the argument itself, phone, bio, or message contents. If Telegram exposes an avatar separately set with **Set Public Photo**, the bot automatically attaches its photo or supported video as a spoiler in a reply to the log. It never copies a normal or private avatar merely because the bot can see it. No media is sent when public visibility cannot be verified. Set `VM_START_LOGGER=0` to disable DM start reporting and sharing.
