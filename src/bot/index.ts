@@ -162,9 +162,10 @@ async function sendMenu(m: Message, actor: User, action: 'start' | 'help' | 'sta
   }
   const token = menus.open(m.chat.id, actor.id);
   const ctx = menuContext(m.chat, actor);
-  const logNotice = action === 'start' && /^\/start(?:@[a-z0-9_]+)?(?:\s|$)/i.test(m.text.trim()) && m.chat.type === 'user' && m.chat.id === actor.id
-    ? dmStarts.record({ user: actor, at: m.date.getTime(), withArgument: !!arg.trim() }) : undefined;
-  const markup = action === 'start' ? homeCard(ctx, emoji, token) + (logNotice ?? '') :
+  if (action === 'start' && /^\/start(?:@[a-z0-9_]+)?(?:\s|$)/i.test(m.text.trim()) && m.chat.type === 'user' && m.chat.id === actor.id) {
+    dmStarts.record({ user: actor, at: m.date.getTime(), withArgument: !!arg.trim() });
+  }
+  const markup = action === 'start' ? homeCard(ctx, emoji, token) :
     action === 'status' ? statusCard(ctx, emoji, token) : helpForInput(emoji, ctx, arg, token);
   const response = commandReply(m);
   try {

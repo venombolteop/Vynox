@@ -54,7 +54,7 @@ test('DM start cards preserve identity, escape input, show a native time quote a
 
 test('repeat DM starts each send a protected card, with no media for a bot-visible primary photo', async () => {
   const { logger, calls } = setup();
-  assert.match(logger.record(event), /Public Photo/);
+  assert.equal(logger.record(event), undefined);
   logger.record({ ...event, withArgument: false });
   await new Promise(setImmediate);
   assert.equal(calls.rich.length, 2);

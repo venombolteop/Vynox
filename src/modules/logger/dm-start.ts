@@ -60,7 +60,6 @@ export class DmStartLogger {
       if (this.mediaActive < 4 && Number.isSafeInteger(msg.id) && msg.id > 0) void this.attachPublicAvatar(event.user, msg.id);
     }).catch(() => undefined).finally(() => { this.pending--; });
     this.tail = receipt.then(() => {});
-    return quote('The private admin log records each /start, basic Telegram profile details, and your Public Photo if set.', this.ids, 'INFO');
   }
 
   private async attachPublicAvatar(actor: Identity, logMessage: number) {
