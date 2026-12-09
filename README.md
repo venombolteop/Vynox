@@ -9,13 +9,22 @@ A separate TypeScript rebuild of VenomMusic for Telegram Voice Chat. Uses **mtcu
 | `/play <song or YouTube link>` | Resolves a track or adds it to the group queue. |
 | `/play sample` | Plays the operator's local test file without an external media API. |
 | `/search <song>` | Gives up to five tracks; the requester can tap a numbered button. |
+| `/play` as a reply | Queues an accessible Telegram audio file or voice note (up to 64 MiB / 12 minutes). |
+| `/vplay <song or YouTube link>` | Prepares a short audio/video clip (up to 3 minutes) for the same Voice Chat. |
 | `/playlist <YouTube playlist>` | Queues up to 15 playable tracks from the first page. |
 | `/now`, `/queue` | Shows an MTProto rich player card or the next ten tracks. |
 | `/pause`, `/resume`, `/skip`, `/stop` | Current requester or group admins; the same controls appear as rich buttons. |
+| `/loop off\|track\|queue` | Sets the loop mode. Manual Skip always moves on. |
+| `/shuffle`, `/remove <position>`, `/clearqueue` | Changes queued tracks without replacing the current track. |
+| `/seek <seconds or m:ss>`, `/reconnect` | Restarts a track at the requested or saved offset. Reconnect is opt-in, not a retry loop. |
+| `/voteskip` | Three unique verified members can vote to skip the current track. |
+| `/settings`, `/playmode open\|admins` | Group admins can restrict new play requests. The setting persists per group. |
 | `/lyrics` | Shows an available lyric response from the existing API. |
 | `/help` | Shows the full command card. |
 
-Each group has an independent, bounded queue. The player advances after a confirmed track-end event. On a connection failure it reports the interruption and keeps queued tracks in memory. No autoplay or automatic rejoin loop.
+Each group has an independent, bounded queue. The player advances after a confirmed track-end event. On a connection failure it preserves the interrupted track, its position, and queued tracks in memory. An admin or the track requester may reconnect or skip.
+
+Spotify, Apple Music and SoundCloud track links use public catalogue endpoints. JioSaavn and legacy Resso track links use public page metadata when available. These links open **YouTube match picks**; they do not directly stream from those services or automatically choose a substitute. The requester must pick a match. Redirect-only, private, DRM-protected, and catalogue playlist links are not bypassed or silently substituted. YouTube and Telegram are the playback sources.
 
 ## Layout
 
@@ -25,9 +34,11 @@ src/
   config/             Local configuration
   modules/music/      Music command and permission policy
   modules/lyrics/     Lyrics command
+  modules/settings/   Persistent per-group request policy
   playback/           Playback state, queue and generation guards
   voice/              mtcute ↔ NTgCalls bridge
   media/              Existing API adapter and bounded FFmpeg preparation
+    platforms/        Telegram media and public catalogue adapters
   ui/                 Rich cards, tables, quotes and buttons
   tools/              Local assistant login
 ```
@@ -51,4 +62,4 @@ Fill in the Telegram application API ID/hash, test bot token, and allowed test g
 
 For the first check, point `VM_TEST_AUDIO` at a local audio file and try `/play sample`. For search/playlists/lyrics, configure the existing Venom media API URL and optional key. If only testing local media, clear the API URL. See [the live verification checklist](docs/voice-test.md).
 
-Only allowlisted groups are handled. Queue state is in memory. This branch is not a feature-complete replacement yet: video in Voice Chat, seamless reconnect/resume, synced lyrics UI and production data migration have not been ported. No production rollout is performed by this repo.
+Only allowlisted groups are handled. Queue state is in memory; play mode uses local SQLite. This is not a drop-in production replacement. See the [migration coverage list](docs/coverage.md). No production rollout is performed by this repo.

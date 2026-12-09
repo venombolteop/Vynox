@@ -6,10 +6,13 @@ import { join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
+import { catalogTrack, type CatalogTrack } from './platforms/catalogs.js';
 import type { Track } from '../playback/rooms.js';
 
 const exec = promisify(execFile);
 const limitSeconds = 12 * 60;
+const videoSeconds = 180;
+const videoProfile = { width: 320, height: 180, fps: 15 } as const;
 const sampleBytes = 64 * 1024 * 1024;
 const videoId = /^[a-zA-Z0-9_-]{11}$/;
 const object = (v: unknown): Record<string, unknown> => v && typeof v === 'object' ? v as Record<string, unknown> : {};
@@ -23,11 +26,12 @@ const trackOf = (item: unknown): Track | undefined => {
   return { source: 'api', id: row.id, title: text(row.title, 160) || row.id, artist: text(row.channel ?? row.uploader, 100), seconds };
 };
 
-export type Audio = { path: string; seconds: number; dispose(): Promise<void> };
+export type Audio = { path: string; seconds: number; video?: { path: string; width: number; height: number; fps: number };
+  dispose(): Promise<void> };
 export class Media {
   private base?: URL;
   constructor(private readonly options: { mediaBase?: string; mediaKey?: string; ffmpeg: string; sample?: string },
-    private readonly fetcher = fetch) {
+    private readonly fetcher = fetch, private readonly telegram?: (track: Track) => AsyncIterable<Uint8Array>, private readonly shutdown?: AbortSignal) {
     if (!options.mediaBase) return;
     const url = new URL(options.mediaBase);
     if (url.username || url.password || url.search || url.hash || url.pathname !== '/' ||
@@ -39,7 +43,7 @@ export class Media {
   private async request(endpoint: 'search' | 'download' | 'resolve' | 'lyrics' | 'playlist/info', body: object, timeout: number) {
     if (!this.base) throw new Error('Media API is not configured. An operator can set VM_MEDIA_URL.');
     const headers = { 'content-type': 'application/json', ...(this.options.mediaKey ? { 'x-api-key': this.options.mediaKey } : {}) };
-    return this.fetcher(new URL('/v1/' + endpoint, this.base), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeout),
+    return this.fetcher(new URL('/v1/' + endpoint, this.base), { method: 'POST', redirect: 'error', signal: this.shutdown ? AbortSignal.any([this.shutdown, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
       headers, body: JSON.stringify(body) });
   }
   private async json(endpoint: 'search' | 'resolve' | 'lyrics' | 'playlist/info', body: object, timeout = 8_000) {
@@ -61,6 +65,13 @@ export class Media {
       } finally { await reader.cancel().catch(() => {}); }
       return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
     } catch { throw new Error('Media API could not answer. Try again shortly.'); }
+  }
+  async candidates(query: string): Promise<{ tracks: Track[]; catalog?: CatalogTrack }> {
+    const catalog = await catalogTrack(query, this.fetcher, this.shutdown);
+    if (!catalog) return { tracks: await this.search(query) };
+    const words = catalog.artist && !catalog.title.toLowerCase().includes(catalog.artist.toLowerCase())
+      ? catalog.title + ' ' + catalog.artist : catalog.title;
+    return { catalog, tracks: await this.search(words.slice(0, 200)) };
   }
   async search(query: string): Promise<Track[]> {
     if (query === 'sample' && this.options.sample) return [{ source: 'sample', id: 'sample', title: 'Local test audio' }];
@@ -98,7 +109,11 @@ export class Media {
     }
     return text(result.syncedLyrics ?? result.synced_lyrics ?? result.plainLyrics ?? result.plain_lyrics ?? result.lyrics, 3200) || undefined;
   }
-  async audio(track: Track): Promise<Audio> {
+  async audio(track: Track, offset = 0): Promise<Audio> {
+    if (!Number.isInteger(offset) || offset < 0 || offset >= limitSeconds) throw new Error('Invalid playback position.');
+    if (track.video && (track.source !== 'api' || !track.seconds || track.seconds > videoSeconds || offset >= track.seconds)) {
+      throw new Error('Video playback requires an available clip of up to three minutes.');
+    }
     const dir = await mkdtemp(join(tmpdir(), 'venommusic-next-'));
     const dispose = () => rm(dir, { recursive: true, force: true });
     try {
@@ -108,9 +123,13 @@ export class Media {
         input = this.options.sample;
         const meta = await stat(input);
         if (!meta.isFile() || meta.size < 1 || meta.size > sampleBytes) throw new Error('Test file must be 1 byte to 64 MiB.');
+      } else if (track.source === 'telegram') {
+        if (!this.telegram) throw new Error('Telegram audio is not configured.');
+        input = join(dir, 'telegram-audio');
+        await pipeline(this.telegram(track), createWriteStream(input, { mode: 0o600 }), { signal: this.shutdown });
       } else {
         if (!videoId.test(track.id)) throw new Error('Invalid track ID.');
-        const response = await this.request('download', { url: 'https://www.youtube.com/watch?v=' + track.id, type: 'audio', convert: 'mp3' }, 90_000);
+        const response = await this.request('download', { url: 'https://www.youtube.com/watch?v=' + track.id, type: track.video ? 'video' : 'audio', ...(track.video ? { height: 360, convert: 'mp4' } : { convert: 'mp3' }) }, 90_000);
         const size = Number(response.headers.get('content-length'));
         if (!response.ok || !response.body || size > sampleBytes) {
           await response.body?.cancel(); throw new Error('Media API did not return playable audio.');
@@ -121,17 +140,29 @@ export class Media {
           received += chunk.length;
           next(received > sampleBytes ? new Error('Media too large') : null, chunk);
         } });
-        await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]), cap, createWriteStream(input, { mode: 0o600 }));
+        await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]), cap, createWriteStream(input, { mode: 0o600 }), { signal: this.shutdown });
       }
       const path = join(dir, 'audio.pcm');
-      await exec(this.options.ffmpeg, ['-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'file,pipe',
-        '-format_whitelist', 'mp3,wav,matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,ogg,flac,aac',
-        '-max_alloc', '67108864', '-threads', '1', '-i', input, '-map', '0:a:0', '-vn', '-sn', '-dn',
-        '-t', String(limitSeconds), '-ar', '48000', '-ac', '2', '-f', 's16le', path],
-        { timeout: 45_000, killSignal: 'SIGKILL', maxBuffer: 16_384, env: { PATH: process.env.PATH, LC_ALL: 'C' } });
+      const clipLength = track.video ? videoSeconds - offset : limitSeconds;
+      const prepare = (args: string[]) => exec(this.options.ffmpeg, ['-nostdin', '-loglevel', 'error',
+        '-protocol_whitelist', 'file,pipe', '-format_whitelist', 'mp3,wav,matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,ogg,flac,aac',
+        '-max_alloc', '67108864', '-threads', '1', '-filter_threads', '1', ...(offset ? ['-ss', String(offset)] : []),
+        '-i', input, ...args], { timeout: 45_000, killSignal: 'SIGKILL', maxBuffer: 16_384,
+        env: { PATH: process.env.PATH, LC_ALL: 'C' }, signal: this.shutdown });
+      await prepare(['-map', '0:a:0', '-vn', '-sn', '-dn', '-t', String(clipLength), '-ar', '48000', '-ac', '2', '-f', 's16le', path]);
       const { size } = await stat(path);
-      if (!size || size > limitSeconds * 192_000 + 192_000) throw new Error('Audio could not be prepared.');
-      return { path, seconds: size / 192_000, dispose };
+      if (!size || size > clipLength * 192_000 + 192_000) throw new Error('Audio could not be prepared.');
+      const seconds = size / 192_000;
+      if (!track.video) return { path, seconds, dispose };
+      const video = { ...videoProfile, path: join(dir, 'video.i420') };
+      const { width, height, fps } = video;
+      await prepare(['-map', '0:v:0', '-an', '-sn', '-dn', '-t', String(Math.min(clipLength, seconds)),
+        '-vf', `scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps}`,
+        '-pix_fmt', 'yuv420p', '-threads', '1', '-f', 'rawvideo', video.path]);
+      const visual = await stat(video.path);
+      const frame = width * height * 3 / 2;
+      if (visual.size < frame || visual.size > frame * (fps * clipLength + 1) || visual.size % frame) throw new Error('Invalid video frames.');
+      return { path, seconds, video, dispose };
     } catch {
       await dispose().catch(() => {});
       throw new Error('Audio could not be prepared. Check the source, media API and FFmpeg.');

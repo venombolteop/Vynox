@@ -42,3 +42,26 @@ test('local sample decodes to 48kHz stereo signed PCM and removes temporary audi
     await assert.rejects(stat(result.path), { code: 'ENOENT' });
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('bounded video preparation sends API video intent and produces whole I420 frames', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vm-test-video-'));
+  try {
+    const input = join(dir,'video.mp4');
+    execFileSync('/usr/bin/ffmpeg', ['-nostdin','-loglevel','error','-f','lavfi','-i','testsrc=size=96x64:rate=15',
+      '-f','lavfi','-i','sine=frequency=900','-t','0.5','-c:v','mpeg4','-pix_fmt','yuv420p','-c:a','aac','-threads','1',input]);
+    const { readFile } = await import('node:fs/promises');
+    const bytes = await readFile(input);
+    const media = new Media({ mediaBase: 'http://127.0.0.1:3200', ffmpeg: '/usr/bin/ffmpeg' }, async (url, opts) => {
+      assert.equal(url.pathname, '/v1/download');
+      assert.deepEqual(JSON.parse(opts.body), { url: 'https://www.youtube.com/watch?v=abcdefghijk', type: 'video', height: 360, convert: 'mp4' });
+      return new Response(bytes);
+    });
+    const prepared = await media.audio({ source: 'api', id: 'abcdefghijk', title: 'Fixture', seconds: 1, video: true });
+    try {
+      assert.equal(prepared.video.fps, 15);
+      const pixels = await stat(prepared.video.path);
+      assert.equal(pixels.size % (320 * 180 * 3 / 2), 0);
+      assert.ok(pixels.size > 320 * 180 * 3 / 2);
+    } finally { await prepared.dispose(); }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

@@ -88,3 +88,72 @@ test('rich cards escape metadata and keep centered quotes, tables and premium ca
   assert.match(markup, /data="vm:[a-f0-9]{16}:pause"/);
   assert.match(searchCard([track('x','<unsafe>')], 'abcd', {}), /&lt;unsafe&gt;/);
 });
+
+test('vote skip counts unique voters for the current generation only', async () => {
+  const { rooms } = fixture();
+  const first = await rooms.enqueueMany(-1, [track('a'), track('b')]);
+  assert.deepEqual(await rooms.vote(-1, 51, first.run), { count: 1, skipped: false });
+  assert.deepEqual(await rooms.vote(-1, 51, first.run), { count: 1, skipped: false });
+  await rooms.vote(-1, 52, first.run);
+  assert.deepEqual(await rooms.vote(-1, 53, first.run), { count: 3, skipped: true });
+  assert.equal(rooms.view(-1).current.id, 'b');
+  assert.equal(rooms.view(-1).votes, 0);
+  assert.equal(await rooms.vote(-1, 54, first.run), null);
+});
+test('track loop does not enqueue duplicates and a manual skip ignores the loop', async () => {
+  const { rooms, starts } = fixture();
+  const first = await rooms.enqueueMany(-1, [track('a'), track('b')]);
+  await rooms.change(-1, { type: 'loop', mode: 'track' }, first.run);
+  starts[0](false);
+  await tick();
+  assert.equal(rooms.view(-1).current.id, 'a');
+  assert.deepEqual(rooms.view(-1).pending.map(x => x.id), ['b']);
+  await rooms.control(-1, 'skip', rooms.view(-1).run);
+  assert.equal(rooms.view(-1).current.id, 'b');
+  assert.equal(rooms.view(-1).pending.length, 0);
+});
+test('seek and reconnect keep the elapsed offset, pending order and stale-button protection', async () => {
+  const starts = [];
+  let now = 0;
+  const r = new Rooms({ start: async (_chat, _track, end, offset) => {
+    starts.push([end, offset]);
+    return 100 - offset;
+  }, pause: async () => true, resume: async () => true, stop: async () => {} }, () => {}, () => now);
+  const first = await r.enqueueMany(-1, [track('a'), track('b')]);
+  assert.equal(await r.seek(-1, 100, first.run), false);
+  assert.equal(await r.seek(-1, 35, first.run), true);
+  assert.equal(await r.control(-1, 'stop', first.run), false);
+  now = 7500;
+  starts[1][0](true);
+  await tick();
+  const dropped = r.view(-1);
+  assert.equal(dropped.interrupted.id, 'a');
+  assert.equal(dropped.elapsed, 42);
+  await r.enqueue(-1, track('c'));
+  assert.equal(r.view(-1).current, undefined, 'a new request cannot cause an automatic rejoin');
+  assert.equal(await r.reconnect(-1, dropped.interrupted), true);
+  assert.deepEqual(starts.map(x => x[1]), [0, 35, 42]);
+  assert.deepEqual(r.view(-1).pending.map(x => x.id), ['b', 'c']);
+  assert.equal(await r.control(-1, 'stop', null), false, 'a stale interrupted-state command cannot stop a new track');
+  assert.equal(r.view(-1).current.seconds, 100);
+  await r.close();
+  await assert.rejects(r.enqueue(-1, track('d')), /shutting down/);
+});
+test('admin play mode persists across restarts and is scoped to one group', async () => {
+  const { Settings } = await import('../dist/modules/settings/store.js');
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const dir = await mkdtemp(join(tmpdir(), 'vm-settings-test-'));
+  try {
+    const file = join(dir, 'settings.sqlite');
+    const first = new Settings(file);
+    first.setMode(-1, 'admins');
+    first.close();
+    const reopened = new Settings(file);
+    assert.equal(reopened.mode(-1), 'admins');
+    assert.equal(reopened.mode(-2), 'open');
+    assert.throws(() => reopened.setMode(11, 'admins'), /Invalid/);
+    reopened.close();
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

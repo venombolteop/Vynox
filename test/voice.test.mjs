@@ -29,8 +29,7 @@ test('bridge forwards NTgCalls payload, applies Telegram answer and plays local 
   assert.deepEqual(outcomes, [false]);
   assert.equal(await voice.pause(chat), true);
   await voice.stop(chat);
-  assert.deepEqual(calls, [['phone.joinGroupCall','inputPeerSelf'], ['connect',id,'server answer',false],
-    ['file','/tmp/test-audio.pcm'], ['stop',id], ['phone.leaveGroupCall',-1], ['dispose']]);
+  assert.deepEqual(calls, [['file','/tmp/test-audio.pcm'], ['phone.joinGroupCall','inputPeerSelf'], ['connect',id,'server answer',false], ['stop',id], ['phone.leaveGroupCall',-1], ['dispose']]);
 });
 test('bridge denies undefined or mismatched calls without creating native state', async () => {
   for (const full of [{ id: chat + 1, full: { call } }, { id: chat, full: {} }]) {
@@ -42,4 +41,22 @@ test('bridge denies undefined or mismatched calls without creating native state'
 test('ssrc conversion enforces Telegram signed int representation without accepting invalid payload', () => {
   assert.equal(sourceId('{"ssrc":2147483648}'), -2147483648);
   for (const input of ['{}','{"ssrc":0}','{"ssrc":4294967296}','{"ssrc":"1"}']) assert.throws(() => sourceId(input));
+});
+test('ambiguous join failure only leaves the attempted source and releases the prepared media', async () => {
+  const events = [];
+  const assistant = { getFullChat: async () => ({ id: chat, full: { call } }), call: async req => {
+    events.push(req);
+    if (req._ === 'phone.joinGroupCall') throw new Error('request outcome unknown');
+    return { _: 'updates', updates: [] };
+  } };
+  const voice = new TelegramVoice(assistant, {
+    audio: async () => ({ path: '/tmp/audio.pcm', seconds: 4, dispose: async () => { events.push('dispose'); } }),
+  }, () => ({
+    onConnectionChange() {}, onStreamEnd() {}, createCall: async () => '{"ssrc":39}', setStreamSources: async () => {},
+    stop: async () => { events.push('stop'); },
+  }));
+  await assert.rejects(voice.start(chat, track, () => assert.fail('failed start cannot report playback')), /connection failed/);
+  assert.equal(events.filter(x => x?._ === 'phone.joinGroupCall').length, 1);
+  assert.deepEqual(events.find(x => x?._ === 'phone.leaveGroupCall'), { _: 'phone.leaveGroupCall', call, source: 39 });
+  assert.ok(events.includes('dispose'));
 });

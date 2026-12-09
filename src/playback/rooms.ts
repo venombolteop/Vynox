@@ -1,24 +1,33 @@
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 
-export type Track = { source: 'sample' | 'api'; id: string; title: string; artist?: string; seconds?: number };
+export type Track = { source: 'sample' | 'api' | 'telegram'; id: string; title: string; artist?: string; seconds?: number; telegram?: { chat: number; message: number }; video?: true };
 type Request = Track & { requestedBy: number; label: string };
-export type PlayView = { current?: Request; pending: Request[]; paused: boolean; run?: string; elapsed: number; failed?: boolean };
+export type Loop = 'off' | 'track' | 'queue';
+export type PlayView = { current?: Request; interrupted?: Request; pending: Request[]; paused: boolean; run?: string;
+  elapsed: number; failed?: boolean; loop: Loop; votes: number };
 export interface VoicePort {
-  start(chat: number, track: Track, finish: (failed: boolean) => void): Promise<number | void>;
+  start(chat: number, track: Track, finish: (failed: boolean) => void, offset?: number): Promise<number | void>;
   pause(chat: number): Promise<boolean>;
   resume(chat: number): Promise<boolean>;
   stop(chat: number): Promise<void>;
 }
-type Session = { current?: Request; pending: Request[]; paused: boolean; run?: string; since: number; elapsed: number; failed?: boolean };
+type Interrupted = { track: Request; offset: number; paused: boolean };
+type Session = { current?: Request; interrupted?: Interrupted; pending: Request[]; paused: boolean; run?: string;
+  since: number; elapsed: number; failed?: boolean; loop: Loop; voters: Set<number> };
 export type Operation = 'pause' | 'resume' | 'skip' | 'stop';
+export type Change = { type: 'loop'; mode: Loop } | { type: 'shuffle' | 'clear' } | { type: 'remove'; index: number };
 export class Rooms {
-  private rooms = new Map<number, Session>();
-  private work = new Map<number, Promise<unknown>>();
+  private readonly rooms = new Map<number, Session>();
+  private readonly work = new Map<number, Promise<unknown>>();
+  private closing = false;
   constructor(private readonly voice: VoicePort, private readonly changed: (id: number, view: PlayView) => void = () => {},
     private readonly now = () => performance.now()) {}
   private room(id: number) {
     let r = this.rooms.get(id);
-    if (!r) { r = { pending: [], paused: false, since: 0, elapsed: 0 }; this.rooms.set(id, r); }
+    if (!r) {
+      r = { pending: [], paused: false, since: 0, elapsed: 0, loop: 'off', voters: new Set() };
+      this.rooms.set(id, r);
+    }
     return r;
   }
   private serial<T>(id: number, run: () => Promise<T>): Promise<T> {
@@ -26,32 +35,40 @@ export class Rooms {
     this.work.set(id, task);
     return task.finally(() => { if (this.work.get(id) === task) this.work.delete(id); });
   }
+  private position(r: Session) {
+    return Math.floor((r.elapsed + (!r.paused ? Math.max(0, this.now() - r.since) : 0)) / 1000);
+  }
   view(id: number): PlayView {
     const r = this.rooms.get(id);
-    if (!r) return { pending: [], paused: false, elapsed: 0 };
-    const elapsed = r.current ? r.elapsed + (!r.paused ? Math.max(0, this.now() - r.since) : 0) : 0;
-    return { current: r.current && { ...r.current }, pending: r.pending.map(t => ({ ...t })), paused: r.paused,
-      elapsed: Math.floor(elapsed / 1000), run: r.run, failed: r.failed };
+    if (!r) return { pending: [], paused: false, elapsed: 0, loop: 'off', votes: 0 };
+    return { current: r.current && { ...r.current }, interrupted: r.interrupted && { ...r.interrupted.track },
+      pending: r.pending.map(t => ({ ...t })), paused: r.paused,
+      elapsed: r.current ? this.position(r) : r.interrupted?.offset ?? 0, run: r.run, failed: r.failed,
+      loop: r.loop, votes: r.voters.size };
   }
   enqueue(id: number, track: Request) { return this.enqueueMany(id, [track]); }
   enqueueMany(id: number, tracks: readonly Request[]) {
     return this.serial(id, async () => {
+      if (this.closing) throw new Error('Player is shutting down.');
       const r = this.room(id);
-      if (!tracks.length || r.pending.length + tracks.length > 30) throw new Error('This would exceed the 30-track queue.');
+      if (!tracks.length || r.pending.length + tracks.length > (r.current && r.loop === 'queue' ? 29 : 30)) throw new Error('This would exceed the 30-track queue.');
       r.pending.push(...tracks);
-      if (!r.current) await this.next(id, r, true);
+      // Keep a failed track available for an explicit reconnect. Adding to
+      // the queue must not silently discard it or try an unsolicited rejoin.
+      if (!r.current && !r.interrupted) await this.next(id, r, true);
       return this.view(id);
     });
   }
-  control(id: number, op: Operation, expectedRun?: string) {
+  control(id: number, op: Operation, expectedRun?: string | null) {
     return this.serial(id, async () => {
       const r = this.rooms.get(id);
-      if (!r || (expectedRun && r.run !== expectedRun) || (!r.current && op !== 'stop' && op !== 'skip')) return false;
+      if (this.closing || !r || (expectedRun !== undefined && r.run !== (expectedRun ?? undefined)) || (!r.current && op !== 'stop' && op !== 'skip')) return false;
       if (op === 'stop') {
         r.run = undefined; this.rooms.delete(id);
         await this.voice.stop(id);
       } else if (op === 'skip') {
-        if (!r.current && !r.pending.length) return false;
+        if (!r.current && !r.interrupted && !r.pending.length) return false;
+        r.interrupted = undefined;
         await this.next(id, r, false);
       } else if (op === 'pause' && !r.paused) {
         if (!await this.voice.pause(id)) return false;
@@ -66,34 +83,108 @@ export class Rooms {
       return true;
     });
   }
+  change(id: number, change: Change, expectedRun?: string | null) {
+    return this.serial(id, async () => {
+      const r = this.rooms.get(id);
+      if (this.closing || !r || (expectedRun !== undefined && r.run !== (expectedRun ?? undefined))) return false;
+      if (change.type === 'loop') {
+        if (change.mode === 'queue' && r.pending.length >= 30) return false;
+        r.loop = change.mode;
+      }
+      else if (change.type === 'clear') r.pending.length = 0;
+      else if (change.type === 'shuffle') {
+        for (let i = r.pending.length - 1; i > 0; i--) {
+          const j = randomInt(i + 1);
+          [r.pending[i], r.pending[j]] = [r.pending[j]!, r.pending[i]!];
+        }
+      } else if (change.type === 'remove') {
+        if (!Number.isInteger(change.index) || change.index < 1 || change.index > r.pending.length) return false;
+        r.pending.splice(change.index - 1, 1);
+      }
+      this.emit(id);
+      return true;
+    });
+  }
+  vote(id: number, actor: number, expectedRun: string) {
+    return this.serial(id, async () => {
+      const r = this.rooms.get(id);
+      if (this.closing || !r?.current || r.run !== expectedRun || !Number.isSafeInteger(actor) || actor < 1) return null;
+      r.voters.add(actor);
+      const count = r.voters.size;
+      if (count >= 3) await this.next(id, r, false);
+      this.emit(id);
+      return { count, skipped: count >= 3 };
+    });
+  }
+  seek(id: number, seconds: number, run: string) {
+    return this.serial(id, async () => {
+      const r = this.rooms.get(id);
+      if (this.closing || !r?.current || r.run !== run || !r.current.seconds ||
+          !Number.isInteger(seconds) || seconds < 0 || seconds >= r.current.seconds) return false;
+      const track = r.current, paused = r.paused;
+      await this.retire(id, r);
+      try { await this.begin(id, r, track, seconds, paused); }
+      finally { this.emit(id); }
+      return true;
+    });
+  }
+  reconnect(id: number, expected: Request) {
+    return this.serial(id, async () => {
+      const r = this.rooms.get(id);
+      const saved = r?.interrupted;
+      if (this.closing || !r || r.current || !saved || saved.track.id !== expected.id ||
+          saved.track.requestedBy !== expected.requestedBy) return false;
+      try { await this.begin(id, r, saved.track, saved.offset, saved.paused); }
+      finally { this.emit(id); }
+      return true;
+    });
+  }
   private emit(id: number) { this.changed(id, this.view(id)); }
-  private async next(id: number, r: Session, initial: boolean) {
-    if (r.current) { r.run = undefined; r.current = undefined; await this.voice.stop(id); }
-    r.paused = false; r.elapsed = 0;
-    const track = r.pending.shift();
-    if (!track) return;
+  private async retire(id: number, r: Session) {
+    const playing = !!r.current;
+    r.run = undefined; r.current = undefined; r.paused = false; r.elapsed = 0; r.voters.clear();
+    if (playing) await this.voice.stop(id);
+  }
+  private async next(id: number, r: Session, initial: boolean, fromLoop?: Request) {
+    await this.retire(id, r);
+    r.interrupted = undefined;
+    const track = fromLoop ?? r.pending.shift();
+    if (!track || this.closing) return;
+    try { await this.begin(id, r, track, 0, false); }
+    catch (error) { if (initial) throw error; }
+  }
+  private async begin(id: number, r: Session, track: Request, offset: number, paused: boolean) {
     const key = randomUUID().replaceAll('-', '').slice(0, 16);
     r.run = key;
     try {
       const seconds = await this.voice.start(id, track, failed => {
         void this.serial(id, async () => {
-          if (this.rooms.get(id) !== r || r.run !== key) return;
+          if (this.closing || this.rooms.get(id) !== r || r.run !== key || !r.current) return;
+          const current = r.current;
           if (failed) {
+            const position = this.position(r);
+            r.interrupted = { track: current, offset: current.seconds ? Math.min(position, current.seconds - 1) : 0, paused: r.paused };
             r.failed = true;
-            r.current = undefined; r.run = undefined;
-            await this.voice.stop(id);
-          } else await this.next(id, r, false);
+            await this.retire(id, r);
+          } else {
+            if (r.loop === 'queue' && r.pending.length < 30) r.pending.push(current);
+            await this.next(id, r, false, r.loop === 'track' ? current : undefined);
+          }
           this.emit(id);
         }).catch(() => {});
-      });
-      r.current = typeof seconds === 'number' && seconds > 0 ? { ...track, seconds: Math.ceil(seconds) } : track; r.since = this.now(); r.failed = false;
+      }, offset);
+      r.current = typeof seconds === 'number' && seconds > 0 ? { ...track, seconds: offset + Math.ceil(seconds) } : track;
+      r.since = this.now(); r.elapsed = offset * 1000; r.paused = false; r.failed = false; r.interrupted = undefined;
+      if (paused && await this.voice.pause(id)) r.paused = true;
     } catch (error) {
-      r.run = undefined; r.failed = true;
+      r.run = undefined; r.current = undefined; r.paused = false;
+      r.interrupted = { track, offset, paused }; r.failed = true;
       await this.voice.stop(id);
-      if (initial) throw error;
+      throw error;
     }
   }
   async close() {
+    this.closing = true;
     await Promise.allSettled([...this.rooms].map(([id, r]) => this.serial(id, async () => {
       r.run = undefined; this.rooms.delete(id); await this.voice.stop(id);
     })));

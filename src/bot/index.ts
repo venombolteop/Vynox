@@ -5,20 +5,23 @@ import { Dispatcher, filters } from '@mtcute/dispatcher';
 import { TelegramClient, type Chat, type Message, type User } from '@mtcute/node';
 import { config } from '../config/env.js';
 import { Media } from '../media/provider.js';
+import { downloadTelegram, telegramTrack } from '../media/platforms/telegram.js';
 import { Rooms, type PlayView, type Track, type Operation } from '../playback/rooms.js';
 import { TelegramVoice } from '../voice/telegram.js';
-import { mayControl, commands, parseCommand } from '../modules/music/access.js';
+import { isAdmin, mayControl, commands, parseCommand, seekSeconds } from '../modules/music/access.js';
+import { Settings } from '../modules/settings/store.js';
 import { currentLyrics } from '../modules/lyrics/view.js';
 import { helpCard, info, playerCard, searchCard } from '../ui/cards.js';
 
 process.umask(0o077);
 const cfg = config();
 if (!cfg.botToken || !/^\d+:[A-Za-z0-9_-]{25,}$/.test(cfg.botToken)) throw new Error('Set a dedicated VM_BOT_TOKEN.');
-const media = new Media(cfg);
 await mkdir(cfg.stateDir, { recursive: true, mode: 0o700 });
 const client = (name: string) => new TelegramClient({ apiId: cfg.apiId, apiHash: cfg.apiHash,
   storage: join(cfg.stateDir, name + '.session') });
 const tg = client('bot');
+const shutdown = new AbortController();
+const media = new Media(cfg, fetch, track => downloadTelegram(tg, track, shutdown.signal), shutdown.signal);
 const assistant = client('assistant');
 await assistant.connect();
 const authorized = await assistant.getMe().catch(() => null);
@@ -70,6 +73,7 @@ function updatePanel(chatId: number, v: PlayView) {
   revisions.set(chatId, task);
   void task.finally(() => { if (revisions.get(chatId) === task) revisions.delete(chatId); });
 }
+const settings = new Settings(join(cfg.stateDir, 'groups.sqlite'));
 const rooms = new Rooms(new TelegramVoice(assistant, media), updatePanel);
 const progress = setInterval(() => {
   for (const [chat, panel] of panels) {
@@ -92,37 +96,113 @@ const isControl = (op: string): op is Operation => ['pause', 'resume', 'skip', '
 async function handle(m: Message, chat: Chat, actor: User, name: typeof commands[number], args: string) {
   const status = async (heading: string, body: string) => { await send(m, info(heading, body, cfg.emoji)); };
   if (name === 'start' || name === 'help') { await send(m, helpCard(cfg.emoji)); return; }
+  if (name === 'settings' || name === 'playmode') {
+    if (name === 'playmode' && args) {
+      const mode = args.toLowerCase();
+      if (mode !== 'open' && mode !== 'admins') { await status('Playback settings', 'Use /playmode open or /playmode admins.'); return; }
+      if (!await isAdmin(tg, actor, chat)) { await status('Playback settings', 'Only a verified group admin can change who starts tracks.'); return; }
+      settings.setMode(chat.id, mode);
+    }
+    await status('Playback settings', settings.mode(chat.id) === 'admins' ?
+      'Only admins can queue new tracks. Use /playmode open to let members queue.' :
+      'Members can queue new tracks. Use /playmode admins to restrict new requests.');
+    return;
+  }
   if (name === 'lyrics') { await send(m, await currentLyrics(media, rooms.view(chat.id), cfg.emoji)); return; }
   if (name === 'now' || name === 'queue') {
     const sent = await send(m, playerCard(rooms.view(chat.id), cfg.emoji, name === 'queue'));
     if (name === 'now' && rooms.view(chat.id).current) panels.set(chat.id, { peer: chat.inputPeer, id: sent.id });
     return;
   }
-  if (isControl(name)) {
-    const existing = rooms.view(chat.id);
-    if (!await mayControl(tg, actor, chat, existing.current?.requestedBy ?? -1)) {
+  if (name === 'voteskip') {
+    const live = rooms.view(chat.id);
+    if (!live.current || !live.run) { await status('Skip vote', 'Nothing is playing.'); return; }
+    const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }).catch(() => null);
+    if (!member || !['member', 'admin', 'creator'].includes(member.status)) {
+      await status('Skip vote', 'Only verified group members can vote.'); return;
+    }
+    const result = await rooms.vote(chat.id, actor.id, live.run);
+    if (!result) { await status('Skip vote', 'The track changed before the vote could be counted.'); return; }
+    await status('Skip vote', result.skipped ? '3 / 3 votes. Track skipped.' : result.count + ' / 3 unique votes.');
+    return;
+  }
+  if (name === 'loop' || name === 'shuffle' || name === 'remove' || name === 'clearqueue' ||
+      name === 'seek' || name === 'reconnect') {
+    const live = rooms.view(chat.id);
+    const owner = live.current?.requestedBy ?? live.interrupted?.requestedBy ?? -1;
+    if (!await mayControl(tg, actor, chat, owner)) {
       await status('Playback controls', 'Only an admin or the current track requester can do that.'); return;
     }
-    if (!await rooms.control(chat.id, name, existing.run)) { await status('Playback controls', 'That action is not available now.'); return; }
+    if (busy.has(chat.id)) { await status('Playback controls', 'A music action is already in progress.'); return; }
+    busy.add(chat.id);
+    try {
+      let ok = false;
+      if (name === 'seek') {
+        const position = seekSeconds(args);
+        if (position === undefined) { await status('Seek', 'Use /seek 45 or /seek 1:30.'); return; }
+        ok = !!live.run && await rooms.seek(chat.id, position, live.run);
+      } else if (name === 'reconnect') {
+        ok = !!live.interrupted && await rooms.reconnect(chat.id, live.interrupted);
+      } else if (name === 'loop') {
+        if (args !== 'off' && args !== 'track' && args !== 'queue') {
+          await status('Loop', 'Active mode: ' + live.loop + '. Use /loop off|track|queue.'); return;
+        }
+        ok = await rooms.change(chat.id, { type: 'loop', mode: args }, live.run ?? null);
+      } else if (name === 'remove') {
+        if (!/^[1-9][0-9]?$/.test(args)) { await status('Remove from queue', 'Use /remove <position from /queue>.'); return; }
+        ok = await rooms.change(chat.id, { type: 'remove', index: Number(args) }, live.run ?? null);
+      } else {
+        if (args) { await status('Queue controls', 'Use /' + name + ' without arguments.'); return; }
+        ok = await rooms.change(chat.id, { type: name === 'shuffle' ? 'shuffle' : 'clear' }, live.run ?? null);
+      }
+      await status('Playback controls', ok ? 'Applied: /' + name + '.' : 'That action is not available for the current queue or playback position.');
+    } catch {
+      await status('Playback not restored', 'Check that Voice Chat is open and the assistant can speak. The pending queue was kept.');
+    } finally { busy.delete(chat.id); }
+    return;
+  }
+  if (isControl(name)) {
+    const existing = rooms.view(chat.id);
+    if (!await mayControl(tg, actor, chat, existing.current?.requestedBy ?? existing.interrupted?.requestedBy ?? -1)) {
+      await status('Playback controls', 'Only an admin or the current track requester can do that.'); return;
+    }
+    if (!await rooms.control(chat.id, name, existing.run ?? null)) { await status('Playback controls', 'That action is not available now.'); return; }
     if (!panels.has(chat.id)) await send(m, playerCard(rooms.view(chat.id), cfg.emoji));
     return;
   }
-  if (!args) { await status('Play music', 'Use /play <song>, /search <song>, or /playlist <link>.'); return; }
+  if (name !== 'search' && settings.mode(chat.id) === 'admins' && !await isAdmin(tg, actor, chat)) {
+    await status('Admin play mode', 'Only group admins can start or queue new tracks.'); return;
+  }
+  if (!args && !(name === 'play' && m.replyToMessage)) {
+    await status('Play music', 'Use /play <song>, /search <song>, /playlist <link>, or reply with /play to Telegram audio.'); return;
+  }
   if (busy.has(chat.id)) { await status('One request at a time', 'A music request is already being prepared.'); return; }
   busy.add(chat.id);
   try {
-    const tracks = name === 'playlist' ? await media.playlist(args) : await media.search(args);
-    if (!tracks.length) { await status('No tracks found', 'Try a different song or playlist.'); return; }
-    if (name === 'search') {
+    let result: Awaited<ReturnType<Media['candidates']>>;
+    try {
+      result = name === 'playlist' ? { tracks: await media.playlist(args) } :
+        !args ? { tracks: [await telegramTrack(tg, m)] } : await media.candidates(args);
+    } catch (error) {
+      const problem = error instanceof Error ? error.message : '';
+      const detail = /^(?:Use |Give |Reply to |Protected audio|Media API|Spotify did not|Apple Music did not|SoundCloud did not|JioSaavn did not|Resso did not)/.test(problem)
+        ? problem : 'This source could not be read. Try a song name or a supported audio file.';
+      await status('Source unavailable', detail); return;
+    }
+    const { catalog } = result;
+    const tracks: Track[] = name === 'vplay' ? result.tracks.flatMap(t =>
+      t.source === 'api' && t.seconds && t.seconds <= 180 ? [{ ...t, video: true }] : []) : result.tracks;
+    if (!tracks.length) { await status('No tracks found', name === 'vplay' ? 'Try a YouTube video up to three minutes long.' : 'Try a different song or playlist.'); return; }
+    if (name === 'search' || catalog) {
       expire();
       const token = randomBytes(8).toString('hex');
       const entry: Selection = { actor: actor.id, group: chat.id, tracks, expires: Date.now() + 120_000 };
       selections.set(token, entry);
-      try { entry.messageId = (await send(m, searchCard(tracks, token, cfg.emoji))).id; }
+      try { entry.messageId = (await send(m, searchCard(tracks, token, cfg.emoji, catalog ? catalog.platform + ' · ' + catalog.title : undefined))).id; }
       catch (error) { selections.delete(token); throw error; }
     } else {
       const before = rooms.view(chat.id);
-      const loading = await send(m, info(before.current ? 'Adding to queue' : 'Preparing audio',
+      const loading = await send(m, info(before.current || before.interrupted ? 'Adding to queue' : 'Preparing audio',
         name === 'playlist' ? tracks.length + ' playable tracks' : tracks[0]!.title, cfg.emoji));
       let v: PlayView;
       try { v = await add(chat.id, actor, name === 'playlist' ? tracks : tracks.slice(0, 1)); }
@@ -131,9 +211,9 @@ async function handle(m: Message, chat: Chat, actor: User, name: typeof commands
           richMessage => tg.editMessage({ chatId: chat.inputPeer, message: loading.id, richMessage })).catch(() => {});
         return;
       }
-      const markup = playerCard(v, cfg.emoji, !!before.current);
+      const markup = playerCard(v, cfg.emoji, !!(before.current || before.interrupted));
       await render(markup, richMessage => tg.editMessage({ chatId: chat.inputPeer, message: loading.id, richMessage }));
-      if (!before.current) panels.set(chat.id, { peer: chat.inputPeer, id: loading.id });
+      if (!before.current && !before.interrupted) panels.set(chat.id, { peer: chat.inputPeer, id: loading.id });
       else updatePanel(chat.id, v);
     }
   } finally { busy.delete(chat.id); }
@@ -157,14 +237,20 @@ dispatcher.onCallbackQuery(async query => {
     const track = entry?.tracks[Number(pick[2])];
     if (!entry || !track || entry.group !== chat.id || entry.messageId !== query.messageId ||
         entry.actor !== actor.id || entry.expires <= Date.now()) { await answer('This selection is not available to you.'); return; }
+    if (settings.mode(chat.id) === 'admins' && !await isAdmin(tg, actor, chat)) {
+      await answer('Only group admins can queue tracks.'); return;
+    }
+    if (selections.get(pick[1]!) !== entry || entry.expires <= Date.now()) {
+      await answer('This selection expired.'); return;
+    }
     if (busy.has(chat.id)) { await answer('Another request is loading.'); return; }
     busy.add(chat.id); selections.delete(pick[1]!);
     await answer('Adding track…');
     try {
       const before = rooms.view(chat.id);
       const v = await add(chat.id, actor, [track]);
-      if (!before.current) panels.set(chat.id, { peer: chat.inputPeer, id: query.messageId });
-      await edit(playerCard(v, cfg.emoji, !!before.current)).catch(() => {});
+      if (!before.current && !before.interrupted) panels.set(chat.id, { peer: chat.inputPeer, id: query.messageId });
+      await edit(playerCard(v, cfg.emoji, !!(before.current || before.interrupted))).catch(() => {});
       if (before.current) updatePanel(chat.id, v);
     } catch {
       await edit(info('Playback unavailable', 'Check /now, the media API and Voice Chat before retrying.', cfg.emoji)).catch(() => {});
@@ -195,8 +281,11 @@ dispatcher.onCallbackQuery(async query => {
 dispatcher.onError(() => { console.error('A Telegram update could not be processed.'); return true; });
 console.log('VenomMusic Next ready for allowlisted test groups.');
 async function close() {
+  if (shutdown.signal.aborted) return;
+  shutdown.abort();
   clearInterval(progress);
   await rooms.close();
+  settings.close();
   await Promise.allSettled([tg.destroy(), assistant.destroy()]);
 }
 process.once('SIGTERM', () => { void close(); });

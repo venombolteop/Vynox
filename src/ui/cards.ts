@@ -19,6 +19,8 @@ type Button = { text: string; icon: Icon; op: Operation | 'queue' | 'now'; style
 const buttons = (run: string, items: Button[], ids: Emoji) => '<tg-button-row align="center">' + items.map(item =>
   `<tg-button type="callback_data" style="${item.style ?? 'primary'}" data="vm:${run}:${item.op}">${icon(item.icon, ids)} ${escape(item.text)}</tg-button>`).join('') + '</tg-button-row>';
 export function playerCard(v: PlayView, ids: Emoji = {}, queue = false) {
+  if (!v.current && v.interrupted) return title('Playback interrupted', ids) + cite('Use /reconnect to retry, or /skip to move on') +
+    table([['Track', escape(v.interrupted.title)], ['Position', format(v.elapsed)], ['Queued', String(v.pending.length)]], ids);
   if (!v.current && !v.pending.length) return info('Voice Chat', v.failed ? 'Playback stopped unexpectedly.' : 'Not playing. Use /play to queue audio.', ids);
   const first = v.current;
   if (queue || !first) return title('Play queue', ids) + cite(first ? 'Now playing · ' + first.title : 'Playback stopped · queued tracks remain') +
@@ -26,10 +28,11 @@ export function playerCard(v: PlayView, ids: Emoji = {}, queue = false) {
     (v.run ? buttons(v.run, [{ text: 'Now Playing', icon: 'MUSIC', op: 'now' }], ids) : '');
   const complete = first.seconds && Math.max(0, Math.min(10, Math.round(v.elapsed / first.seconds * 10)));
   const progress = complete === undefined ? format(v.elapsed) : `${format(Math.min(v.elapsed, first.seconds!))} ${'▰'.repeat(complete)}${'▱'.repeat(10 - complete)} ${format(first.seconds!)}`;
-  return title(v.paused ? 'Playback paused' : 'Now Playing', ids) + cite('VenomMusic · Voice Chat') +
+  return title(v.paused ? 'Playback paused' : 'Now Playing', ids) + cite(first.video ? 'VenomMusic · Video Chat' : 'VenomMusic · Voice Chat') +
     table([['Track', escape(first.title)], ...(first.artist ? [['Artist', escape(first.artist)] as [string, string]] : []),
       ['Progress', escape(progress)], ['Requested by', `<a href="tg://user?id=${first.requestedBy}">${escape(first.label)}</a>`],
-      ['Up next', escape(v.pending[0]?.title ?? 'Queue is empty')]], ids) +
+      ['Up next', escape(v.pending[0]?.title ?? 'Queue is empty')], ...(v.loop !== 'off' ? [['Loop', escape(v.loop)] as [string, string]] : []),
+      ...(v.votes ? [['Skip votes', v.votes + ' / 3'] as [string, string]] : [])], ids) +
     (v.run ? buttons(v.run, [v.paused ? { text: 'Resume', icon: 'PLAY', op: 'resume', style: 'success' } :
       { text: 'Pause', icon: 'PAUSE', op: 'pause' }, { text: 'Skip', icon: 'SKIP', op: 'skip' },
     { text: 'Stop', icon: 'STOP', op: 'stop', style: 'danger' }], ids) +
@@ -39,14 +42,15 @@ export function lyricsCard(name: string, body: string, ids: Emoji) {
   return title('Lyrics', ids) + cite(name) + '<p>' + escape(body).replaceAll('\n', '<br/>') + '</p>';
 }
 
-export function searchCard(tracks: { title: string; artist?: string; seconds?: number }[], token: string, ids: Emoji) {
+export function searchCard(tracks: { title: string; artist?: string; seconds?: number }[], token: string, ids: Emoji, requested?: string) {
   if (!tracks.length) return info('Search', 'No playable matches found.', ids);
-  return title('Search results', ids) + cite('Pick a track to add to the group queue') +
+  return title('Search results', ids) + cite(requested ? requested + ' · Pick a YouTube match to play' : 'Pick a track to add to the group queue') +
     table(tracks.map((t, i) => [String(i + 1), escape([t.title, t.artist, t.seconds && format(t.seconds)].filter(Boolean).join(' · '))])) +
     '<tg-button-row align="center">' + tracks.map((_, i) =>
       `<tg-button type="callback_data" style="primary" data="vmselect:${token}:${i}">${icon('PLAY', ids)} ${i + 1}</tg-button>`).join('') + '</tg-button-row>';
 }
 export const helpCard = (ids: Emoji) => title('VenomMusic Next', ids) + cite('Telegram Voice Chat · test build') +
-  table([['Start', '/play &lt;song or link&gt;'], ['Find', '/search &lt;song&gt;'], ['Playlist', '/playlist &lt;YouTube list&gt;'],
-    ['Player', '/now · /queue'], ['Controls', '/pause · /resume · /skip · /stop'], ['Lyrics', '/lyrics']]) +
+  table([['Start', '/play &lt;song or link&gt; · /vplay &lt;clip&gt;'], ['Find', '/search &lt;song&gt;'], ['Playlist', '/playlist &lt;YouTube list&gt;'],
+    ['Player', '/now · /queue'], ['Controls', '/pause · /resume · /skip · /stop'], ['Queue tools', '/shuffle · /remove · /clearqueue · /loop'], ['Recovery', '/seek · /reconnect'],
+    ['Skip vote', '/voteskip'], ['Lyrics', '/lyrics'], ['Group settings', '/settings · /playmode']]) +
   cite('Admins and the current track requester can control playback.');
