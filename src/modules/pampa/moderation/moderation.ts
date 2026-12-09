@@ -11,7 +11,7 @@ import type { GroupState } from '../community/group-state.js';
 import { shortText } from '../community/group-state.js';
 import { explicitReply } from '../ui/delivery.js';
 
-export const modCommands = ['ban', 'tban', 'unban', 'kick', 'mute', 'tmute', 'tempmute', 'unmute',
+export const modCommands = ['ban', 'dban', 'tban', 'unban', 'kick', 'mute', 'dmute', 'tmute', 'tempmute', 'unmute',
   'pin', 'unpin', 'del', 'warn', 'warns', 'resetwarn',
   'promote', 'fullpromote', 'demote', 'title', 'invitelink', 'purge', 'spurge', 'unpinall'] as const;
 type Mod = typeof modCommands[number];
@@ -75,6 +75,7 @@ export async function moderate(tg: ModClient, state: GroupState, botId: number, 
   if (actor.type !== 'user' || actor.isBot) return alert('Moderation', 'Send from your own account, not anonymously.');
   const isPin = cmd === 'pin' || cmd === 'unpin';
   const isMessageAction = isPin || cmd === 'del';
+  const deletesReply = cmd === 'dban' || cmd === 'dmute';
   const right: Right =
     isPin || cmd === 'unpinall' ? 'pinMessages' :
     isMessageAction || cmd === 'purge' || cmd === 'spurge' ? 'deleteMessages' :
@@ -90,9 +91,15 @@ export async function moderate(tg: ModClient, state: GroupState, botId: number, 
   let release: (() => void) | undefined;
   try {
     const actorMember = cmd === 'warns' ? null : await lookup(actor);
+    if (deletesReply && (!mayAct(actorMember, 'banUsers') || !mayAct(actorMember, 'deleteMessages'))) {
+      return alert('Admin permissions needed', 'You need both Restrict Members and Delete Messages.');
+    }
     if (cmd !== 'warns' && !mayAct(actorMember, right)) return noAccess();
     const needsTelegramRights = cmd !== 'warn' && cmd !== 'warns' && cmd !== 'resetwarn';
     const botMember = needsTelegramRights ? await lookup('me') : null;
+    if (deletesReply && (!mayAct(botMember, 'banUsers') || !mayAct(botMember, 'deleteMessages'))) {
+      return alert('Bot permissions needed', 'Give the bot both Restrict Members and Delete Messages.');
+    }
     if (needsTelegramRights && !mayAct(botMember, right)) {
       return alert('Bot permission', 'Give PampaRobot the matching Telegram admin permission.');
     }
@@ -101,6 +108,30 @@ export async function moderate(tg: ModClient, state: GroupState, botId: number, 
     const replied = replyInfo?.origin === 'same_chat' && replyInfo.id && !replyInfo.isScheduled
       ? await tg.getReplyTo(message) : null;
     const inGroup = replied?.chat.id === chat.id && replied.id === replyInfo?.id && !replied.isService ? replied : null;
+    if (deletesReply) {
+      if (argument.trim() || !inGroup || inGroup.sender.type !== 'user' ||
+          !Number.isSafeInteger(inGroup.id) || !Number.isSafeInteger(message.id) ||
+          inGroup.id <= 0 || inGroup.id >= message.id) {
+        return alert('Reply needed', 'Reply to a regular member message with /' + cmd + ' and no arguments.');
+      }
+      if (chat.isForum) {
+        const topic = forumTopicId(message);
+        if (topic === null || forumTopicId(inGroup) !== topic) {
+          return alert('Same topic required', 'Reply to a message in this forum topic. No action was taken.');
+        }
+      }
+    }
+    const deletionReceipt = async (view: View, original?: Message): Promise<View> => {
+      if (!deletesReply || !original) return view;
+      let messageStatus = 'Deleted · Undo cannot restore it';
+      try { await tg.deleteMessagesById(chat.inputPeer, [original.id]); }
+      catch {
+        reportDiagnostic('moderation');
+        console.warn(`Moderation /${cmd}: replied message deletion not confirmed.`);
+        messageStatus = 'Deletion not confirmed · Check the chat';
+      }
+      return { ...view, rows: [...(view.rows ?? []), ['Replied message', messageStatus]] };
+    };
 
     const promoteCmd = cmd === 'promote' || cmd === 'fullpromote' || cmd === 'demote' || cmd === 'title';
     if (promoteCmd) {
@@ -293,10 +324,10 @@ export async function moderate(tg: ModClient, state: GroupState, botId: number, 
       await tg.kickChatMember(options);
       return alert('Member kicked', 'The member may rejoin.', rows);
     }
-    if (cmd === 'ban' || cmd === 'tban') {
+    if (cmd === 'ban' || cmd === 'tban' || cmd === 'dban') {
       undo?.invalidate(chat.id, target.id);
       await tg.banChatMember({ ...participant, untilDate: until ?? undefined });
-      const view = alert('Member banned', 'Telegram applied the ban.', rows);
+      const view = await deletionReceipt(alert('Member banned', 'Telegram applied the ban.', rows), inGroup ?? undefined);
       // Unbanning clears restrictions; a previously restricted member cannot
       // be restored faithfully, so don't offer Undo for that case.
       if (!undo) return view;
@@ -308,7 +339,7 @@ export async function moderate(tg: ModClient, state: GroupState, botId: number, 
     if (member.status === 'restricted') return alert('Existing restrictions', 'This member already has restrictions. No change was made.');
     undo?.invalidate(chat.id, target.id);
     await tg.restrictChatMember({ ...options, restrictions: muteRights, until: until ?? undefined });
-    const view = alert('Member muted', 'Telegram applied the mute.', rows);
+    const view = await deletionReceipt(alert('Member muted', 'Telegram applied the mute.', rows), inGroup ?? undefined);
     return undo ? await undo.telegram(tg, botId, chat, target, 'mute', until ?? undefined, view) : view;
   } catch (error) {
     // Surface the real failure in the journal; the card stays generic.

@@ -4,9 +4,11 @@
 // These are examples to copy, never commands executed by a help button.
 export const helpExamples: ReadonlyMap<string, readonly [string, string]> = new Map([
   ['ban', ['/ban', 'Reply to the member’s message. Requires ban rights.']],
+  ['dban', ['/dban', 'Reply to the member’s message. Both you and the bot need Restrict Members and Delete Messages.']],
   ['tban', ['/tban 1h', 'Reply to the member’s message to ban them for one hour.']],
   ['unban', ['/unban @exampleuser', 'Replace the sample username with the real username.']],
   ['mute', ['/mute', 'Reply to the member’s message.']],
+  ['dmute', ['/dmute', 'Reply to the member’s message. Both you and the bot need Restrict Members and Delete Messages.']],
   ['tmute', ['/tmute 30m', 'Reply to the member’s message to mute them for 30 minutes.']],
   ['tempmute', ['/tempmute 30m', 'Reply to the member’s message. Same as /tmute.']],
   ['unmute', ['/unmute @exampleuser', 'Replace the sample username.']],

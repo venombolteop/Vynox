@@ -24,6 +24,7 @@ const helpPages: readonly { title: string; modules: readonly HelpModule[] }[] = 
     module('admin', 'Bans & kicks', '🛡',
       section('Remove members', '🛡', [
         ['/ban [@user]', 'Reply to a member or name them to ban permanently.'],
+        ['/dban', 'Reply to ban the sender and delete only that message. Undo reverses the ban only.'],
         ['/tban [@user] <time>', 'Ban temporarily. Example: reply with /tban 1h.'],
         ['/kick [@user]', 'Remove a member without blocking rejoin.'],
       ]),
@@ -31,6 +32,7 @@ const helpPages: readonly { title: string; modules: readonly HelpModule[] }[] = 
     module('mutes', 'Mutes', '🔇',
       section('Restrict messaging', '🔇', [
         ['/mute [@user]', 'Reply or name a member to stop them from messaging.'],
+        ['/dmute', 'Reply to mute the sender and delete only that message. Undo reverses the mute only.'],
         ['/tmute [@user] <time> · /tempmute', 'Time-limited mute. Example: reply with /tmute 30m.'],
       ]),
       section('Restore messaging', '✅', [['/unmute [@user]', 'Remove a standard mute.']])),

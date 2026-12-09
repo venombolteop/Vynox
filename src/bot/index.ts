@@ -15,6 +15,7 @@ import { Rooms, type PlayView, type Track, type Operation, type VoicePort } from
 import { TelegramVoice } from '../voice/telegram.js';
 import { isAdmin, mayControl, commandNames, parseCommand, seekSeconds, type MusicCommand } from '../modules/music/access.js';
 import { deployedRevision, markReady, ownerScope, updateCard, Updater } from '../modules/update/controller.js';
+import { DmStartLogger } from '../modules/logger/dm-start.js';
 import { PlaybackLogger } from '../modules/logger/playback.js';
 import { Settings } from '../modules/settings/store.js';
 import { currentLyrics } from '../modules/lyrics/view.js';
@@ -145,6 +146,7 @@ const unavailable: VoicePort = {
 const rooms = new Rooms(authorized ? new TelegramVoice(assistant, media, undefined, id => hints.get(id)) : unavailable,
   updatePanel, undefined, cfg.scope.max, event => { void playbackLogger.log(event); });
 const menus = new MenuSessions();
+const dmStarts = new DmStartLogger(tg, cfg.scope.logDmStarts ? cfg.scope.loggerId : undefined, emoji, shutdown.signal, emojiFor);
 function menuContext(chat: Chat | User, actor: User): MenuContext {
   const inGroup = group(chat);
   const view = inGroup ? rooms.view(chat.id) : undefined;
@@ -160,14 +162,18 @@ async function sendMenu(m: Message, actor: User, action: 'start' | 'help' | 'sta
   }
   const token = menus.open(m.chat.id, actor.id);
   const ctx = menuContext(m.chat, actor);
-  const markup = action === 'start' ? homeCard(ctx, emoji, token) :
+  const logNotice = action === 'start' && /^\/start(?:@[a-z0-9_]+)?(?:\s|$)/i.test(m.text.trim()) && m.chat.type === 'user' && m.chat.id === actor.id
+    ? dmStarts.record({ user: actor, at: m.date.getTime(), withArgument: !!arg.trim() }, token) : undefined;
+  const markup = action === 'start' ? homeCard(ctx, emoji, token) + (logNotice ?? '') :
     action === 'status' ? statusCard(ctx, emoji, token) : helpForInput(emoji, ctx, arg, token);
   const response = commandReply(m);
   try {
-    menus.bind(token, (await response.reply(markup, true)).id);
+    const sent = await response.reply(markup, true);
+    menus.bind(token, sent.id);
+    if (logNotice) dmStarts.bind(token, sent.id);
     await response.finish();
   }
-  catch { menus.discard(token); console.warn('A music menu could not be delivered.'); }
+  catch { menus.discard(token); dmStarts.discard(token); console.warn('A music menu could not be delivered.'); }
 }
 const progress = setInterval(() => {
   for (const [chat, panel] of panels) {
@@ -502,12 +508,22 @@ dispatcher.onNewMessage(filters.command(commandNames), m => {
       console.warn('A group command failed and its error card could not be delivered.');
     }));
 });
-dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vm):/.test(query.dataStr ?? ''), query => { void (async () => {
+dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmdp|vm):/.test(query.dataStr ?? ''), query => { void (async () => {
   const chat = query.chat, actor = query.user, data = query.dataStr ?? '';
   const dm = chat.type === 'user' && chat.id === actor.id;
   if (!human(actor) || (!dm && !group(chat))) return;
   const edit = (content: string) => bounded(render(content, richMessage => query.editMessage({ richMessage }), text => query.editMessage({ text })), 14000);
   const answer = (text?: string) => bounded(query.answer(text ? { text } : undefined), 4000).catch(() => {});
+  if (data.startsWith('vmdp:')) {
+    if (!dm) return;
+    await answer();
+    const outcome = await dmStarts.share(data, actor, chat.id, query.messageId);
+    const options = { silent: true, abortSignal: AbortSignal.timeout(6000) };
+    await render(info('Profile share', outcome, emoji),
+      content => tg.sendRichMessage(chat.inputPeer, { content, ...options }),
+      text => tg.sendText(chat.inputPeer, text, options));
+    return;
+  }
   if (data.startsWith('vmlog:')) {
     if (actor.id !== cfg.ownerId) { await answer('Owner only.'); return; }
     const result = await playbackLogger.callback({ chatId: chat.id, actorId: actor.id, messageId: query.messageId },

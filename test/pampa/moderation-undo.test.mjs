@@ -13,7 +13,7 @@ const chat = { id: -1001001, chatType: 'supergroup', inputPeer: 'group' };
 const actor = { type: 'user', id: 42, displayName: 'First Admin' };
 const secondAdmin = { type: 'user', id: 43, displayName: 'Second <Admin>' };
 const target = { type: 'user', id: 51, displayName: 'Test Member' };
-const input = { sender: actor, replyToMessage: { id: 90, origin: 'same_chat' } };
+const input = { id: 91, sender: actor, replyToMessage: { id: 90, origin: 'same_chat' } };
 const admin = { status: 'admin', permissions: { banUsers: true } };
 const regular = { status: 'member' };
 
@@ -76,6 +76,26 @@ test('moderation cards bind to the exact group and sent message; only a currentl
   assert.match(await press(callback, secondAdmin), /Ban undone.*rejoin/);
   assert.match(await press(callback, secondAdmin), /no longer available/);
   assert.deepEqual(calls, ['ban', 'unban']);
+});
+
+test('Undo reverses /dban and /dmute restrictions, not message deletion', async (t) => {
+  for (const [command, action, reversal] of [['dban', 'ban', 'unban'], ['dmute', 'mute', 'unmute']]) {
+    const x = setup(t);
+    const bothPermissions = { status: 'admin', permissions: { banUsers: true, deleteMessages: true } };
+    x.perms.set(actor.id, bothPermissions);
+    x.perms.set('me', bothPermissions);
+    x.tg.deleteMessagesById = async (peer, ids) => {
+      assert.equal(peer, chat.inputPeer);
+      assert.deepEqual(ids, [90]);
+      x.calls.push('delete');
+    };
+    const callback = await x.card(command);
+    const result = await x.pressResult(callback);
+    assert.match(result.text, /undone/i);
+    assert.deepEqual(result.view.rows.find(([key]) => key === 'Replied message'),
+      ['Replied message', 'Deleted · Undo cannot restore it']);
+    assert.deepEqual(x.calls, [action, 'delete', reversal]);
+  }
 });
 
 test('native undo only reverses a matching bot restriction and never adopts a changed punishment', async (t) => {

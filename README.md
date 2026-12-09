@@ -106,6 +106,10 @@ Point `VM_SMART_EMOJI_FILE` at the same JSON format used by PampaRobot, e.g. `{"
 
 Titles, table fields and buttons prefer matching catalogue icons, then a nearby icon, then an optional manual ID or catalogue fallback. If the catalogue is absent or Telegram rejects a custom emoji, the bot can still send its cards with standard emoji. Telegram permissions and rendering still need a live check.
 
+## DM start logger
+
+With a verified private logger configured, each incoming DM `/start` creates a card, including repeat starts. It lists the Telegram name, username, ID, Premium status, available app language, whether an argument was supplied, and the event time. It never includes the argument itself, phone, bio, or message contents. The DM welcome card discloses the log and offers a one-time **Share DP with admins** button. Only that user's tap shares their current visible profile photo or Telegram-hosted video avatar as a spoiler, replying to the corresponding private log. Unsupported video avatars fall back to the visible still photo. Set `VM_START_LOGGER=0` to disable DM start reporting and sharing.
+
 ## Startup logger and troubleshooting
 
 Set `VM_LOGGER_CHAT_ID` to the **same existing negative logger ID**, or leave it unset and reuse your existing `LOGGER_ID` variable in Next's config. The startup card reports the bot and assistant separately. An assistant login failure no longer blocks help or status. Give the Next bot access to that logger; if it cannot resolve a private logger yet, send one ordinary message in that chat so the bot learns its peer.

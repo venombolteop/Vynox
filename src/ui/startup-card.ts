@@ -20,11 +20,11 @@ export type StartupRuntime = Readonly<{
 }>;
 
 const safeId = (id?: number) => id !== undefined && Number.isSafeInteger(id) && id > 0 ? String(id) : undefined;
-const usernameLink = (value: string | null) => value && /^[a-z][a-z0-9_]{2,31}$/i.test(value)
+export const usernameLink = (value: string | null) => value && /^[a-z][a-z0-9_]{2,31}$/i.test(value)
   ? '<a href="https://t.me/' + value + '">@' + value + '</a>'
   : 'No public username';
 const nameSegments = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-function displayName(identity: StartupIdentity, emojiFor?: EmojiLookup) {
+export function displayName(identity: Pick<StartupIdentity, 'id' | 'displayName'>, emojiFor?: EmojiLookup) {
   const raw = Array.from(identity.displayName.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]+/gu, ' ').trim()).slice(0, 240).join('');
   const name = [...nameSegments.segment(raw || 'Not available')].slice(0, 120).map(({ segment }) => {
     const id = emojiFor?.(segment);

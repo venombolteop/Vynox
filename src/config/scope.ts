@@ -12,6 +12,7 @@ export function chatConfig(env: Env) {
   }
   return {
     max,
+    logDmStarts: env.VM_START_LOGGER?.trim() !== '0',
     cleanCommands: env.VM_CLEAN_COMMANDS?.trim() !== '0',
     // An explicitly set invalid override must not silently send to a different room.
     loggerId: numericChatId(env.VM_LOGGER_CHAT_ID?.trim() ? env.VM_LOGGER_CHAT_ID : env.LOGGER_ID),
