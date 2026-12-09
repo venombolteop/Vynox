@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { boundedJson } from './json-response.js';
 import { catalogTrack, type CatalogTrack } from './platforms/catalogs.js';
-import type { Track } from '../playback/rooms.js';
+import type { Track, VoiceClip } from '../playback/rooms.js';
 
 const exec = promisify(execFile);
 const limitSeconds = 12 * 60;
@@ -41,10 +41,10 @@ export class Media {
     }
     this.base = url;
   }
-  private async request(endpoint: 'search' | 'download' | 'resolve' | 'lyrics' | 'playlist/info', body: object, timeout: number) {
+  private async request(endpoint: 'search' | 'download' | 'resolve' | 'lyrics' | 'playlist/info', body: object, timeout: number, cancelled?: AbortSignal) {
     if (!this.base) throw new Error('Media API is not configured. An operator can set VM_MEDIA_URL.');
     const headers = { 'content-type': 'application/json', ...(this.options.mediaKey ? { 'x-api-key': this.options.mediaKey } : {}) };
-    return this.fetcher(new URL('/v1/' + endpoint, this.base), { method: 'POST', redirect: 'error', signal: this.shutdown ? AbortSignal.any([this.shutdown, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
+    return this.fetcher(new URL('/v1/' + endpoint, this.base), { method: 'POST', redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(timeout), ...(this.shutdown ? [this.shutdown] : []), ...(cancelled ? [cancelled] : [])]),
       headers, body: JSON.stringify(body) });
   }
   private async json(endpoint: 'search' | 'resolve' | 'lyrics' | 'playlist/info', body: object, timeout = 8_000) {
@@ -97,7 +97,11 @@ export class Media {
     }
     return text(result.syncedLyrics ?? result.synced_lyrics ?? result.plainLyrics ?? result.plain_lyrics ?? result.lyrics, 3200) || undefined;
   }
-  async audio(track: Track, offset = 0): Promise<Audio> {
+  async audio(track: Track, offset = 0, clip?: VoiceClip): Promise<Audio> {
+    if (clip && (clip.seconds !== 7 || track.video || track.source !== 'api' || offset > limitSeconds - clip.seconds))
+      throw new Error('Invalid audio preview.');
+    const signal = clip ? AbortSignal.any([clip.signal, AbortSignal.timeout(28_000), ...(this.shutdown ? [this.shutdown] : [])]) : this.shutdown;
+    signal?.throwIfAborted();
     if (!Number.isInteger(offset) || offset < 0 || offset >= limitSeconds) throw new Error('Invalid playback position.');
     if (track.video && (track.source !== 'api' || !track.seconds || track.seconds > videoSeconds || offset >= track.seconds)) {
       throw new Error('Video playback requires an available clip of up to three minutes.');
@@ -114,10 +118,10 @@ export class Media {
       } else if (track.source === 'telegram') {
         if (!this.telegram) throw new Error('Telegram audio is not configured.');
         input = join(dir, 'telegram-audio');
-        await pipeline(this.telegram(track), createWriteStream(input, { mode: 0o600 }), { signal: this.shutdown });
+        await pipeline(this.telegram(track), createWriteStream(input, { mode: 0o600 }), { signal });
       } else {
         if (!videoId.test(track.id)) throw new Error('Invalid track ID.');
-        const response = await this.request('download', { url: 'https://www.youtube.com/watch?v=' + track.id, type: track.video ? 'video' : 'audio', ...(track.video ? { height: 360, convert: 'mp4' } : { convert: 'mp3' }) }, 90_000);
+        const response = await this.request('download', { url: 'https://www.youtube.com/watch?v=' + track.id, type: track.video ? 'video' : 'audio', ...(track.video ? { height: 360, convert: 'mp4' } : { convert: 'mp3' }) }, clip ? 24_000 : 90_000, signal);
         const size = Number(response.headers.get('content-length'));
         if (!response.ok || !response.body || size > sampleBytes) {
           await response.body?.cancel(); throw new Error('Media API did not return playable audio.');
@@ -128,19 +132,20 @@ export class Media {
           received += chunk.length;
           next(received > sampleBytes ? new Error('Media too large') : null, chunk);
         } });
-        await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]), cap, createWriteStream(input, { mode: 0o600 }), { signal: this.shutdown });
+        await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]), cap, createWriteStream(input, { mode: 0o600 }), { signal });
       }
       const path = join(dir, 'audio.pcm');
-      const clipLength = track.video ? videoSeconds - offset : limitSeconds;
+      const clipLength = clip?.seconds ?? (track.video ? videoSeconds - offset : limitSeconds);
       const prepare = (args: string[]) => exec(this.options.ffmpeg, ['-nostdin', '-loglevel', 'error',
         '-protocol_whitelist', 'file,pipe', '-format_whitelist', 'mp3,wav,matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,ogg,flac,aac',
         '-max_alloc', '67108864', '-threads', '1', '-filter_threads', '1', ...(offset ? ['-ss', String(offset)] : []),
-        '-i', input, ...args], { timeout: 45_000, killSignal: 'SIGKILL', maxBuffer: 16_384,
-        env: { PATH: process.env.PATH, LC_ALL: 'C' }, signal: this.shutdown });
+        '-i', input, ...args], { timeout: clip ? 12_000 : 45_000, killSignal: 'SIGKILL', maxBuffer: 16_384,
+        env: { PATH: process.env.PATH, LC_ALL: 'C' }, signal });
       await prepare(['-map', '0:a:0', '-vn', '-sn', '-dn', '-t', String(clipLength), '-ar', '48000', '-ac', '2', '-f', 's16le', path]);
       const { size } = await stat(path);
       if (!size || size > clipLength * 192_000 + 192_000) throw new Error('Audio could not be prepared.');
       const seconds = size / 192_000;
+      if (clip && seconds < 6.9) throw new Error('Preview audio was too short.');
       if (!track.video) return { path, seconds, dispose };
       const video = { ...videoProfile, path: join(dir, 'video.i420') };
       const { width, height, fps } = video;

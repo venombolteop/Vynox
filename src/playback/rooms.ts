@@ -25,8 +25,10 @@ function startFailure(error: unknown): NonNullable<RoomEvent['cause']> {
   }
   return 'start-failed';
 }
+export type VoiceClip = { seconds: 7; signal: AbortSignal };
+type Preview = { abort: AbortController; timer?: ReturnType<typeof setTimeout>; detach?: () => void };
 export interface VoicePort {
-  start(chat: number, track: Track, finish: (failed: boolean) => void, offset?: number): Promise<number | void>;
+  start(chat: number, track: Track, finish: (failed: boolean) => void, offset?: number, clip?: VoiceClip): Promise<number | void>;
   pause(chat: number): Promise<boolean>;
   resume(chat: number): Promise<boolean>;
   stop(chat: number): Promise<void>;
@@ -40,6 +42,7 @@ export class Rooms {
   private readonly rooms = new Map<number, Session>();
   private readonly work = new Map<number, Promise<unknown>>();
   private readonly slots = new Set<number>();
+  private readonly previews = new Map<number, Preview>();
   private closing = false;
   constructor(private readonly voice: VoicePort, private readonly changed: (id: number, view: PlayView) => void = () => {},
     private readonly now = () => performance.now(), private readonly maxGroups: number = 16, private readonly onEvent: (event: RoomEvent) => void = () => {}) {}
@@ -74,6 +77,7 @@ export class Rooms {
   enqueueMany(id: number, tracks: readonly Request[]) {
     return this.serial(id, async () => {
       if (this.closing) throw new Error('Player is shutting down.');
+      if (this.previews.has(id)) throw new Error('A Blindbeat clip is preparing or playing. Try again in a moment.');
       if (!this.rooms.has(id) && this.rooms.size >= 128) {
         for (const key of this.rooms.keys()) {
           const old = this.rooms.get(key)!;
@@ -100,7 +104,7 @@ export class Rooms {
   control(id: number, op: Operation, expectedRun?: string | null, interruption?: string) {
     return this.serial(id, async () => {
       const r = this.rooms.get(id);
-      if (this.closing || !r || (expectedRun !== undefined && r.run !== (expectedRun ?? undefined)) ||
+      if (this.closing || this.previews.has(id) || !r || (expectedRun !== undefined && r.run !== (expectedRun ?? undefined)) ||
           (expectedRun === null && r.interrupted?.token !== interruption) ||
           (!r.current && op !== 'stop' && op !== 'skip')) return false;
       const track = r.current ?? r.interrupted?.track;
@@ -133,7 +137,7 @@ export class Rooms {
   change(id: number, change: Change, expectedRun?: string | null) {
     return this.serial(id, async () => {
       const r = this.rooms.get(id);
-      if (this.closing || !r || (expectedRun !== undefined && r.run !== (expectedRun ?? undefined))) return false;
+      if (this.closing || this.previews.has(id) || !r || (expectedRun !== undefined && r.run !== (expectedRun ?? undefined))) return false;
       if (change.type === 'loop') {
         if (change.mode === 'queue' && r.pending.length >= 30) return false;
         r.loop = change.mode;
@@ -250,12 +254,53 @@ export class Rooms {
       throw error;
     }
   }
+  /** Blindbeat is not a queue item: nothing is visible via /now, track history, or the playback logger. */
+  preview(id: number, track: Track, offset: number, signal?: AbortSignal) {
+    if (this.closing || signal?.aborted || this.previews.has(id) || this.work.has(id) ||
+        !Number.isSafeInteger(id) || id >= 0 || track.source !== 'api' || track.video ||
+        !Number.isInteger(offset) || offset < 0 || offset > 713) return Promise.resolve(false);
+    const room = this.rooms.get(id);
+    if (room?.current || room?.interrupted || room?.pending.length ||
+        Number.isFinite(this.maxGroups) && this.slots.size >= this.maxGroups) return Promise.resolve(false);
+    const preview: Preview = { abort: new AbortController() };
+    const stopSignal = signal ? AbortSignal.any([signal, preview.abort.signal]) : preview.abort.signal;
+    this.previews.set(id, preview);
+    this.slots.add(id);
+    return this.serial(id, async () => {
+      const stop = () => void this.serial(id, () => this.finishPreview(id, preview)).catch(() => {});
+      try {
+        stopSignal.throwIfAborted();
+        const duration = await this.voice.start(id, track, stop, offset, { seconds: 7, signal: stopSignal });
+        stopSignal.throwIfAborted();
+        const actual = typeof duration === 'number' && Number.isFinite(duration) ? Math.min(7, Math.max(0, duration)) : 7;
+        preview.timer = setTimeout(stop, Math.ceil(actual * 1000) + 800);
+        preview.timer.unref?.();
+        stopSignal.addEventListener('abort', stop, { once: true });
+        preview.detach = () => stopSignal.removeEventListener('abort', stop);
+        return true;
+      } catch {
+        await this.finishPreview(id, preview);
+        return false;
+      }
+    });
+  }
+  previewing(id: number) { return this.previews.has(id); }
+  private async finishPreview(id: number, preview: Preview) {
+    if (this.previews.get(id) !== preview) return;
+    if (preview.timer) clearTimeout(preview.timer);
+    preview.detach?.();
+    try { await this.voice.stop(id); }
+    finally { this.previews.delete(id); this.slots.delete(id); }
+  }
   occupied() {
-    return this.work.size > 0 || [...this.rooms.values()].some(r => !!r.current || !!r.interrupted || r.pending.length > 0);
+    return this.previews.size > 0 || this.work.size > 0 || [...this.rooms.values()].some(r => !!r.current || !!r.interrupted || r.pending.length > 0);
   }
   /** Release just this chat when Telegram confirms bot membership was lost. */
   leave(id: number) {
+    this.previews.get(id)?.abort.abort();
     return this.serial(id, async () => {
+      const preview = this.previews.get(id);
+      if (preview) await this.finishPreview(id, preview);
       const r = this.rooms.get(id);
       if (!r) return;
       r.run = undefined;
@@ -265,9 +310,11 @@ export class Rooms {
   }
   async close() {
     this.closing = true;
-    await Promise.allSettled([...this.rooms].map(([id, r]) => this.serial(id, async () => {
+    for (const preview of this.previews.values()) preview.abort.abort();
+    const previews = [...this.previews].map(([id, preview]) => this.serial(id, () => this.finishPreview(id, preview)));
+    await Promise.allSettled([...previews, ...[...this.rooms].map(([id, r]) => this.serial(id, async () => {
       r.run = undefined; this.rooms.delete(id);
       try { await this.voice.stop(id); } finally { this.slots.delete(id); }
-    })));
+    }))]);
   }
 }

@@ -2,7 +2,7 @@ import type { TelegramClient, tl } from '@mtcute/node';
 import { native, isolatedEngine, type Engine } from './engine.js';
 import { bounded } from '../bot/time.js';
 import type { Media, Audio } from '../media/provider.js';
-import type { Track, VoicePort } from '../playback/rooms.js';
+import type { Track, VoicePort, VoiceClip } from '../playback/rooms.js';
 
 type Client = Pick<TelegramClient, 'getFullChat' | 'call'> & Partial<Pick<TelegramClient, 'iterDialogs'>>;
 type Active = { engine: Engine; audio: Audio; call: tl.TypeInputGroupCall; source: number; joinAttempted: boolean; closing: boolean };
@@ -36,18 +36,21 @@ export class TelegramVoice implements VoicePort {
     }
     return null;
   }
-  async start(chat: number, track: Track, finish: (failed: boolean) => void, offset = 0) {
+  async start(chat: number, track: Track, finish: (failed: boolean) => void, offset = 0, clip?: VoiceClip) {
     if (this.calls.has(chat)) throw new Error('Close the current stream before opening another.');
+    clip?.signal.throwIfAborted();
     const target = await bounded(this.findGroup(chat), 12000).catch(() => null);
     const full = target?.full;
     if (!target || target.id !== chat || (target.raw && 'left' in target.raw && target.raw.left) || !full || !('call' in full) || !full.call) {
       throw new Error('Open Voice Chat and add the playback assistant to this group. Its account must already know the group.');
     }
+    clip?.signal.throwIfAborted();
     const call = full.call;
-    const audio = await this.media.audio(track, offset);
+    const audio = await this.media.audio(track, offset, clip);
     const key = BigInt(chat);
     let active: Active | undefined;
     try {
+      clip?.signal.throwIfAborted();
       const engine = this.openEngine(chat);
       const opened = Promise.withResolvers<boolean>();
       let running = false;
@@ -78,11 +81,13 @@ export class TelegramVoice implements VoicePort {
           fps: audio.video.fps, input: audio.video.path, keepOpen: false } } : {}),
       });
       // Joining does not create or end the group's Voice Chat.
+      clip?.signal.throwIfAborted();
       active.joinAttempted = true;
       const result = await this.assistant.call({
         _: 'phone.joinGroupCall', call, joinAs: { _: 'inputPeerSelf' },
         params: { _: 'dataJSON', data: payload }, muted: false, videoStopped: !audio.video,
-      }, rpc);
+      }, clip ? { ...rpc, abortSignal: clip.signal } : rpc);
+      clip?.signal.throwIfAborted();
       const updates = result._ === 'updates' || result._ === 'updatesCombined' ? result.updates :
         result._ === 'updateShort' ? [result.update] : [];
       const connection = updates.find(u => u._ === 'updateGroupCallConnection' && !u.presentation);
@@ -91,7 +96,8 @@ export class TelegramVoice implements VoicePort {
       if (selfMuted) throw new Error('The assistant is muted by the group.');
       if (connection?._ !== 'updateGroupCallConnection') throw new Error('No audio connection returned.');
       await engine.connect(key, connection.params.data, false);
-      const signal = AbortSignal.timeout(12_000);
+      clip?.signal.throwIfAborted();
+      const signal = clip ? AbortSignal.any([clip.signal, AbortSignal.timeout(12_000)]) : AbortSignal.timeout(12_000);
       const connected = await Promise.race([opened.promise, new Promise<boolean>(resolve =>
         signal.addEventListener('abort', () => resolve(false), { once: true }))]);
       if (!connected) throw new Error('Voice Chat connection did not become ready.');

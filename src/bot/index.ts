@@ -6,6 +6,9 @@ import { TelegramClient, html, type Chat, type Message, type User } from '@mtcut
 import { config } from '../config/env.js';
 import { commandContext, isMusicGroup } from '../config/scope.js';
 import { bounded } from './time.js';
+import { resolveMixtape } from './resolve-mixtape.js';
+import { Blindbeat, blindbeatCallback, blindbeatPlay } from '../modules/blindbeat/game.js';
+import { Mixtapes, mixCard, parseMixCode } from '../modules/mixtape/mixtape.js';
 import { canCleanCommand, cleanHandledCommand } from './command-cleanup.js';
 import { startupAnnouncer } from './startup.js';
 import { chatLifecycleLogger, PresenceDedupe, presenceFromMember, presenceFromMessage, type ChatPresence } from './chat-lifecycle.js';
@@ -147,8 +150,13 @@ const unavailable: VoicePort = {
   async start() { throw new Error('Playback assistant is offline. Authorize it locally, then restart Next.'); },
   async stop() {}, async pause() { return false; }, async resume() { return false; },
 };
+const mixtapes = (() => {
+  try { return new Mixtapes(join(cfg.stateDir, 'mixtapes.sqlite')); }
+  catch { console.warn('Mixtape storage unavailable; shared mixes will not survive restart.'); return new Mixtapes(); }
+})();
 const rooms = new Rooms(authorized ? new TelegramVoice(assistant, media, undefined, id => hints.get(id)) : unavailable,
-  updatePanel, undefined, cfg.scope.max, event => { void playbackLogger.log(event); });
+  updatePanel, undefined, cfg.scope.max, event => { mixtapes.observe(event); void playbackLogger.log(event); });
+const blindbeat = new Blindbeat(rooms, emoji);
 const menus = new MenuSessions();
 const dmStarts = new DmStartLogger(tg, cfg.scope.logDmStarts ? cfg.scope.loggerId : undefined, emoji, shutdown.signal, emojiFor);
 function menuContext(chat: Chat | User, actor: User): MenuContext {
@@ -167,9 +175,6 @@ async function sendMenu(m: Message, actor: User, action: 'start' | 'help' | 'sta
   }
   const token = menus.open(m.chat.id, actor.id);
   const ctx = menuContext(m.chat, actor);
-  if (action === 'start' && /^\/start(?:@[a-z0-9_]+)?(?:\s|$)/i.test(m.text.trim()) && m.chat.type === 'user' && m.chat.id === actor.id) {
-    dmStarts.record({ user: actor, at: m.date.getTime(), withArgument: !!arg.trim() });
-  }
   const markup = action === 'start' ? homeCard(ctx, emoji, token) :
     action === 'status' ? statusCard(ctx, emoji, token) : helpForInput(emoji, ctx, arg, token);
   const response = commandReply(m);
@@ -190,7 +195,7 @@ progress.unref();
 const dispatcher = Dispatcher.for(tg);
 const busy = new Set<number>();
 const busyLimit = 16;
-const blocked = (chatId: number) => busy.has(chatId) || busy.size >= busyLimit;
+const blocked = (chatId: number) => busy.has(chatId) || busy.size >= busyLimit || rooms.previewing(chatId);
 let requestingUpdate = false;
 const pampa = await installPampa({
   tg, dispatcher, self: me, stateDir: cfg.stateDir, owner: cfg.ownerId,
@@ -203,7 +208,7 @@ const pampa = await installPampa({
   await Promise.allSettled([tg.destroy(), assistant.destroy()]);
   throw new Error('Could not initialize community storage.');
 });
-const occupied = () => busy.size > 0 || rooms.occupied() || pampa.occupied();
+const occupied = () => busy.size > 0 || rooms.occupied() || blindbeat.occupied() || pampa.occupied();
 const autoUpdate = cfg.autoUpdate && authorized && revision ? setInterval(() => {
   if (requestingUpdate || occupied() || shutdown.signal.aborted) return;
   requestingUpdate = true;
@@ -231,6 +236,8 @@ function trackPresence(event: ChatPresence | undefined) {
     keepRecent(absent, event.chat.id, event.at, 512);
     panels.delete(event.chat.id);
     hints.delete(event.chat.id);
+    mixtapes.forget(event.chat.id);
+    void Promise.resolve(blindbeat.leave(event.chat.id)).catch(() => console.warn('Could not release a Blindbeat round.'));
     for (const [key, selection] of selections) if (selection.group === event.chat.id) selections.delete(key);
     void rooms.leave(event.chat.id).catch(() => console.warn('Could not release playback after the bot left a chat.'));
   }
@@ -238,6 +245,64 @@ function trackPresence(event: ChatPresence | undefined) {
 }
 dispatcher.onChatMemberUpdate(update => trackPresence(presenceFromMember(update, me.id)), -4);
 dispatcher.onNewMessage(message => trackPresence(presenceFromMessage(message, me.id)), -4);
+
+async function showMixtape(m: Message, actor: User, arg: string) {
+  const chat = m.chat;
+  const inGroup = group(chat);
+  const response = commandReply(m);
+  const say = (body: string) => response.reply(info('Voice Chat Mixtape', body, emoji));
+  const code = parseMixCode(arg);
+  if (!code && /^mix_/i.test(arg)) { await say('This share code is invalid.'); return; }
+  if (!code && !inGroup) { await say('Create a mix in a group, or send /mixtape with a share code to preview it here.'); return; }
+  if (!code && arg.length > 64) { await say('Keep the mixtape name to 64 characters.'); return; }
+  const admin = inGroup && await isAdmin(tg, actor, chat);
+  if (!code && !admin) { await say('Only a verified group admin can publish this Voice Chat’s setlist.'); return; }
+  if (inGroup && absent.has(chat.id)) return;
+  const mix = code ? mixtapes.get(code) : mixtapes.create(chat.id, arg);
+  if (!mix) {
+    await say(code ? 'The share code expired or does not exist.' : 'No recent public tracks have played here yet.');
+    return;
+  }
+  const ticket = admin ? mixtapes.offer(mix.code, { chatId: chat.id, actorId: actor.id }) : undefined;
+  try {
+    const sent = await response.reply(mixCard(mix, emoji, { botUsername: me.username ?? undefined, inGroup, ticket }), true);
+    if (ticket) mixtapes.bind(ticket, sent.id);
+    await response.finish();
+  } catch (error) {
+    if (ticket) mixtapes.discard(ticket);
+    throw error;
+  }
+}
+
+async function startBlindbeat(m: Message, chat: Chat, actor: User, args: string) {
+  const response = commandReply(m);
+  const say = (body: string) => response.reply(info('Blindbeat', body, emoji));
+  if (!authorized) { await say('The playback assistant is offline. See /status.'); return; }
+  if (args.length > 100 || /(?:https?:|tg:|www\.)/i.test(args)) { await say('Use a short genre or song search, not a URL.'); return; }
+  if (!await isAdmin(tg, actor, chat)) { await say('Only a verified group admin can start a round.'); return; }
+  if (absent.has(chat.id)) return;
+  if (requestingUpdate || await updater.waiting() || requestingUpdate) { await say('An update is pending. Try after restart.'); return; }
+  const v = rooms.view(chat.id);
+  if (blocked(chat.id) || v.current || v.interrupted || v.pending.length) {
+    await say('Start a round when this group’s player and queue are idle.'); return;
+  }
+  busy.add(chat.id);
+  try {
+    know(chat);
+    const tracks = await media.search(args || 'Arijit Singh official music videos');
+    if (shutdown.signal.aborted || absent.has(chat.id) || requestingUpdate || await updater.waiting() || requestingUpdate) return;
+    if (!await isAdmin(tg, actor, chat) || absent.has(chat.id) || shutdown.signal.aborted || requestingUpdate) return;
+    const message = await blindbeat.start(chat.id, tracks, {
+      send: async markup => (await response.reply(markup, true)).id,
+      edit: (id, markup) => editPanel(chat.id, chat.inputPeer, id, markup),
+    });
+    if (message) await say(message);
+    await response.finish();
+  } catch {
+    await say('Could not prepare a round. Check the media API and open a group Voice Chat.');
+    await response.finish();
+  } finally { busy.delete(chat.id); }
+}
 
 const previewing = new Set<number>();
 async function browse(m: Message, name: 'play' | 'search' | 'playlist' | 'vplay', args: string) {
@@ -490,6 +555,19 @@ dispatcher.onNewMessage(filters.command(commandNames), m => {
     return;
   }
   if (!actor || !human(actor)) return;
+  const literalStart = parsed.name === 'start' && /^\/start(?:@[a-z0-9_]+)?(?:\s|$)/i.test(m.text.trim());
+  if (literalStart && scope === 'dm') {
+    dmStarts.record({ user: actor, at: m.date.getTime(), withArgument: !!parsed.args });
+  }
+  if (parsed.name === 'mixtape' || (literalStart && /^mix_/i.test(parsed.args))) {
+    void showMixtape(m, actor, parsed.args).catch(quiet);
+    return;
+  }
+  if (parsed.name === 'blindbeat') {
+    if (group(chat)) void startBlindbeat(m, chat, actor, parsed.args).catch(quiet);
+    else void send(m, info('Blindbeat', 'Run /blindbeat in a group with an idle Voice Chat.', emoji)).catch(quiet);
+    return;
+  }
   if (parsed.name === 'start' || parsed.name === 'help' || parsed.name === 'status') {
     void sendMenu(m, actor, parsed.name, parsed.args);
     return;
@@ -513,7 +591,7 @@ dispatcher.onNewMessage(filters.command(commandNames), m => {
       console.warn('A group command failed and its error card could not be delivered.');
     }));
 });
-dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vm):/.test(query.dataStr ?? ''), query => { void (async () => {
+dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.test(query.dataStr ?? ''), query => { void (async () => {
   const chat = query.chat, actor = query.user, data = query.dataStr ?? '';
   const dm = chat.type === 'user' && chat.id === actor.id;
   if (!human(actor) || (!dm && !group(chat))) return;
@@ -543,6 +621,67 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vm):/.test(query.d
   }
   if (!group(chat)) return;
   know(chat);
+  if (data.startsWith('vmmix:')) {
+    if (!await isAdmin(tg, actor, chat)) { await answer('Only a verified group admin can replay this mix.'); return; }
+    if (!authorized || absent.has(chat.id) || blocked(chat.id) ||
+        requestingUpdate || await updater.waiting() || requestingUpdate || blocked(chat.id)) {
+      await answer('Playback is unavailable, busy, or updating.'); return;
+    }
+    const claim = mixtapes.claim(data, { chatId: chat.id, actorId: actor.id, messageId: query.messageId });
+    if (!claim) { await answer('This preview expired, is busy, or belongs to another admin.'); return; }
+    let applied = false;
+    busy.add(chat.id);
+    await answer('Checking the mix…');
+    try {
+      const tracks = await resolveMixtape(claim.mix.tracks.map(track => track.id), url => media.search(url), shutdown.signal);
+      if (!tracks.length) { await edit(info('Mixtape unavailable', 'No tracks from this mix could be verified. Open the share code to try again.', emoji)); return; }
+      if (absent.has(chat.id) || requestingUpdate || await updater.waiting() || requestingUpdate ||
+          !await isAdmin(tg, actor, chat) || absent.has(chat.id) || shutdown.signal.aborted) return;
+      // A failed first stream can still leave the submitted tracks in the queue.
+      applied = true;
+      const before = rooms.view(chat.id);
+      const next = await add(chat.id, actor, tracks);
+      if (!before.current && !before.interrupted) {
+        keepRecent(panels, chat.id, { peer: chat.inputPeer, id: query.messageId });
+        updatePanel(chat.id, next);
+      } else {
+        updatePanel(chat.id, next);
+        const skipped = claim.mix.tracks.length - tracks.length;
+        await edit(info('Mixtape queued', tracks.length + ' tracks added.' + (skipped ? ' ' + skipped + ' unavailable.' : ''), emoji));
+      }
+    } catch { await edit(info('Mixtape not confirmed', 'Check /queue before trying the share code again.', emoji)).catch(() => {}); }
+    finally { claim.finish(applied); busy.delete(chat.id); }
+    return;
+  }
+  if (data.startsWith(blindbeatCallback)) {
+    if (absent.has(chat.id)) return;
+    const member = await bounded(tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }), 6000).catch(() => null);
+    if (!member || !(['member', 'admin', 'creator'].includes(member.status) ||
+      (member.status === 'restricted' && member.isMember))) { await answer('Only verified group members can join this round.'); return; }
+    const play = blindbeatPlay(data);
+    if (play && settings.mode(chat.id) === 'admins' && member.status !== 'admin' && member.status !== 'creator') {
+      await answer('Only group admins can queue the full track.'); return;
+    }
+    if (play && rooms.previewing(chat.id)) { await answer('Wait for the mystery clip to finish.'); return; }
+    if (play && (!authorized || absent.has(chat.id) || blocked(chat.id) ||
+        requestingUpdate || await updater.waiting() || requestingUpdate || blocked(chat.id))) {
+      await answer('Playback is unavailable, busy, or updating.'); return;
+    }
+    if (play) busy.add(chat.id);
+    try {
+      const result = await blindbeat.answer(chat.id, actor.id, query.messageId, data);
+      await answer(result.notice);
+      if (play && result.play && !absent.has(chat.id) && !shutdown.signal.aborted && !requestingUpdate) {
+        const before = rooms.view(chat.id);
+        const next = await add(chat.id, actor, [result.play]);
+        if (!before.current && !before.interrupted) keepRecent(panels, chat.id, { peer: chat.inputPeer, id: query.messageId });
+        updatePanel(chat.id, next);
+        if (before.current || before.interrupted) await edit(info('Blindbeat track queued', 'The full track was added to this group’s queue.', emoji));
+      }
+    } catch { await edit(info('Playback not confirmed', 'Check /queue before retrying.', emoji)).catch(() => {}); }
+    finally { if (play) busy.delete(chat.id); }
+    return;
+  }
   const pick = /^vmselect:([a-f0-9]{16}):([0-4])$/.exec(data);
   if (pick) {
     if (!authorized) { await answer('Playback assistant is offline. See /status.'); return; }
@@ -629,7 +768,9 @@ async function close() {
   dispatcher.unbind();
   clearInterval(progress);
   clearInterval(autoUpdate);
+  await blindbeat.close();
   await rooms.close();
+  mixtapes.close();
   settings.close();
   await Promise.allSettled([tg.destroy(), assistant.destroy()]);
   pampa.stop();

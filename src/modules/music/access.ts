@@ -1,7 +1,7 @@
 import { bounded } from '../../bot/time.js';
 import type { Chat, TelegramClient, User } from '@mtcute/node';
 
-export const commands = ['start', 'help', 'ping', 'status', 'play', 'vplay', 'playlist', 'search', 'queue', 'now', 'pause', 'resume', 'skip', 'end', 'lyrics', 'seek', 'reconnect', 'loop', 'shuffle', 'remove', 'clearqueue', 'voteskip', 'settings', 'playmode'] as const;
+export const commands = ['start', 'help', 'ping', 'status', 'play', 'vplay', 'playlist', 'search', 'queue', 'now', 'pause', 'resume', 'skip', 'end', 'lyrics', 'seek', 'reconnect', 'loop', 'shuffle', 'remove', 'clearqueue', 'voteskip', 'settings', 'playmode', 'mixtape', 'blindbeat'] as const;
 export type MusicCommand = typeof commands[number];
 export const musicAliases = {
   menu: 'start', commands: 'help', health: 'status',
