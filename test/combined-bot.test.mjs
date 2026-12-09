@@ -72,7 +72,8 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks with iso
   events.length = 0;
   queued = true;
   await message('/stats', {_: 'peerUser',userId:72});
-  assert.equal(events.length, 0);
+  assert.equal(events.length, 1);
+  assert.match(events[0].content.content, /Update pending/);
   assert.equal(pampa.occupied(), false);
   assert.ok((await readdir(join(stateDir,'bot-999-community'))).includes('group-state.sqlite'));
 });

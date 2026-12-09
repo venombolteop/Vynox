@@ -48,9 +48,9 @@ test('character cards map names, favourites and shows', () => {
 
 test('anime command handles found, missing and network failure', async () => {
   const json = { data: { Media: { title: { english: 'Dropped?' }, status: 'RELEASING', genres: [] } } };
-  const found = await animeCommand('anime', 'dropped', async () => ({ json: async () => json }));
+  const found = await animeCommand('anime', 'dropped', async () => ({ ok: true, json: async () => json }));
   assert.equal(found.title, 'Dropped?');
-  const missing = await animeCommand('manga', 'zzz-not-real', async () => ({ json: async () => ({ data: {} }) }));
+  const missing = await animeCommand('manga', 'zzz-not-real', async () => ({ ok: true, json: async () => ({ data: {} }) }));
   assert.equal(missing.title, 'Not found');
   const dead = await animeCommand('character', 'x', async () => { throw new Error('offline'); });
   assert.equal(dead.title, 'AniList unreachable');

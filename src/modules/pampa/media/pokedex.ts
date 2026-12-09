@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
+import { boundedJson, type JsonFetcher } from '../../../media/json-response.js';
 import type { View } from '../ui/cards.js';
 
 export const pokedexCommands = ['pokedex'] as const;
 export type PokedexCommand = typeof pokedexCommands[number];
 
 const ENDPOINT = 'https://pokeapi.co/api/v2/pokemon/';
-type Fetcher = (url: string) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+
 
 type Stat = { base_stat: number; stat: { name: string } };
 type Ability = { ability: { name: string } };
@@ -34,20 +35,26 @@ export function pokedexView(data: Record<string, unknown>): View {
   };
 }
 
-export async function pokedexCommand(args: string, fetchImpl: Fetcher = fetch): Promise<View> {
+export async function pokedexCommand(args: string, fetchImpl: JsonFetcher = fetch): Promise<View> {
   const query = args.trim().toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 24);
   if (!query) {
     return { title: 'Pokédex', quote: 'Look up any Pokémon.', icon: 'core', iconEmoji: '🔍',
       lines: ['Use /pokedex followed by a name or ID, for example /pokedex pikachu.'] };
   }
-  let data: Record<string, unknown>;
   try {
-    const response = await fetchImpl(ENDPOINT + encodeURIComponent(query));
-    if (!response.ok) throw new Error(String(response.status));
-    data = await response.json() as Record<string, unknown>;
+    const response = await fetchImpl(ENDPOINT + encodeURIComponent(query), {
+      signal: AbortSignal.timeout(8_000), redirect: 'error',
+    });
+    if (response.status === 404) {
+      void response.body?.cancel().catch(() => {});
+      return { title: 'Pokédex', quote: 'Lookup failed', icon: 'core', iconEmoji: '🔍',
+        lines: [`Nothing matched “${query}”. Check the name or ID and try again.`] };
+    }
+    const raw = await boundedJson(response);
+    if (!raw || typeof raw !== 'object' || !('id' in raw) || !Number.isSafeInteger(raw.id)) throw new Error('Invalid Pokémon');
+    return pokedexView(raw as Record<string, unknown>);
   } catch {
     return { title: 'Pokédex', quote: 'Lookup failed', icon: 'core', iconEmoji: '🔍',
-      lines: [`Nothing matched “${query}”. Check the name or ID and try again.`] };
+      lines: ['PokéAPI did not answer with usable data. Try again in a moment.'] };
   }
-  return pokedexView(data);
 }

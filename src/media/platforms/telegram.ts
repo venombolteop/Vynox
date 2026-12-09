@@ -1,5 +1,6 @@
 import type { Message, TelegramClient } from '@mtcute/node';
 import type { Track } from '../../playback/rooms.js';
+import { bounded } from '../../bot/time.js';
 type Telegram = Pick<TelegramClient, 'getMessages' | 'downloadAsIterable'>;
 const MAX = 64 * 1024 * 1024;
 const DURATION = 12 * 60;
@@ -7,8 +8,9 @@ const DURATION = 12 * 60;
 function audioReply(message: Message | null | undefined) {
   if (!message || message.isService || !message.canBeForwarded) return;
   const media = message.media;
-  if (!media || (media.type !== 'audio' && media.type !== 'voice') || (media.type === 'voice' && media.ttlSeconds) ||
-      Number(media.fileSize) < 1 || Number(media.fileSize) > MAX || !Number.isFinite(media.duration) || media.duration > DURATION) return;
+  if (!media || (media.type !== 'audio' && media.type !== 'voice')) return;
+  const size = Number(media.fileSize);
+  if ((media.type === 'voice' && media.ttlSeconds) || !Number.isSafeInteger(size) || size < 1 || size > MAX || !Number.isFinite(media.duration) || media.duration <= 0 || media.duration > DURATION) return;
   return media;
 }
 export async function telegramTrack(tg: Telegram, message: Message): Promise<Track> {
@@ -16,7 +18,7 @@ export async function telegramTrack(tg: Telegram, message: Message): Promise<Tra
   if (!reply || reply.origin !== 'same_chat' || reply.raw.replyToPeerId || reply.isScheduled ||
       !reply.id || reply.id <= 0 || reply.id === message.id || reply.isForumTopic && reply.threadId === reply.id)
     throw new Error('Reply to an audio file or voice note in this group.');
-  const [original] = await tg.getMessages(message.chat.inputPeer, [reply.id]);
+  const [original] = await bounded(tg.getMessages(message.chat.inputPeer, [reply.id]), 8000);
   const media = audioReply(original);
   if (!media || original?.id !== reply.id || original.chat.id !== message.chat.id)
     throw new Error('Use accessible audio up to 64 MiB and 12 minutes. Protected audio is not copied.');
@@ -26,7 +28,7 @@ export async function telegramTrack(tg: Telegram, message: Message): Promise<Tra
 }
 export async function* downloadTelegram(tg: Telegram, track: Track, shutdown?: AbortSignal) {
   if (track.source !== 'telegram' || !track.telegram) throw new Error('Invalid audio reference.');
-  const [original] = await tg.getMessages(track.telegram.chat, [track.telegram.message]);
+  const [original] = await bounded(tg.getMessages(track.telegram.chat, [track.telegram.message]), 8000);
   const media = audioReply(original);
   if (!media || original?.chat.id !== track.telegram.chat || original.id !== track.telegram.message ||
       media.raw.id.toString() !== track.id) throw new Error('The original Telegram audio changed or is unavailable.');
@@ -36,4 +38,5 @@ export async function* downloadTelegram(tg: Telegram, track: Track, shutdown?: A
     if (bytes > MAX) throw new Error('Telegram audio exceeds the size limit.');
     yield part;
   }
+  if (!bytes) throw new Error('Telegram audio is empty.');
 }

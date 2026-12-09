@@ -184,7 +184,15 @@ async function handle(m: Message, chat: Chat, actor: User, name: typeof commands
       'Members can queue new tracks. Use /playmode admins to restrict new requests.');
     return;
   }
-  if (name === 'lyrics') { await send(m, await currentLyrics(media, rooms.view(chat.id), emoji)); return; }
+  if (name === 'lyrics') {
+    const current = rooms.view(chat.id);
+    const card = await currentLyrics(media, current, emoji).catch(() =>
+      info('Lyrics unavailable', 'The lyrics provider did not answer. Try again shortly.', emoji));
+    if (current.run !== rooms.view(chat.id).run) {
+      await status('Lyrics', 'The track changed during the lookup. Send /lyrics again.'); return;
+    }
+    await send(m, card); return;
+  }
   if (name === 'now' || name === 'queue') {
     const sent = await send(m, playerCard(rooms.view(chat.id), emoji, name === 'queue'), true);
     if (name === 'now' && rooms.view(chat.id).current) keepRecent(panels, chat.id, { peer: chat.inputPeer, id: sent.id });
@@ -218,7 +226,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: typeof commands
         if (position === undefined) { await status('Seek', 'Use /seek 45 or /seek 1:30.'); return; }
         ok = !!live.run && await rooms.seek(chat.id, position, live.run);
       } else if (name === 'reconnect') {
-        ok = !!live.interrupted && await rooms.reconnect(chat.id, live.interrupted);
+        ok = !!live.interruption && await rooms.reconnect(chat.id, live.interruption);
       } else if (name === 'loop') {
         if (args !== 'off' && args !== 'track' && args !== 'queue') {
           await status('Loop', 'Active mode: ' + live.loop + '. Use /loop off|track|queue.'); return;
@@ -242,9 +250,12 @@ async function handle(m: Message, chat: Chat, actor: User, name: typeof commands
     if (!await mayControl(tg, actor, chat, existing.current?.requestedBy ?? existing.interrupted?.requestedBy ?? -1)) {
       await status('Playback controls', 'Only an admin or the current track requester can do that.'); return;
     }
-    if (!await rooms.control(chat.id, name, existing.run ?? null)) { await status('Playback controls', 'That action is not available now.'); return; }
+    if (!await rooms.control(chat.id, name, existing.run ?? null, existing.interruption)) { await status('Playback controls', 'That action is not available now.'); return; }
     if (!panels.has(chat.id)) await send(m, playerCard(rooms.view(chat.id), emoji));
     return;
+  }
+  if (!authorized && name !== 'search') {
+    await status('Assistant offline', 'Music playback needs the authorized assistant. /status shows its state.'); return;
   }
   if (requestingUpdate || await updater.waiting() || requestingUpdate) {
     await status('Update pending', 'Wait for the host update before queuing more music.'); return;
@@ -291,6 +302,10 @@ async function handle(m: Message, chat: Chat, actor: User, name: typeof commands
       // Best-effort update of the existing card; it should not throttle playback.
       await show(info(before.current || before.interrupted ? 'Adding to queue' : 'Preparing playback',
         name === 'playlist' ? tracks.length + ' playable tracks' : tracks[0]!.title, emoji)).catch(() => {});
+      if (settings.mode(chat.id) === 'admins' && !await isAdmin(tg, actor, chat)) {
+        await show(info('Admin play mode', 'Only group admins can start or queue tracks.', emoji)).catch(() => {});
+        return;
+      }
       let v: PlayView;
       try { v = await add(chat.id, actor, name === 'playlist' ? tracks : tracks.slice(0, 1)); }
       catch (error) {
@@ -298,10 +313,16 @@ async function handle(m: Message, chat: Chat, actor: User, name: typeof commands
           .catch(() => console.warn('Playback failure card could not be edited.'));
         return;
       }
-      const markup = playerCard(v, emoji, !!(before.current || before.interrupted));
-      await editPanel(chat.inputPeer, loading.id, markup);
-      if (!before.current && !before.interrupted) keepRecent(panels, chat.id, { peer: chat.inputPeer, id: loading.id });
-      else updatePanel(chat.id, v);
+      const started = !before.current && !before.interrupted;
+      if (started) {
+        keepRecent(panels, chat.id, { peer: chat.inputPeer, id: loading.id });
+        updatePanel(chat.id, v);
+      } else {
+        updatePanel(chat.id, v);
+        // Playback already changed; do not report it as failed or send a
+        // duplicate card just because an acknowledgement edit was rejected.
+        await editPanel(chat.inputPeer, loading.id, playerCard(rooms.view(chat.id), emoji, true)).catch(() => {});
+      }
     }
   } finally { busy.delete(chat.id); }
 }
@@ -376,6 +397,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vm):/.test(query.dataStr
   know(chat);
   const pick = /^vmselect:([a-f0-9]{16}):([0-4])$/.exec(data);
   if (pick) {
+    if (!authorized) { await answer('Playback assistant is offline. See /status.'); return; }
     const entry = selections.get(pick[1]!);
     const track = entry?.tracks[Number(pick[2])];
     if (!entry || !track || entry.group !== chat.id || entry.messageId !== query.messageId ||
@@ -394,9 +416,13 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vm):/.test(query.dataStr
     try {
       const before = rooms.view(chat.id);
       const v = await add(chat.id, actor, [track]);
-      if (!before.current && !before.interrupted) keepRecent(panels, chat.id, { peer: chat.inputPeer, id: query.messageId });
-      await edit(playerCard(v, emoji, !!(before.current || before.interrupted))).catch(() => {});
-      if (before.current) updatePanel(chat.id, v);
+      if (!before.current && !before.interrupted) {
+        keepRecent(panels, chat.id, { peer: chat.inputPeer, id: query.messageId });
+        updatePanel(chat.id, v);
+      } else {
+        updatePanel(chat.id, v);
+        await edit(playerCard(rooms.view(chat.id), emoji, true)).catch(() => {});
+      }
     } catch {
       await edit(info('Playback unavailable', 'Check /now, the media API and Voice Chat before retrying.', emoji)).catch(() => {});
     } finally { busy.delete(chat.id); }
@@ -408,9 +434,15 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vm):/.test(query.dataStr
   const op = match[2]!;
   if (!isControl(op)) {
     const panel = panels.get(chat.id);
-    if (panel?.id === query.messageId) panel.queue = op === 'queue';
     await answer();
-    await edit(playerCard(existing, emoji, op === 'queue')).catch(() => {});
+    const latest = rooms.view(chat.id);
+    if (latest.run !== match[1]) return;
+    if (panel?.id === query.messageId) {
+      panel.queue = op === 'queue';
+      updatePanel(chat.id, latest);
+    } else {
+      await edit(playerCard(latest, emoji, op === 'queue')).catch(() => {});
+    }
     return;
   }
   if (!await mayControl(tg, actor, chat, existing.current.requestedBy)) { await answer('Only admins or the requester can control this track.'); return; }
@@ -429,7 +461,7 @@ if (revision && authorized) {
   // and handler installation. An old PID cannot satisfy host verification.
   try { await markReady(cfg.stateDir, revision); }
   catch {
-    await Promise.allSettled([tg.destroy(), assistant.destroy()]);
+    await close();
     throw new Error('Could not write managed release readiness.');
   }
 }
@@ -438,6 +470,7 @@ void announce();
 async function close() {
   if (shutdown.signal.aborted) return;
   shutdown.abort();
+  dispatcher.unbind();
   clearInterval(progress);
   clearInterval(autoUpdate);
   await rooms.close();
@@ -445,5 +478,6 @@ async function close() {
   await Promise.allSettled([tg.destroy(), assistant.destroy()]);
   pampa.stop();
 }
-process.once('SIGTERM', () => { void close(); });
-process.once('SIGINT', () => { void close(); });
+const terminate = () => { void close().catch(() => { process.exitCode = 1; }); };
+process.once('SIGTERM', terminate);
+process.once('SIGINT', terminate);

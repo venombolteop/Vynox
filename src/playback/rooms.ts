@@ -3,7 +3,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 export type Track = { source: 'sample' | 'api' | 'telegram'; id: string; title: string; artist?: string; seconds?: number; telegram?: { chat: number; message: number }; video?: true };
 type Request = Track & { requestedBy: number; label: string };
 export type Loop = 'off' | 'track' | 'queue';
-export type PlayView = { current?: Request; interrupted?: Request; pending: Request[]; paused: boolean; run?: string;
+export type PlayView = { current?: Request; interrupted?: Request; interruption?: string; pending: Request[]; paused: boolean; run?: string;
   elapsed: number; failed?: boolean; loop: Loop; votes: number };
 export interface VoicePort {
   start(chat: number, track: Track, finish: (failed: boolean) => void, offset?: number): Promise<number | void>;
@@ -11,7 +11,7 @@ export interface VoicePort {
   resume(chat: number): Promise<boolean>;
   stop(chat: number): Promise<void>;
 }
-type Interrupted = { track: Request; offset: number; paused: boolean };
+type Interrupted = { token: string; track: Request; offset: number; paused: boolean };
 type Session = { current?: Request; interrupted?: Interrupted; pending: Request[]; paused: boolean; run?: string;
   since: number; elapsed: number; failed?: boolean; loop: Loop; voters: Set<number> };
 export type Operation = 'pause' | 'resume' | 'skip' | 'stop';
@@ -43,7 +43,7 @@ export class Rooms {
     const r = this.rooms.get(id);
     if (!r) return { pending: [], paused: false, elapsed: 0, loop: 'off', votes: 0 };
     return { current: r.current && { ...r.current }, interrupted: r.interrupted && { ...r.interrupted.track },
-      pending: r.pending.map(t => ({ ...t })), paused: r.paused,
+      interruption: r.interrupted?.token, pending: r.pending.map(t => ({ ...t })), paused: r.paused,
       elapsed: r.current ? this.position(r) : r.interrupted?.offset ?? 0, run: r.run, failed: r.failed,
       loop: r.loop, votes: r.voters.size };
   }
@@ -53,7 +53,10 @@ export class Rooms {
       if (this.closing) throw new Error('Player is shutting down.');
       if (!this.rooms.has(id) && this.rooms.size >= 128) {
         for (const key of this.rooms.keys()) {
-          if (!this.slots.has(key) && !this.work.has(key)) { this.rooms.delete(key); break; }
+          const old = this.rooms.get(key)!;
+          if (!this.slots.has(key) && !this.work.has(key) && !old.current && !old.interrupted && !old.pending.length) {
+            this.rooms.delete(key); break;
+          }
         }
         if (this.rooms.size >= 128) throw new Error('Player is busy. Try again shortly.');
       }
@@ -66,10 +69,12 @@ export class Rooms {
       return this.view(id);
     });
   }
-  control(id: number, op: Operation, expectedRun?: string | null) {
+  control(id: number, op: Operation, expectedRun?: string | null, interruption?: string) {
     return this.serial(id, async () => {
       const r = this.rooms.get(id);
-      if (this.closing || !r || (expectedRun !== undefined && r.run !== (expectedRun ?? undefined)) || (!r.current && op !== 'stop' && op !== 'skip')) return false;
+      if (this.closing || !r || (expectedRun !== undefined && r.run !== (expectedRun ?? undefined)) ||
+          (expectedRun === null && r.interrupted?.token !== interruption) ||
+          (!r.current && op !== 'stop' && op !== 'skip')) return false;
       if (op === 'stop') {
         r.run = undefined; this.rooms.delete(id);
         try { await this.voice.stop(id); } finally { this.slots.delete(id); }
@@ -135,18 +140,21 @@ export class Rooms {
       return true;
     });
   }
-  reconnect(id: number, expected: Request) {
+  reconnect(id: number, token: string) {
     return this.serial(id, async () => {
       const r = this.rooms.get(id);
       const saved = r?.interrupted;
-      if (this.closing || !r || r.current || !saved || saved.track.id !== expected.id ||
-          saved.track.requestedBy !== expected.requestedBy) return false;
+      if (this.closing || !r || r.current || !saved || saved.token !== token) return false;
       try { await this.begin(id, r, saved.track, saved.offset, saved.paused); }
       finally { this.emit(id); }
       return true;
     });
   }
-  private emit(id: number) { this.changed(id, this.view(id)); }
+  private emit(id: number) {
+    // UI delivery must never turn an already-applied control into a failure.
+    try { this.changed(id, this.view(id)); }
+    catch { console.warn('Playback status observer failed.'); }
+  }
   private async retire(id: number, r: Session) {
     const playing = !!r.current;
     r.run = undefined; r.current = undefined; r.paused = false; r.elapsed = 0; r.voters.clear();
@@ -164,7 +172,7 @@ export class Rooms {
   }
   private async begin(id: number, r: Session, track: Request, offset: number, paused: boolean) {
     if (!this.slots.has(id) && this.slots.size >= this.maxGroups) {
-      r.interrupted = { track, offset, paused };
+      r.interrupted = { token: randomUUID(), track, offset, paused };
       throw new Error('All playback slots are busy. Use /reconnect when a group finishes.');
     }
     this.slots.add(id);
@@ -177,7 +185,7 @@ export class Rooms {
           const current = r.current;
           if (failed) {
             const position = this.position(r);
-            r.interrupted = { track: current, offset: current.seconds ? Math.min(position, current.seconds - 1) : 0, paused: r.paused };
+            r.interrupted = { token: randomUUID(), track: current, offset: current.seconds ? Math.min(position, current.seconds - 1) : 0, paused: r.paused };
             r.failed = true;
             await this.retire(id, r);
           } else {
@@ -192,7 +200,7 @@ export class Rooms {
       if (paused && await this.voice.pause(id)) r.paused = true;
     } catch (error) {
       r.run = undefined; r.current = undefined; r.paused = false;
-      r.interrupted = { track, offset, paused }; r.failed = true;
+      r.interrupted = { token: randomUUID(), track, offset, paused }; r.failed = true;
       try { await this.voice.stop(id); } finally { this.slots.delete(id); }
       throw error;
     }

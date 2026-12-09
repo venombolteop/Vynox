@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
+import { boundedJson } from './json-response.js';
 import { catalogTrack, type CatalogTrack } from './platforms/catalogs.js';
 import type { Track } from '../playback/rooms.js';
 
@@ -50,20 +51,7 @@ export class Media {
     try {
       const response = await this.request(endpoint, body, timeout);
       if (response.status === 404) { await response.body?.cancel(); return; }
-      if (!response.ok || !response.body) { await response.body?.cancel(); throw new Error('response'); }
-      const reader = response.body.getReader();
-      const chunks: Buffer[] = [];
-      let bytes = 0;
-      try {
-        for (;;) {
-          const result = await reader.read();
-          if (result.done) break;
-          bytes += result.value.length;
-          if (bytes > 512 * 1024) throw new Error('response');
-          chunks.push(Buffer.from(result.value));
-        }
-      } finally { await reader.cancel().catch(() => {}); }
-      return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+      return await boundedJson(response);
     } catch { throw new Error('Media API could not answer. Try again shortly.'); }
   }
   async candidates(query: string): Promise<{ tracks: Track[]; catalog?: CatalogTrack }> {

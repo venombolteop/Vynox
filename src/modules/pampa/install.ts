@@ -201,7 +201,11 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, allo
     }
     active++;
     try {
-      if (await updating()) return;
+      if (cmd !== 'logs' && await updating()) {
+        await sendCard(chat.id, chat.inputPeer, { title: 'Update pending', iconEmoji: '⏳',
+          lines: ['Try this group command again after the update.'] }, target, { decorate: false });
+        return;
+      }
       if (cmd === 'logs') {
         const sender = message.sender;
         if (!canReadPackLogs(mode, chat.id, sender, userId =>

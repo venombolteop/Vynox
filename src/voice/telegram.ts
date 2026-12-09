@@ -20,8 +20,12 @@ export class TelegramVoice implements VoicePort {
     private readonly openEngine: (chat: number) => Engine = isolatedEngine, private readonly peerHint: (chat: number) => string | undefined = () => undefined) {}
   private async findGroup(chat: number) {
     const hint = this.peerHint(chat);
-    const cached = await this.assistant.getFullChat(hint ?? chat).catch(() => null);
+    const cached = await bounded(this.assistant.getFullChat(chat), 3200).catch(() => null);
     if (cached?.id === chat) return cached;
+    if (hint) {
+      const byName = await bounded(this.assistant.getFullChat(hint), 2700).catch(() => null);
+      if (byName?.id === chat) return byName;
+    }
     if (!this.assistant.iterDialogs) return null;
     // Only read enough dialog references to locate this exact group. Do not
     // auto-join any chat or use its username if it resolved to another ID.

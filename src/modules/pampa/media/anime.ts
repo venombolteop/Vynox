@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
+import { boundedJson, type JsonFetcher } from '../../../media/json-response.js';
 import type { View } from '../ui/cards.js';
 
 export const animeCommands = ['anime', 'manga', 'character'] as const;
@@ -27,10 +28,10 @@ query ($search: String) {
   }
 }`;
 
-type Fetcher = (url: string, init: RequestInit) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
 
-function clean(text: string | null | undefined, max: number) {
-  return (text ?? '')
+
+function clean(text: unknown, max: number) {
+  return (typeof text === 'string' ? text.slice(0, 8_192) : '')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<[^>]+>/g, '')
     .replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#039;/g, '\'')
@@ -88,7 +89,7 @@ export function characterView(data: Record<string, unknown>): View {
 }
 
 export async function animeCommand(command: AnimeCommand, args: string,
-  fetchImpl: Fetcher = fetch): Promise<View> {
+  fetchImpl: JsonFetcher = fetch): Promise<View> {
   const search = args.trim().slice(0, 100);
   if (!search) {
     return { title: 'AniList search', quote: 'Anime, manga and characters.', icon: 'guide', iconEmoji: '🔍',
@@ -103,8 +104,14 @@ export async function animeCommand(command: AnimeCommand, args: string,
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({ query, variables }),
+      signal: AbortSignal.timeout(8_000), redirect: 'error',
     });
-    payload = await response.json() as typeof payload;
+    if (response.status === 404) { void response.body?.cancel().catch(() => {}); payload = {}; }
+    else {
+      const raw = await boundedJson(response);
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('AniList response malformed');
+      payload = raw as typeof payload;
+    }
   } catch {
     return { title: 'AniList unreachable', quote: 'Search failed', icon: 'guide', iconEmoji: '🔍',
       lines: ['AniList did not answer. Try again in a moment.'] };
@@ -114,5 +121,6 @@ export async function animeCommand(command: AnimeCommand, args: string,
     return { title: 'Not found', quote: 'AniList search', icon: 'guide', iconEmoji: '🔍',
       lines: [`Nothing matched “${search}”. Check the spelling and try again.`] };
   }
-  return kind ? mediaView(kind, data) : characterView(data);
+  try { return kind ? mediaView(kind, data) : characterView(data); }
+  catch { return { title: 'AniList unavailable', quote: 'Unexpected provider response', lines: ['Try again in a moment.'] }; }
 }

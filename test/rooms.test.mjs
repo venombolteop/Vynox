@@ -131,7 +131,7 @@ test('seek and reconnect keep the elapsed offset, pending order and stale-button
   assert.equal(dropped.elapsed, 42);
   await r.enqueue(-1, track('c'));
   assert.equal(r.view(-1).current, undefined, 'a new request cannot cause an automatic rejoin');
-  assert.equal(await r.reconnect(-1, dropped.interrupted), true);
+  assert.equal(await r.reconnect(-1, dropped.interruption), true);
   assert.deepEqual(starts.map(x => x[1]), [0, 35, 42]);
   assert.deepEqual(r.view(-1).pending.map(x => x.id), ['b', 'c']);
   assert.equal(await r.control(-1, 'stop', null), false, 'a stale interrupted-state command cannot stop a new track');
@@ -169,7 +169,35 @@ test('native failure releases the active slot for another group without dropping
   starts.get(-1)(true);
   await tick();
   assert.equal(rooms.view(-1).pending[0].id, 'b');
-  assert.equal(await rooms.reconnect(-2, rooms.view(-2).interrupted), true);
+  assert.equal(await rooms.reconnect(-2, rooms.view(-2).interruption), true);
   assert.equal(rooms.view(-2).current.id, 'c');
   await rooms.close();
+});
+
+test('a reconnect or stop authorized against a stale interruption cannot act on a newer one', async () => {
+  const { rooms, starts } = fixture();
+  await rooms.enqueue(-1, track('same'));
+  starts[0](true);
+  await tick();
+  const old = rooms.view(-1).interruption;
+  assert.ok(old);
+  assert.equal(await rooms.reconnect(-1, old), true);
+  starts[1](true);
+  await tick();
+  assert.notEqual(rooms.view(-1).interruption, old);
+  assert.equal(await rooms.reconnect(-1, old), false);
+  assert.equal(await rooms.control(-1, 'stop', null, old), false);
+  assert.equal(await rooms.control(-1, 'stop', null, rooms.view(-1).interruption), true);
+});
+
+test('room capacity does not silently evict interrupted playback or queued tracks', async () => {
+  const r = new Rooms({
+    async start() { throw new Error('Offline'); },
+    async stop() {}, async pause() { return false; }, async resume() { return false; },
+  });
+  await assert.rejects(r.enqueueMany(-1, [track('waiting'), track('queued')]), /Offline/);
+  for (let i = 2; i <= 128; i++) await assert.rejects(r.enqueue(-i, track('offline')), /Offline/);
+  await assert.rejects(r.enqueue(-129, track('extra')), /Player is busy/);
+  assert.equal(r.view(-1).interrupted.id, 'waiting');
+  assert.equal(r.view(-1).pending[0].id, 'queued');
 });

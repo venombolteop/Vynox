@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
+import { boundedJson } from '../../../media/json-response.js';
 import type { View } from '../ui/cards.js';
 import { escapeHtml } from '../ui/cards.js';
 
@@ -230,8 +231,7 @@ export class WaifuImArt {
           },
           signal: controller.signal,
         });
-        if (!response.ok) return;
-        const images = parseWaifuImList(await response.json());
+        const images = parseWaifuImList(await boundedJson(response));
         if (images.length) {
           this.images = images;
           this.fetchedAt = Date.now();
@@ -343,8 +343,7 @@ export async function fetchWaifu(type: WaifuCommand, fetchImpl: Fetcher = fetch,
         },
         signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
       });
-      if (!response.ok) continue;
-      const payload = await response.json();
+      const payload = await boundedJson(response);
       const parsed = Array.isArray(payload)
         ? parseBooru(payload)
         : record(payload)?.items
