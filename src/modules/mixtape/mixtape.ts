@@ -11,7 +11,6 @@ export type Mix = Readonly<{ code: string; name: string; tracks: readonly MixTra
 type OfferContext = { chatId: number; actorId: number };
 type ExactContext = OfferContext & { messageId: number };
 type Ticket = OfferContext & { code: string; until: number; messageId?: number };
-type Clip = MixTrack & { at: number };
 const maxTracks = 12;
 const historyTtl = 24 * 60 * 60_000;
 const shareTtl = 7 * 24 * 60 * 60_000;
@@ -43,9 +42,6 @@ export function parseMixCode(value: string) {
 
 export class Mixtapes {
   private readonly db: DatabaseSync;
-  // Listening history is scoped to one group and isn't written to disk. Only
-  // deliberately published mixes persist, without their source group or actor.
-  private readonly history = new Map<number, Clip[]>();
   private readonly tickets = new Map<string, Ticket>();
   private readonly replaying = new Map<string, number>();
   constructor(path = ':memory:', private readonly now = Date.now) {
@@ -56,28 +52,53 @@ export class Mixtapes {
           code TEXT PRIMARY KEY, name TEXT NOT NULL, tracks TEXT NOT NULL, expires INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS mixtape_expiry ON mixtape(expires);
+        CREATE TABLE IF NOT EXISTS mixtape_recent (
+          chat_id INTEGER NOT NULL, track_id TEXT NOT NULL, title TEXT NOT NULL,
+          seconds INTEGER, played_at INTEGER NOT NULL, PRIMARY KEY (chat_id, track_id)
+        );
+        CREATE INDEX IF NOT EXISTS mixtape_recent_chat_time ON mixtape_recent(chat_id, played_at);
+        CREATE INDEX IF NOT EXISTS mixtape_recent_time ON mixtape_recent(played_at);
       `);
+      this.purgeRecent(this.now());
     } catch (error) { this.db.close(); throw error; }
   }
+  private purgeRecent(now: number) {
+    this.db.prepare('DELETE FROM mixtape_recent WHERE played_at < ?').run(now - historyTtl);
+  }
+
   observe(event: RoomEvent) {
     if (event.phase !== 'started' || !groupId(event.chatId)) return;
     const track = cleanTrack(event.track);
     if (!track) return;
     const now = this.now();
-    const clips = (this.history.get(event.chatId) ?? []).filter(old => now - old.at <= historyTtl && old.id !== track.id);
-    clips.push({ ...track, at: now });
-    this.history.delete(event.chatId);
-    if (this.history.size >= 128) this.history.delete(this.history.keys().next().value!);
-    this.history.set(event.chatId, clips.slice(-maxTracks));
+    // Keep bounded recent history on this host across restarts. Only public track
+    // metadata is stored here; no requester, chat name, or Telegram attachments.
+    this.db.prepare('INSERT OR REPLACE INTO mixtape_recent VALUES (?, ?, ?, ?, ?)')
+      .run(event.chatId, track.id, track.title, track.seconds ?? null, now);
+    this.purgeRecent(now);
+    this.db.prepare(`
+      DELETE FROM mixtape_recent WHERE rowid IN (
+        SELECT rowid FROM mixtape_recent WHERE chat_id = ?
+        ORDER BY played_at DESC, rowid DESC LIMIT -1 OFFSET ?
+      )`).run(event.chatId, maxTracks);
+    this.db.prepare(`
+      DELETE FROM mixtape_recent WHERE rowid IN (
+        SELECT rowid FROM mixtape_recent ORDER BY played_at DESC, rowid DESC LIMIT -1 OFFSET ?
+      )`).run(128 * maxTracks);
   }
   forget(chatId: number) {
-    this.history.delete(chatId);
     for (const [key, ticket] of this.tickets) if (ticket.chatId === chatId) this.tickets.delete(key);
+    this.db.prepare('DELETE FROM mixtape_recent WHERE chat_id = ?').run(chatId);
   }
   create(chatId: number, name = ''): Mix | undefined {
+    if (!groupId(chatId)) return;
     const now = this.now();
-    const tracks = (this.history.get(chatId) ?? []).filter(item => now - item.at <= historyTtl)
-      .map(({ at: _, ...track }) => track);
+    this.purgeRecent(now);
+    const rows = this.db.prepare(`
+      SELECT track_id, title, seconds FROM mixtape_recent WHERE chat_id = ?
+      ORDER BY played_at DESC, rowid DESC LIMIT ?`).all(chatId, maxTracks);
+    const tracks = rows.reverse().flatMap(row =>
+      cleanTrack({ source: 'api', id: row.track_id, title: row.title, seconds: row.seconds }) ?? []);
     if (!tracks.length) return;
     const mix = { code: newCode(), name: cleanName(name), tracks };
     this.db.prepare('DELETE FROM mixtape WHERE expires <= ?').run(now);

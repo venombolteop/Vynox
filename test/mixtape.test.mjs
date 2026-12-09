@@ -105,3 +105,49 @@ test('renders native rich public track links and deep links, with Play This Mix 
   const raw = await _normalizeInputRichMessage({}, { _: 'inputPeerChat', chatId: 9 }, { type: 'html', content: markup }, {});
   assert.equal(raw._, 'inputRichMessageHTML');
 });
+
+test('recent tracks survive a restart, are scoped to the original group, and expire after 24 hours', t => {
+  let now = 3_000;
+  const folder = mkdtempSync(join(tmpdir(), 'vm-mix-recent-'));
+  const filepath = join(folder, 'mixes.sqlite');
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const first = new Mixtapes(filepath, () => now);
+  mark(first, primary, -101);
+  mark(first, other, -102);
+  mark(first, { ...third, source: 'telegram' }, -101);
+  first.close();
+  const later = new Mixtapes(filepath, () => now);
+  t.after(() => later.close());
+  assert.deepEqual(later.create(-101).tracks.map(t => t.id), [primary.id]);
+  assert.deepEqual(later.create(-102).tracks.map(t => t.id), [other.id]);
+  assert.equal(later.create(-103), undefined);
+  later.forget(-102);
+  assert.equal(later.create(-102), undefined);
+  now += 24 * 60 * 60_000 + 1;
+  assert.equal(later.create(-101), undefined);
+});
+
+test('recent history keeps the last twelve distinct starts in order, including timestamp ties', t => {
+  const m = new Mixtapes(undefined, () => 5_000);
+  t.after(() => m.close());
+  const ids = Array.from({ length: 15 }, (_, i) => 'abcdefghi' + String(i).padStart(2, '0'));
+  for (const id of ids) mark(m, { ...primary, id });
+  mark(m, { ...primary, id: ids[5] });
+  assert.deepEqual(m.create(-101).tracks.map(t => t.id), [...ids.slice(3).filter((_, i) => i !== 2), ids[5]]);
+});
+
+test('confirmed Voice Chat playback feeds Mixtape history, but failed or merely queued tracks do not', async t => {
+  const { Rooms } = await import('../dist/playback/rooms.js');
+  const m = new Mixtapes();
+  t.after(() => m.close());
+  const voice = {
+    async start(chatId, track) { if (chatId === -102) throw new Error('no call'); return track.seconds; },
+    async pause() { return true; }, async resume() { return true; }, async stop() {},
+  };
+  const player = new Rooms(voice, undefined, undefined, 4, event => m.observe(event));
+  await player.enqueueMany(-101, [primary, other]);
+  assert.deepEqual(m.create(-101).tracks.map(track => track.id), [primary.id]);
+  await assert.rejects(player.enqueue(-102, third), /no call/);
+  assert.equal(m.create(-102), undefined);
+  await player.close();
+});

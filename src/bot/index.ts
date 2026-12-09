@@ -152,10 +152,14 @@ const unavailable: VoicePort = {
 };
 const mixtapes = (() => {
   try { return new Mixtapes(join(cfg.stateDir, 'mixtapes.sqlite')); }
-  catch { console.warn('Mixtape storage unavailable; shared mixes will not survive restart.'); return new Mixtapes(); }
+  catch { console.warn('Mixtape storage unavailable; listening history and shared mixes will not survive restart.'); return new Mixtapes(); }
 })();
 const rooms = new Rooms(authorized ? new TelegramVoice(assistant, media, undefined, id => hints.get(id)) : unavailable,
-  updatePanel, undefined, cfg.scope.max, event => { mixtapes.observe(event); void playbackLogger.log(event); });
+  updatePanel, undefined, cfg.scope.max, event => {
+    try { mixtapes.observe(event); }
+    catch { console.warn('Mixtape could not store a playback event.'); }
+    void playbackLogger.log(event);
+  });
 const blindbeat = new Blindbeat(rooms, emoji);
 const menus = new MenuSessions();
 const dmStarts = new DmStartLogger(tg, cfg.scope.logDmStarts ? cfg.scope.loggerId : undefined, emoji, shutdown.signal, emojiFor);
@@ -236,7 +240,8 @@ function trackPresence(event: ChatPresence | undefined) {
     keepRecent(absent, event.chat.id, event.at, 512);
     panels.delete(event.chat.id);
     hints.delete(event.chat.id);
-    mixtapes.forget(event.chat.id);
+    try { mixtapes.forget(event.chat.id); }
+    catch { console.warn('Mixtape could not clear the departed group’s recent history.'); }
     void Promise.resolve(blindbeat.leave(event.chat.id)).catch(() => console.warn('Could not release a Blindbeat round.'));
     for (const [key, selection] of selections) if (selection.group === event.chat.id) selections.delete(key);
     void rooms.leave(event.chat.id).catch(() => console.warn('Could not release playback after the bot left a chat.'));
@@ -260,7 +265,7 @@ async function showMixtape(m: Message, actor: User, arg: string) {
   if (inGroup && absent.has(chat.id)) return;
   const mix = code ? mixtapes.get(code) : mixtapes.create(chat.id, arg);
   if (!mix) {
-    await say(code ? 'The share code expired or does not exist.' : 'No recent public tracks have played here yet.');
+    await say(code ? 'The share code expired or does not exist.' : 'No recent public tracks are saved for this group. Start a YouTube track with /play, then try /mixtape. Telegram uploads and Blindbeat clips do not count.');
     return;
   }
   const ticket = admin ? mixtapes.offer(mix.code, { chatId: chat.id, actorId: actor.id }) : undefined;

@@ -26,7 +26,12 @@ function startFailure(error: unknown): NonNullable<RoomEvent['cause']> {
   return 'start-failed';
 }
 export type VoiceClip = { seconds: 7; signal: AbortSignal };
-type Preview = { abort: AbortController; timer?: ReturnType<typeof setTimeout>; detach?: () => void };
+export type PreviewOutcome = 'completed' | 'busy' | 'cancelled' | 'no-call' | 'media' | 'join' | 'muted' | 'stream-ended-early' | 'stream-failed' | 'stream-timeout';
+export class PreviewStartError extends Error {
+  constructor(readonly stage: 'no-call' | 'media' | 'join' | 'muted') { super(stage); }
+}
+type Preview = { abort: AbortController; settle: (outcome: PreviewOutcome) => void;
+  timer?: ReturnType<typeof setTimeout>; detach?: () => void };
 export interface VoicePort {
   start(chat: number, track: Track, finish: (failed: boolean) => void, offset?: number, clip?: VoiceClip): Promise<number | void>;
   pause(chat: number): Promise<boolean>;
@@ -255,42 +260,59 @@ export class Rooms {
     }
   }
   /** Blindbeat is not a queue item: nothing is visible via /now, track history, or the playback logger. */
-  preview(id: number, track: Track, offset: number, signal?: AbortSignal) {
-    if (this.closing || signal?.aborted || this.previews.has(id) || this.work.has(id) ||
-        !Number.isSafeInteger(id) || id >= 0 || track.source !== 'api' || track.video ||
-        !Number.isInteger(offset) || offset < 0 || offset > 713) return Promise.resolve(false);
+  preview(id: number, track: Track, offset: number, signal?: AbortSignal): Promise<PreviewOutcome> {
+    if (this.closing || signal?.aborted) return Promise.resolve('cancelled');
+    if (!Number.isSafeInteger(id) || id >= 0 || track.source !== 'api' || track.video ||
+        !Number.isInteger(offset) || offset < 0 || offset > 713) return Promise.resolve('media');
     const room = this.rooms.get(id);
-    if (room?.current || room?.interrupted || room?.pending.length ||
-        Number.isFinite(this.maxGroups) && this.slots.size >= this.maxGroups) return Promise.resolve(false);
-    const preview: Preview = { abort: new AbortController() };
+    if (this.previews.has(id) || this.work.has(id) || room?.current || room?.interrupted || room?.pending.length ||
+        Number.isFinite(this.maxGroups) && this.slots.size >= this.maxGroups) return Promise.resolve('busy');
+    const { promise, resolve } = Promise.withResolvers<PreviewOutcome>();
+    const preview: Preview = { abort: new AbortController(), settle: resolve };
     const stopSignal = signal ? AbortSignal.any([signal, preview.abort.signal]) : preview.abort.signal;
     this.previews.set(id, preview);
     this.slots.add(id);
-    return this.serial(id, async () => {
-      const stop = () => void this.serial(id, () => this.finishPreview(id, preview)).catch(() => {});
+    void this.serial(id, async () => {
+      let readyAt: number | undefined;
+      const stop = (outcome: PreviewOutcome) => void this.serial(id, () => this.finishPreview(id, preview, outcome)).catch(() => {});
       try {
         stopSignal.throwIfAborted();
-        const duration = await this.voice.start(id, track, stop, offset, { seconds: 7, signal: stopSignal });
+        const duration = await this.voice.start(id, track, failed => {
+          // An engine "connected" state alone is not audio. Even a nominal
+          // stream-end callback can arrive before any meaningful playback.
+          const elapsed = readyAt === undefined ? 0 : this.now() - readyAt;
+          stop(failed ? 'stream-failed' : elapsed < 6_400 ? 'stream-ended-early' : 'completed');
+        }, offset, { seconds: 7, signal: stopSignal });
         stopSignal.throwIfAborted();
-        const actual = typeof duration === 'number' && Number.isFinite(duration) ? Math.min(7, Math.max(0, duration)) : 7;
-        preview.timer = setTimeout(stop, Math.ceil(actual * 1000) + 800);
+        if (typeof duration !== 'number' || !Number.isFinite(duration) || duration < 6.9 || duration > 7.1) {
+          await this.finishPreview(id, preview, 'media');
+          return;
+        }
+        readyAt = this.now();
+        preview.timer = setTimeout(() => stop('stream-timeout'), 9_000);
         preview.timer.unref?.();
-        stopSignal.addEventListener('abort', stop, { once: true });
-        preview.detach = () => stopSignal.removeEventListener('abort', stop);
-        return true;
-      } catch {
-        await this.finishPreview(id, preview);
-        return false;
+        const cancel = () => stop('cancelled');
+        stopSignal.addEventListener('abort', cancel, { once: true });
+        preview.detach = () => stopSignal.removeEventListener('abort', cancel);
+      } catch (error) {
+        await this.finishPreview(id, preview, stopSignal.aborted ? 'cancelled' :
+          error instanceof PreviewStartError ? error.stage : 'join');
       }
-    });
+    }).catch(() => preview.settle('join'));
+    return promise;
   }
   previewing(id: number) { return this.previews.has(id); }
-  private async finishPreview(id: number, preview: Preview) {
+  private async finishPreview(id: number, preview: Preview, outcome: PreviewOutcome = 'cancelled') {
     if (this.previews.get(id) !== preview) return;
     if (preview.timer) clearTimeout(preview.timer);
     preview.detach?.();
     try { await this.voice.stop(id); }
-    finally { this.previews.delete(id); this.slots.delete(id); }
+    catch { if (outcome === 'completed') outcome = 'stream-failed'; }
+    finally {
+      this.previews.delete(id);
+      this.slots.delete(id);
+      preview.settle(outcome);
+    }
   }
   occupied() {
     return this.previews.size > 0 || this.work.size > 0 || [...this.rooms.values()].some(r => !!r.current || !!r.interrupted || r.pending.length > 0);

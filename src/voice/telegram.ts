@@ -2,7 +2,7 @@ import type { TelegramClient, tl } from '@mtcute/node';
 import { native, isolatedEngine, type Engine } from './engine.js';
 import { bounded } from '../bot/time.js';
 import type { Media, Audio } from '../media/provider.js';
-import type { Track, VoicePort, VoiceClip } from '../playback/rooms.js';
+import { PreviewStartError, type Track, type VoicePort, type VoiceClip } from '../playback/rooms.js';
 
 type Client = Pick<TelegramClient, 'getFullChat' | 'call'> & Partial<Pick<TelegramClient, 'iterDialogs'>>;
 type Active = { engine: Engine; audio: Audio; call: tl.TypeInputGroupCall; source: number; joinAttempted: boolean; closing: boolean };
@@ -42,11 +42,14 @@ export class TelegramVoice implements VoicePort {
     const target = await bounded(this.findGroup(chat), 12000).catch(() => null);
     const full = target?.full;
     if (!target || target.id !== chat || (target.raw && 'left' in target.raw && target.raw.left) || !full || !('call' in full) || !full.call) {
+      if (clip) throw new PreviewStartError('no-call');
       throw new Error('Open Voice Chat and add the playback assistant to this group. Its account must already know the group.');
     }
     clip?.signal.throwIfAborted();
     const call = full.call;
-    const audio = await this.media.audio(track, offset, clip);
+    const audio = await this.media.audio(track, offset, clip).catch((error: unknown) => {
+      throw clip ? new PreviewStartError('media') : error;
+    });
     const key = BigInt(chat);
     let active: Active | undefined;
     try {
@@ -93,6 +96,20 @@ export class TelegramVoice implements VoicePort {
       const connection = updates.find(u => u._ === 'updateGroupCallConnection' && !u.presentation);
       const selfMuted = updates.some(u => u._ === 'updateGroupCallParticipants' &&
         u.participants.some(p => p.self && p.muted && !p.canSelfUnmute));
+      if (clip) {
+        const joined = updates.flatMap(u => u._ === 'updateGroupCallParticipants' ? u.participants : []);
+        if (joined.some(p => p.self && p.muted && !p.left)) throw new PreviewStartError('muted');
+        let own = joined.find(p => p.source === active!.source && !p.left);
+        if (!own) {
+          // Query only the exact source this assistant asked Telegram to join.
+          const check = await this.assistant.call({
+            _: 'phone.getGroupParticipants', call, ids: [], sources: [active.source], offset: '', limit: 1,
+          }, { ...rpc, timeout: 3_000, abortSignal: clip.signal });
+          own = check.participants.find(p => p.source === active!.source && !p.left);
+        }
+        if (!own || own.peer._ !== 'peerUser') throw new PreviewStartError('join');
+        if (own.muted) throw new PreviewStartError('muted');
+      }
       if (selfMuted) throw new Error('The assistant is muted by the group.');
       if (connection?._ !== 'updateGroupCallConnection') throw new Error('No audio connection returned.');
       await engine.connect(key, connection.params.data, false);
@@ -102,9 +119,10 @@ export class TelegramVoice implements VoicePort {
         signal.addEventListener('abort', () => resolve(false), { once: true }))]);
       if (!connected) throw new Error('Voice Chat connection did not become ready.');
       return audio.seconds;
-    } catch {
+    } catch (error) {
       if (active) await this.stop(chat);
       else await audio.dispose().catch(() => {});
+      if (clip) throw error instanceof PreviewStartError ? error : new PreviewStartError('join');
       throw new Error('Voice Chat connection failed. Check that the assistant can speak in this group.');
     }
   }

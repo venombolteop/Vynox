@@ -1,5 +1,5 @@
 import { randomBytes, randomInt } from 'node:crypto';
-import type { Rooms, Track } from '../../playback/rooms.js';
+import type { PreviewOutcome, Rooms, Track } from '../../playback/rooms.js';
 import type { EmojiPalette } from '../../ui/emoji.js';
 import { buttonRow, escape, quote, table, title } from '../../ui/layout.js';
 import { linkedTrack } from '../../ui/track-link.js';
@@ -46,8 +46,12 @@ export function blindbeatSelection(tracks: readonly Track[], random = randomInt)
   return { choices, answer, offset };
 }
 
+function preparing(ids: EmojiPalette) {
+  return title('Blindbeat preparing', ids, 'MUSIC') +
+    quote('Join Voice Chat for the 7-second clip. The choices appear after playback.', ids, 'CLOCK');
+}
 function question(round: Round, ids: EmojiPalette) {
-  return title('Blindbeat', ids, 'MUSIC') + quote(`Listen to the ${clipSeconds}-second mystery clip in Voice Chat`, ids, 'CLOCK') +
+  return title('Blindbeat', ids, 'MUSIC') + quote(`The ${clipSeconds}-second clip ended. Pick the song you heard.`, ids, 'CLOCK') +
     table(round.selection.choices.map((track, i) => [names[i]!, escape(track.title), 'MUSIC']),
       ids, ['Choice', 'Track']) +
     buttonRow(names.map((text, i) => ({ text, icon: 'VOTES', data: blindbeatCallback + round.token + ':' + i })), ids) +
@@ -59,9 +63,19 @@ function result(round: Round, ids: EmojiPalette) {
     table([['Answer', linkedTrack(track), 'MUSIC'], ['Guesses', String(round.voters.size), 'VOTES']], ids) +
     buttonRow([{ text: 'Play Full Track', icon: 'PLAY', style: 'success', data: blindbeatCallback + round.token + ':play' }], ids);
 }
-function unavailable(ids: EmojiPalette) {
-  return title('Blindbeat unavailable', ids, 'WARN') +
-    quote('Open Voice Chat, make sure the assistant can speak, and try again when playback is idle.', ids, 'INFO');
+const failures: Readonly<Record<Exclude<PreviewOutcome, 'completed'>, string>> = {
+  busy: 'Playback is in use. Wait for the current queue to finish.',
+  cancelled: 'The round was cancelled before the clip finished.',
+  'no-call': 'Open Voice Chat and make sure the assistant is in this group.',
+  media: 'Could not prepare a complete clip. Try another genre or song search.',
+  join: 'Could not verify the assistant in Voice Chat. Check the call and the assistant account.',
+  muted: 'The assistant is muted in Voice Chat. Unmute it and try again.',
+  'stream-ended-early': 'The clip ended too early. No answers were shown. Try another track.',
+  'stream-failed': 'The assistant lost the stream. Check Voice Chat and try again.',
+  'stream-timeout': 'The clip was not confirmed. Check Voice Chat and try again.',
+};
+function unavailable(ids: EmojiPalette, reason: Exclude<PreviewOutcome, 'completed'>) {
+  return title('Blindbeat unavailable', ids, 'WARN') + quote(failures[reason], ids, 'INFO');
 }
 
 export class Blindbeat {
@@ -101,7 +115,7 @@ export class Blindbeat {
       until: now + 120_000, played: false, voters: new Set(), abort: new AbortController(), selection, cards };
     this.rounds.set(chat, round);
     try {
-      round.message = await cards.send(question(round, this.ids));
+      round.message = await cards.send(preparing(this.ids));
     } catch {
       this.remove(chat, round);
       return; // An ambiguous card delivery must not duplicate the card or play an unseen question.
@@ -111,14 +125,22 @@ export class Blindbeat {
       this.remove(chat, round);
       return;
     }
-    const started = await this.rooms.preview(chat, selection.choices[selection.answer]!, selection.offset, round.abort.signal)
-      .catch(() => false);
-    if (this.rounds.get(chat) !== round) return;
-    if (!started || this.closing) {
+    const outcome = await this.rooms.preview(chat, selection.choices[selection.answer]!, selection.offset, round.abort.signal)
+      .catch(() => 'join' as const);
+    if (this.rounds.get(chat) !== round || this.closing) return;
+    if (outcome !== 'completed') {
       this.remove(chat, round);
-      await cards.edit(round.message, unavailable(this.ids)).catch(() => {});
+      console.warn('Blindbeat clip not confirmed:', outcome);
+      await cards.edit(round.message, unavailable(this.ids, outcome)).catch(() => {});
       return;
     }
+    try { await cards.edit(round.message, question(round, this.ids)); }
+    catch {
+      this.remove(chat, round);
+      console.warn('Blindbeat question edit not confirmed.');
+      return;
+    }
+    if (this.rounds.get(chat) !== round || this.closing) return;
     round.phase = 'guessing';
     round.until = this.now() + answerMs;
     round.timer = setTimeout(() => { void this.reveal(chat, round); }, answerMs);
@@ -148,7 +170,7 @@ export class Blindbeat {
       round.played = true;
       return { notice: 'Adding the full track…', play: { ...round.selection.choices[round.selection.answer]! } };
     }
-    if (round.phase === 'preparing') return { notice: 'Wait for the clip to start in Voice Chat.' };
+    if (round.phase === 'preparing') return { notice: 'Wait until the clip finishes in Voice Chat.' };
     if (round.phase === 'revealed') return { notice: 'This round has already been revealed.' };
     if (round.voters.has(user)) return { notice: 'You already guessed this round.' };
     if (round.voters.size >= playerLimit) return { notice: 'This round is full.' };

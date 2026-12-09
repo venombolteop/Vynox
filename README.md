@@ -108,8 +108,8 @@ Titles, table fields and buttons prefer matching catalogue icons, then a nearby 
 
 ## Mixtape and Blindbeat
 
-- **`/mixtape [name]`**: a group admin can publish up to 12 distinct public YouTube tracks that actually started in that group over the last 24 hours of this bot process. Save the code or share the card. `/mixtape <code>` opens it in DM or in another group; a verified admin in the destination group can tap **Play This Mix** from their preview. Codes expire after seven days. Unavailable tracks are skipped rather than replaced. Shared mixes contain public track metadata and the chosen name, not group names, IDs, requesters, or Telegram audio.
-- **`/blindbeat [theme]`**: a group admin starts a seven-second music quiz in an idle Voice Chat. Group members guess with four buttons. The reveal offers **Play Full Track**, subject to that group’s normal playback request settings. The clip does not enter or interrupt the queue.
+- **`/mixtape [name]`**: a group admin can publish up to 12 distinct public YouTube tracks that actually started in that group over the last 24 hours, including across restarts. The bot records history from this version onward; older in-memory history cannot be recovered. Save the code or share the card. `/mixtape <code>` opens it in DM or in another group; a verified admin in the destination group can tap **Play This Mix** from their preview. Codes expire after seven days. Unavailable tracks are skipped rather than replaced. Shared mixes contain public track metadata and the chosen name, not group names, IDs, requesters, or Telegram audio.
+- **`/blindbeat [theme]`**: a group admin starts a seven-second music quiz in an idle Voice Chat. After the assistant’s clip finishes, group members guess with four buttons. A failed join, muted assistant or incomplete clip shows a reason instead of revealing the song. The reveal offers **Play Full Track**, subject to that group’s normal playback request settings. The clip does not enter or interrupt the queue.
 
 Both features require the configured media API for playback. Blindbeat also needs an online playback assistant that can speak in the group’s Voice Chat.
 
