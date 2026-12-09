@@ -4,7 +4,7 @@ import { homeCard, helpCard, helpTopic, menuCard, statusCard } from '../dist/ui/
 import { MenuSessions } from '../dist/modules/menu/sessions.js';
 import { makePalette, progressIcons } from '../dist/ui/emoji.js';
 import { playerCard, searchCard, info } from '../dist/ui/cards.js';
-import { editableReply } from '../dist/ui/telegram-rich.js';
+import { stableReply } from '../dist/ui/telegram-rich.js';
 
 const token = 'a1b2c3d4e5f67890';
 const ctx = { botUsername: 'VenomNextBot', assistantOnline: true, mediaConfigured: true, owner: false, inGroup: false };
@@ -69,27 +69,31 @@ test('menu callbacks are bound to actor, exact message and chat, with TTL and si
   now += 30;
   assert.equal(sessions.claim(`vmnav:${t}:help`,click), null);
 });
-test('premium anchors are group-only, cleaned up and never cause ambiguous card resends', async () => {
+test('native replies keep the original anchor without creating and deleting a temporary premium message', async () => {
   const seen = [];
-  const c = { preferAnchor: true, anchor: async () => { seen.push('anchor'); return 90; },
-    send: async id => { seen.push(['send',id]); return 91; }, clean: async id => { seen.push(['clean',id]); } };
-  await editableReply({ ...c, replyTo: 42 });
-  assert.deepEqual(seen, ['anchor',['send',90],['clean',90]]);
+  const send = async id => { seen.push(id); return 91; };
+  assert.deepEqual(await stableReply(42, undefined, send), { sent: 91, replyTo: 42 });
+  assert.deepEqual(await stableReply(42, 23, send), { sent: 91, replyTo: 23 });
+  assert.deepEqual(seen, [42, 23]);
   seen.length = 0;
-  await editableReply(c);
-  assert.deepEqual(seen,[['send',undefined]]);
+  await assert.rejects(stableReply(42, 23, async id => {
+    seen.push(id); throw new Error('network timeout');
+  }), /network timeout/);
+  assert.deepEqual(seen, [23]);
   seen.length = 0;
-  await assert.rejects(editableReply({ ...c, replyTo: 42, send: async id => {
-    seen.push(['send',id]); throw new Error('network timeout');
-  } }), /network timeout/);
-  assert.deepEqual(seen, ['anchor',['send',90],['clean',90]]);
-  seen.length = 0;
-  await editableReply({ ...c, replyTo: 42, send: async id => {
-    seen.push(['send',id]);
-    if (id === 90) throw Object.assign(new Error('reply gone'),{ text:'REPLY_TO_INVALID' });
+  assert.deepEqual(await stableReply(42, 23, async id => {
+    seen.push(id);
+    if (id === 23) throw Object.assign(new Error('reply gone'), { text: 'REPLY_TO_INVALID' });
     return 92;
-  } });
-  assert.deepEqual(seen,['anchor',['send',90],['send',undefined],['clean',90]]);
+  }), { sent: 92, replyTo: 42 });
+  assert.deepEqual(seen, [23, 42]);
+  seen.length = 0;
+  assert.deepEqual(await stableReply(42, undefined, async id => {
+    seen.push(id);
+    if (id) throw Object.assign(new Error('reply gone'), { text: 'REPLY_MESSAGE_ID_INVALID' });
+    return 92;
+  }), { sent: 92 });
+  assert.deepEqual(seen, [42, undefined]);
 });
 
 test('personal welcome starts with a safe mention and keeps public rich links in home navigation', async () => {

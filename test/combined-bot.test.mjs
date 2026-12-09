@@ -36,11 +36,13 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks across d
   const peers = PeersIndex.from({ users: [user], chats: [group, { ...group, id: 456 }] });
   const events = [];
   let queued = false;
+  let standaloneMessages = 0;
+  let deletedMessages = 0;
   const eventBus = { add() {}, remove() {} };
   const tg = { onUpdate: eventBus, onRawUpdate: eventBus, storage: { self: {getCached: () => ({ isBot:true, usernames:['TestBot'] })} },
-    async sendText() {return { id: 89 };},
+    async sendText() { standaloneMessages++; return { id: 89 }; },
     async getChatMember() { return { status: 'member' }; },
-    async deleteMessagesById() {},
+    async deleteMessagesById() { deletedMessages++; },
     async sendRichMessage(_peer, options) { events.push(options); return { id: 90 }; },
     async editMessage(options) { events.push(options); return { id: 90 }; },
     async answerCallbackQuery() {} };
@@ -64,6 +66,7 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks across d
   await message('/stop', {_: 'peerChat',chatId:123});
   assert.equal(events.length,1);
   assert.match(events[0].content.content, /\/stop &lt;keyword&gt;.*\/end/);
+  assert.equal(events[0].replyTo, 231);
   events.length = 0;
   await message('/stop example', {_: 'peerChat',chatId:123});
   assert.equal(events.length,1);
@@ -71,7 +74,8 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks across d
   events.length = 0;
   await message('/grouphelp ban', {_: 'peerUser',userId:72});
   assert.equal(events.length, 1);
-  assert.equal(events[0].replyTo, undefined);
+  assert.equal(events[0].replyTo, 231);
+  assert.equal(events[0].mustReply, true);
   assert.match(events[0].content.content, /tg-emoji[^>]+6321228382583397177/);
   assert.match(events[0].content.content, /\/ban/);
   assert.match(events[0].content.content, /tg-spoiler/);
@@ -79,11 +83,13 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks across d
   events.length = 0;
   await message('/grouphelp ban', {_: 'peerChat',chatId:123});
   assert.equal(events.length, 1);
-  assert.equal(events[0].replyTo, 89);
+  assert.equal(events[0].replyTo, 231);
+  assert.equal(events[0].mustReply, true);
   events.length = 0;
   await message('/grouphelp', {_: 'peerChat',chatId:456});
   assert.equal(events.length, 1);
-  assert.equal(events[0].replyTo, 89);
+  assert.equal(events[0].replyTo, 231);
+  assert.equal(events[0].mustReply, true);
   events.length = 0;
   await message('/grouphelp@otherbot', {_: 'peerChat',chatId:123});
   assert.equal(events.length, 0);
@@ -109,5 +115,7 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks across d
   assert.equal(events.length, 1);
   assert.match(events[0].content.content, /ᴜᴘᴅᴀᴛᴇ ᴘᴇɴᴅɪɴɢ/);
   assert.equal(pampa.occupied(), false);
+  assert.equal(standaloneMessages, 0);
+  assert.equal(deletedMessages, 0);
   assert.ok((await readdir(join(stateDir,'bot-999-community'))).includes('group-state.sqlite'));
 });

@@ -2,14 +2,15 @@ import { randomBytes } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Dispatcher, filters, PropagationAction } from '@mtcute/dispatcher';
-import { TelegramClient, html, type Chat, type Message, type User } from '@mtcute/node';
+import { TelegramClient, type Chat, type Message, type User } from '@mtcute/node';
 import { config } from '../config/env.js';
 import { commandContext, isMusicGroup } from '../config/scope.js';
 import { bounded } from './time.js';
 import { resolveMixtape } from './resolve-mixtape.js';
 import { Blindbeat, blindbeatCallback, blindbeatPlay } from '../modules/blindbeat/game.js';
+import { findBlindbeatTracks } from '../modules/blindbeat/lookup.js';
 import { Mixtapes, mixCard, parseMixCode } from '../modules/mixtape/mixtape.js';
-import { canCleanCommand, cleanHandledCommand } from './command-cleanup.js';
+import { commandReplyAnchor, cleanHandledCommand } from './command-cleanup.js';
 import { startupAnnouncer } from './startup.js';
 import { chatLifecycleLogger, PresenceDedupe, presenceFromMember, presenceFromMessage, type ChatPresence } from './chat-lifecycle.js';
 import { Media } from '../media/provider.js';
@@ -22,8 +23,8 @@ import { DmStartLogger } from '../modules/logger/dm-start.js';
 import { PlaybackLogger } from '../modules/logger/playback.js';
 import { Settings } from '../modules/settings/store.js';
 import { currentLyrics } from '../modules/lyrics/view.js';
-import { editableReply, renderUi as render } from '../ui/telegram-rich.js';
-import { makePalette, readEmojiCatalog, premiumIcon } from '../ui/emoji.js';
+import { stableReply, renderUi as render } from '../ui/telegram-rich.js';
+import { makePalette, readEmojiCatalog } from '../ui/emoji.js';
 import { currentPanel } from '../ui/player-panel.js';
 import { CommandArt } from '../ui/command-art.js';
 import { TrackCovers, type TrackPhoto } from '../ui/track-cover.js';
@@ -68,37 +69,35 @@ const authorized = await bounded((async () => {
 if (!authorized) void assistant.destroy().catch(() => {});
 const group = (chat: Chat | User): chat is Chat => isMusicGroup(chat);
 const human = (user: Chat | User): user is User => user.type === 'user' && !user.isBot && !user.isDeleted;
-const send = async (m: Message, markup: string, editable = false, photo?: TrackPhoto, cleanCommand = false) => {
+const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, original?: number) => {
   const peer = m.chat.inputPeer;
-  const groupChat = group(m.chat);
   const threadId = m.chat.type === 'chat' && m.chat.isForum ? m.replyToMessage?.threadId ?? undefined : undefined;
   const options = (replyTo?: number) => ({
     ...(replyTo !== undefined ? { replyTo, mustReply: true } : {}), threadId, silent: true,
     abortSignal: AbortSignal.timeout(8000),
   });
   const artwork = await commandArt.get(m.chat.id, peer, photo);
-  return editableReply({
-    // A reply to the command itself preserves the rich player without leaving a separate emoji message.
-    replyTo: groupChat && (!cleanCommand || editable) ? m.id : undefined,
-    preferAnchor: groupChat && !cleanCommand && editable && markup.includes('<tg-emoji'),
-    send: replyTo => bounded(render(markup,
-      content => tg.sendRichMessage(peer, { content, ...options(replyTo) }),
-      text => tg.sendText(peer, text, options(replyTo)), artwork, emoji), 18000),
-    anchor: async () => (await bounded(tg.sendText(peer, html(premiumIcon('MUSIC', emoji)),
-      { threadId, silent: true, abortSignal: AbortSignal.timeout(2500) }), 2700)).id,
-    clean: id => tg.deleteMessagesById(peer, [id]),
-  });
+  return stableReply(m.id, original, replyTo => bounded(render(markup,
+    content => tg.sendRichMessage(peer, { content, ...options(replyTo) }),
+    text => tg.sendText(peer, text, options(replyTo)), artwork, emoji), 18000));
 };
+const send = async (m: Message, markup: string) => (await sendCardReply(m, markup)).sent;
 const commandReply = (m: Message) => {
-  const cleanup = canCleanCommand(m, cfg.scope.cleanCommands);
+  const anchor = commandReplyAnchor(m, cfg.scope.cleanCommands);
+  let keepCommand = anchor.original === undefined;
   let confirmed: number | undefined;
   return {
-    reply: async (markup: string, editable = false, cover?: TrackPhoto) => {
-      const sent = await send(m, markup, editable, cover, cleanup);
-      confirmed = sent.id;
-      return sent;
+    reply: async (markup: string, cover?: TrackPhoto) => {
+      // When cleanup is enabled, only erase the command if every outgoing card
+      // retained an independent native reply target in this same chat.
+      const result = await sendCardReply(m, markup, cover, anchor.original);
+      const actualReply = result.sent.replyToMessage;
+      if (result.replyTo !== anchor.original || actualReply?.origin !== 'same_chat' ||
+          actualReply.id !== anchor.original) keepCommand = true;
+      confirmed = result.sent.id;
+      return result.sent;
     },
-    finish: () => cleanup ? cleanHandledCommand(m.id, confirmed,
+    finish: () => !keepCommand ? cleanHandledCommand(anchor.command, confirmed,
       id => bounded(tg.deleteMessagesById(m.chat.inputPeer, [id]), 4500)) : Promise.resolve(),
   };
 };
@@ -183,7 +182,7 @@ async function sendMenu(m: Message, actor: User, action: 'start' | 'help' | 'sta
     action === 'status' ? statusCard(ctx, emoji, token) : helpForInput(emoji, ctx, arg, token);
   const response = commandReply(m);
   try {
-    const sent = await response.reply(markup, true);
+    const sent = await response.reply(markup);
     menus.bind(token, sent.id);
     await response.finish();
   }
@@ -199,6 +198,7 @@ progress.unref();
 const dispatcher = Dispatcher.for(tg);
 const busy = new Set<number>();
 const busyLimit = 16;
+let blindbeatLookups = 0;
 const blocked = (chatId: number) => busy.has(chatId) || busy.size >= busyLimit || rooms.previewing(chatId);
 let requestingUpdate = false;
 const pampa = await installPampa({
@@ -270,7 +270,7 @@ async function showMixtape(m: Message, actor: User, arg: string) {
   }
   const ticket = admin ? mixtapes.offer(mix.code, { chatId: chat.id, actorId: actor.id }) : undefined;
   try {
-    const sent = await response.reply(mixCard(mix, emoji, { botUsername: me.username ?? undefined, inGroup, ticket }), true);
+    const sent = await response.reply(mixCard(mix, emoji, { botUsername: me.username ?? undefined, inGroup, ticket }));
     if (ticket) mixtapes.bind(ticket, sent.id);
     await response.finish();
   } catch (error) {
@@ -291,14 +291,19 @@ async function startBlindbeat(m: Message, chat: Chat, actor: User, args: string)
   if (blocked(chat.id) || v.current || v.interrupted || v.pending.length) {
     await say('Start a round when this group’s player and queue are idle.'); return;
   }
+  if (blindbeatLookups >= 4) { await say('Too many Blindbeat lookups are running. Try again in a moment.'); return; }
   busy.add(chat.id);
   try {
     know(chat);
-    const tracks = await media.search(args || 'Arijit Singh official music videos');
+    blindbeatLookups++;
+    let tracks;
+    try { tracks = await findBlindbeatTracks(args, (query, limit) => media.search(query, limit), shutdown.signal); }
+    catch { await say('The media API did not answer the Blindbeat search. Try again shortly.'); return; }
+    finally { blindbeatLookups--; }
     if (shutdown.signal.aborted || absent.has(chat.id) || requestingUpdate || await updater.waiting() || requestingUpdate) return;
     if (!await isAdmin(tg, actor, chat) || absent.has(chat.id) || shutdown.signal.aborted || requestingUpdate) return;
     const message = await blindbeat.start(chat.id, tracks, {
-      send: async markup => (await response.reply(markup, true)).id,
+      send: async markup => (await response.reply(markup)).id,
       edit: (id, markup) => editPanel(chat.id, chat.inputPeer, id, markup),
     });
     if (message) await say(message);
@@ -362,7 +367,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     const before = rooms.view(chat.id);
     const cover = name === 'now' ? await covers.get(chat.id, chat.inputPeer, before.current) : undefined;
     const latest = rooms.view(chat.id);
-    const sent = await reply(playerCard(latest, emoji, name === 'queue'), true, latest.run === before.run ? cover : undefined);
+    const sent = await reply(playerCard(latest, emoji, name === 'queue'), latest.run === before.run ? cover : undefined);
     if (name === 'now' && rooms.view(chat.id).current && rooms.view(chat.id).run === latest.run)
       keepRecent(panels, chat.id, { peer: chat.inputPeer, id: sent.id });
     return;
@@ -448,7 +453,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
   busy.add(chat.id);
   try {
     const note = await reply(info('Working on your request',
-      name === 'search' ? 'Searching for matching tracks…' : 'Checking the requested source…', emoji), true);
+      name === 'search' ? 'Searching for matching tracks…' : 'Checking the requested source…', emoji));
     const show = (markup: string) => editPanel(chat.id, chat.inputPeer, note.id, markup);
     let result: Awaited<ReturnType<Media['candidates']>>;
     try {
@@ -511,7 +516,7 @@ dispatcher.onNewMessage(filters.command('logger'), m => {
   const match = /^\/logger(?:@([a-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(m.text.trim());
   if (!match || (match[1] && match[1].toLowerCase() !== me.username?.toLowerCase())) return;
   void playbackLogger.command({ chatId: m.chat.id, actorId: scope.userId }, match[2] ?? '',
-    async markup => (await send(m, markup, true)).id).catch(() => console.warn('Playback logger control failed.'));
+    async markup => (await send(m, markup)).id).catch(() => console.warn('Playback logger control failed.'));
   return PropagationAction.Stop;
 }, -2);
 dispatcher.onNewMessage(filters.command(['update', 'updatestatus']), m => {

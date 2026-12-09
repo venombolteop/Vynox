@@ -12,12 +12,12 @@ import { rulesView } from '../../dist/modules/pampa/ui/cards.js';
 import { mayManageRules, normalizeRules, RulesStore } from '../../dist/modules/pampa/community/rules.js';
 import { commandArgument } from '../../dist/modules/pampa/commands.js';
 
-test('only groups get reply metadata; private rich sends have no reply or thread', () => {
+test('commands use real replies in DMs and groups; only groups get topic metadata', () => {
   assert.equal(chatMode({ type: 'user', isBot: false }), 'dm');
   assert.equal(chatMode({ type: 'user', isBot: true }), null);
   assert.equal(chatMode({ type: 'chat', chatType: 'channel' }), null);
   assert.equal(chatMode({ type: 'chat', chatType: 'supergroup' }), 'group');
-  assert.deepEqual(commandTarget('dm', 24, 12), {});
+  assert.deepEqual(commandTarget('dm', 24, 12), { replyTo: 24, mustReply: true });
   assert.deepEqual(commandTarget('group', 24, 12), { replyTo: 24, mustReply: true, threadId: 12 });
   assert.deepEqual(commandTarget('group', 24, 1), { replyTo: 24, mustReply: true });
 });

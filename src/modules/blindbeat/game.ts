@@ -104,7 +104,7 @@ export class Blindbeat {
     if (this.rooms.previewing(chat) || view.current || view.interrupted || view.pending.length)
       return 'Finish the current queue before starting Blindbeat.';
     const selection = blindbeatSelection(tracks, this.random);
-    if (!selection) return 'Choose a genre, artist or search with at least four distinct playable tracks.';
+    if (!selection) return 'I could not verify four playable tracks for this theme. Try an artist name, for example /blindbeat Arijit Singh.';
     if (current) this.remove(chat, current);
     if (this.rounds.size >= roundLimit) {
       const expired = [...this.rounds].find(([, item]) => item.phase === 'revealed');

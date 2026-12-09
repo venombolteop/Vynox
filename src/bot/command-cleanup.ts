@@ -12,6 +12,20 @@ export function canCleanCommand(message: CommandMessage, enabled: boolean) {
     (!raw.media || raw.media._ === 'messageMediaEmpty' || raw.media._ === 'messageMediaWebPage');
 }
 
+/**
+ * Keep the actual command as the default reply anchor. Cleanup is possible
+ * only when the command already replied to a separate ordinary-chat message.
+ */
+export function commandReplyAnchor(message: CommandMessage & Pick<Message, 'replyToMessage'>, enabled: boolean) {
+  const original = message.replyToMessage;
+  if (canCleanCommand(message, enabled) && message.chat.type === 'chat' && !message.chat.isForum &&
+      original?.origin === 'same_chat' && !original.isScheduled && !original.isForumTopic &&
+      Number.isSafeInteger(original.id) && original.id! > 0 && original.id! < message.id) {
+    return { command: message.id, original: original.id! };
+  }
+  return { command: message.id };
+}
+
 /** A rejected deletion is non-fatal; never retry or remove the confirmed bot response. */
 export async function cleanHandledCommand(
   commandId: number, replyId: number | undefined, remove: (id: number) => Promise<unknown>,

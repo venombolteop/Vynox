@@ -61,7 +61,7 @@ export class Media {
       ? catalog.title + ' ' + catalog.artist : catalog.title;
     return { catalog, tracks: await this.search(words.slice(0, 200)) };
   }
-  async search(query: string): Promise<Track[]> {
+  async search(query: string, requestedLimit = 5): Promise<Track[]> {
     if (query === 'sample' && this.options.sample) return [{ source: 'sample', id: 'sample', title: 'Local test audio' }];
     if (query.length < 2 || query.length > 200) throw new Error('Give a song name of 2–200 characters.');
     if (/^https?:\/\//i.test(query)) {
@@ -73,8 +73,9 @@ export class Media {
       const track = trackOf(await this.json('resolve', { url: 'https://www.youtube.com/watch?v=' + id }));
       return track ? [track] : [];
     }
-    const result = object(await this.json('search', { q: query, limit: 5 })).results;
-    return Array.isArray(result) ? result.slice(0, 5).flatMap(item => trackOf(item) ?? []) : [];
+    const limit = Number.isInteger(requestedLimit) ? Math.max(1, Math.min(25, requestedLimit)) : 5;
+    const result = object(await this.json('search', { q: query, limit })).results;
+    return Array.isArray(result) ? result.slice(0, limit).flatMap(item => trackOf(item) ?? []) : [];
   }
   async playlist(input: string): Promise<Track[]> {
     let id = input;

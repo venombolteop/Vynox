@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chatConfig } from '../dist/config/scope.js';
-import { canCleanCommand, cleanHandledCommand } from '../dist/bot/command-cleanup.js';
+import { canCleanCommand, cleanHandledCommand, commandReplyAnchor } from '../dist/bot/command-cleanup.js';
 
 const incoming = { id: 13, chat: { type: 'chat', id: -10013, chatType: 'supergroup' }, isOutgoing: false,
   raw: { _: 'message', message: '/play@ExampleBot Song', replyTo: { replyToMsgId: 10 } } };
@@ -26,4 +26,18 @@ test('a confirmed result removes exactly the command ID, never the track or resu
   assert.deepEqual(removed, []);
   await cleanHandledCommand(incoming.id, 15, remove);
   assert.deepEqual(removed, [incoming.id]);
+});
+
+test('cleanup never deletes a command when that command is the only reliable reply anchor', () => {
+  const replyToMessage = { origin: 'same_chat', id: 10 };
+  const message = { ...incoming, replyToMessage };
+  assert.deepEqual(commandReplyAnchor(message, true), { command: 13, original: 10 });
+  assert.deepEqual(commandReplyAnchor(message, false), { command: 13 });
+  assert.deepEqual(commandReplyAnchor(incoming, true), { command: 13 });
+  for (const reply of [{ ...replyToMessage, isScheduled: true }, { ...replyToMessage, isForumTopic: true },
+    { ...replyToMessage, id: 13 }, { ...replyToMessage, origin: 'external_chat' }]) {
+    assert.deepEqual(commandReplyAnchor({ ...message, replyToMessage: reply }, true), { command: 13 });
+  }
+  assert.deepEqual(commandReplyAnchor({ ...message, chat: { ...message.chat, isForum: true } }, true), { command: 13 });
+  assert.deepEqual(commandReplyAnchor({ ...message, chat: { type: 'user', id: 105 } }, true), { command: 13 });
 });

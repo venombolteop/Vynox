@@ -14,7 +14,7 @@ const timeRejected = /^(?:DATE_TIME_INVALID|RICH_MESSAGE_INVALID|RICH_MESSAGE_FO
 const rejected = /^(?:CUSTOM_EMOJI_INVALID|CUSTOM_EMOJI_NOT_ALLOWED|EMOJI_DOCUMENT_INVALID|DOCUMENT_INVALID|RICH_MESSAGE_CUSTOM_EMOJI_INVALID|PREMIUM_ACCOUNT_REQUIRED|ENTITY_BOUNDS_INVALID)$/;
 const richRejected = /^(?:RICH_MESSAGE_INVALID|RICH_MESSAGE_UNSUPPORTED|RICH_MESSAGE_FORMAT_INVALID|METHOD_INVALID)$/;
 export const rpcError = (error: unknown) => error && typeof error === 'object' && 'text' in error ? String(error.text) : '';
-export const missingReply = (error: unknown) => /^(?:REPLY_MESSAGE_ID_INVALID|REPLY_TO_INVALID|MSG_ID_INVALID|MESSAGE_ID_INVALID)$/.test(rpcError(error));
+export const missingReply = (error: unknown) => (error instanceof Error && error.constructor.name === 'MtMessageNotFoundError') || /^(?:REPLY_MESSAGE_ID_INVALID|REPLY_TO_INVALID|MSG_ID_INVALID|MESSAGE_ID_INVALID)$/.test(rpcError(error));
 
 export function plainCard(content: string) {
   return withoutEmoji(content).replace(/<tg-button-row\b[^>]*>[\s\S]*?<\/tg-button-row>/gi, '')
@@ -45,30 +45,15 @@ export async function render<T>(content: string, emit: (c: ReturnType<typeof ric
   }
 }
 
-/** Match PampaRobot's temporary premium anchor for editable group cards. */
-export async function editableReply<T>(options: {
-  replyTo?: number; preferAnchor: boolean;
-  send(replyTo?: number): Promise<T>;
-  anchor(): Promise<number>;
-  clean(id: number): Promise<unknown>;
-}) {
-  let target = options.replyTo;
-  let anchor: number | undefined;
-  if (target !== undefined && options.preferAnchor) {
-    // The anchor is separate from the card. A loss of the anchor must not
-    // prevent the actual bot reply, and DM replies never need one.
-    anchor = await options.anchor().catch(() => undefined);
-    if (anchor !== undefined) target = anchor;
+/** Preserve a real Telegram reply target; only retry a definitive missing-reply rejection. */
+export async function stableReply<T>(command: number, original: number | undefined,
+  send: (replyTo?: number) => Promise<T>): Promise<{ sent: T; replyTo?: number }> {
+  const target = original !== undefined && original !== command ? [original, command] : [command];
+  for (const replyTo of target) {
+    try { return { sent: await send(replyTo), replyTo }; }
+    catch (error) { if (!missingReply(error)) throw error; }
   }
-  try {
-    try { return await options.send(target); }
-    catch (error) {
-      if (target === undefined || !missingReply(error)) throw error;
-      return await options.send(undefined);
-    }
-  } finally {
-    if (anchor !== undefined) void options.clean(anchor).catch(() => {});
-  }
+  return { sent: await send() };
 }
 
 /** Render production UI with styling; protocol-only tests may use render directly. */

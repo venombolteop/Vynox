@@ -4,52 +4,55 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { html } from '@mtcute/node';
-import { deliverAnchored, editInPlace } from '../../dist/modules/pampa/ui/anchored-card.js';
+import { deliverReply, editInPlace } from '../../dist/modules/pampa/ui/anchored-card.js';
+import { commandTarget } from '../../dist/modules/pampa/ui/delivery.js';
 import { photoUploader, RichBanners } from '../../dist/modules/pampa/ui/banner.js';
 import { renderView, deliverView } from '../../dist/modules/pampa/ui/cards.js';
 import { pemoji, setSmartEmojiEntries } from '../../dist/modules/pampa/ui/emoji-db.js';
 import { _normalizeInputRichMessage } from '../../node_modules/@mtcute/core/highlevel/methods/messages/normalize-rich-message.js';
 
-function rig(target, preferEmoji, fail) {
+function rig(target, fail) {
   const calls = [];
-  return { calls, run: () => deliverAnchored({
-    target, preferEmoji,
-    anchor: async (topic) => { calls.push(['anchor', topic]); return 200; },
-    send: async (reply) => {
-      calls.push(['send', reply]);
-      if (fail && reply.replyTo === 24) throw new Error(fail);
-      return 300;
-    },
-    cleanup: async (id) => { calls.push(['cleanup', id]); },
+  return { calls, run: () => deliverReply(target, async (reply) => {
+    calls.push(['send', reply]);
+    if (fail && reply.replyTo === 24) throw new Error(fail);
+    return 300;
   }) };
 }
 
-test('group help uses a temporary initial reply and taps edit without posting or deleting the card', async () => {
-  const r = rig({ replyTo: 24, mustReply: true, threadId: 18 }, true);
+test('group help replies to the requesting message, with subsequent taps editing the same card', async () => {
+  const target = commandTarget('group', 24, 18);
+  const r = rig(target);
   assert.equal(await r.run(), 300);
   const cardIds = [];
   await editInPlace(async () => cardIds.push(300));
   await editInPlace(async () => cardIds.push(300));
   assert.deepEqual(cardIds, [300, 300]);
-  assert.deepEqual(r.calls, [['anchor', 18], ['send', { replyTo: 200, mustReply: true, threadId: 18 }], ['cleanup', 200]]);
+  assert.deepEqual(r.calls, [['send', { replyTo: 24, mustReply: true, threadId: 18 }]]);
   assert.equal(await editInPlace(async () => { throw new Error('MESSAGE_NOT_MODIFIED'); }), undefined);
   await assert.rejects(editInPlace(async () => { throw new Error('timeout'); }), /timeout/);
 });
 
-test('normal replies use existing message; only explicitly missing targets mint an anchor; DM sends directly', async () => {
-  const original = { replyTo: 24, mustReply: true };
-  const existing = rig(original, false);
+test('only explicitly missing replies fall back in the same topic; DMs also reply to the command', async () => {
+  const original = { replyTo: 24, mustReply: true, threadId: 18 };
+  const existing = rig(original);
   await existing.run();
   assert.deepEqual(existing.calls, [['send', original]]);
-  const missing = rig(original, false, 'REPLY_MESSAGE_ID_INVALID');
+  const missing = rig(original, 'REPLY_MESSAGE_ID_INVALID');
   await missing.run();
-  assert.deepEqual(missing.calls.map(([type]) => type), ['send', 'anchor', 'send', 'cleanup']);
-  const timeout = rig(original, false, 'timeout');
+  assert.deepEqual(missing.calls, [['send', original], ['send', { threadId: 18 }]]);
+  const timeout = rig(original, 'timeout');
   await assert.rejects(timeout.run(), /timeout/);
   assert.deepEqual(timeout.calls, [['send', original]]);
-  const dm = rig({}, true);
+  const dm = rig(commandTarget('dm', 24));
   await dm.run();
-  assert.deepEqual(dm.calls, [['send', {}]]);
+  assert.deepEqual(dm.calls, [['send', { replyTo: 24, mustReply: true }]]);
+  let passiveAttempts = 0;
+  await assert.rejects(deliverReply({ threadId: 18 }, async () => {
+    passiveAttempts++;
+    throw new Error('REPLY_MESSAGE_ID_INVALID');
+  }), /REPLY_MESSAGE_ID_INVALID/);
+  assert.equal(passiveAttempts, 1);
 });
 
 test('emoji marker uses a real ordinary custom-emoji entity when a document ID is configured', () => {
