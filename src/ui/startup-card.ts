@@ -1,6 +1,5 @@
-import { formatIst } from './clock.js';
 import { validEmojiId, type EmojiLookup, type EmojiPalette } from './emoji.js';
-import { escape, quote, table, title } from './layout.js';
+import { escape, quote, table, timeQuote, title } from './layout.js';
 import { smallCapsText } from './small-caps.js';
 
 export type StartupIdentity = {
@@ -47,7 +46,7 @@ export function startupCard(bot: StartupIdentity, assistant: StartupIdentity | n
   const account = assistant && !assistant.isBot ? assistant : null;
   const owner = safeId(details.ownerId);
   const revision = details.revision && /^[0-9a-f]{40}$/.test(details.revision) ? details.revision.slice(0, 8) : null;
-  return startupStatus(!!account, ids) + '<p>' + escape(formatIst(details.startedAt)) + '</p>' +
+  return startupStatus(!!account, ids) + timeQuote(details.startedAt, ids) +
     quote('Bot account', ids, 'BOT') + table([
       ['Display name', displayName(bot, details.emojiFor), 'USER'],
       ['Username', usernameLink(bot.username), 'USER'],

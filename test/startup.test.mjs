@@ -36,7 +36,7 @@ test('exact private logger receives the detailed banner-free boot report once', 
   assert.equal(peer, 'verified-logger');
   assert.equal(attachments, undefined);
   assert.equal((content.match(/<table/g) ?? []).length, 3);
-  assert.equal((content.match(/<aside><i>/g) ?? []).length, 4);
+  assert.equal((content.match(/<aside><i>/g) ?? []).length, 5);
   assert.match(content, /<tg-emoji emoji-id="1234">/);
   assert.match(content, /href="https:\/\/t.me\/NextBot">@NextBot/);
   assert.match(content, /href="https:\/\/t.me\/VoiceAssistant">@VoiceAssistant/);
@@ -51,7 +51,8 @@ test('exact private logger receives the detailed banner-free boot report once', 
   assert.match(content, /mtcute \d+\.\d+\.\d+/);
   assert.match(content, /NTgCalls \d+\.\d+\.\d+/);
   assert.match(content, /<code>aaaaaaaa<\/code>/);
-  assert.match(content, /2026-12-09 13:35:00 IST/);
+  assert.match(content, new RegExp('<aside><i>[^<]*<tg-time unix="' + Math.floor(details.startedAt.getTime() / 1000) +
+    '" format="wDT">2026-12-09 13:35:00 IST</tg-time></i></aside>'));
   assert.doesNotMatch(content, /<img|<figure|<tg-button|token|password|VenomMusic Next/i);
 });
 

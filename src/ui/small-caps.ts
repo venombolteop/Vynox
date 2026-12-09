@@ -16,7 +16,7 @@ export function smallCapsText(value: string) {
   }
   return output + transform(value.slice(offset));
 }
-const guardedText = /<(a|code|pre|tg-emoji)\b[^>]*>[\s\S]*?<\/\1>|<[^>]+>/gi;
+const guardedText = /<(a|code|pre|tg-emoji|tg-time)\b[^>]*>[\s\S]*?<\/\1>|<[^>]+>/gi;
 function formatInside(fragment: string) {
   if (/^\s*[#/]([a-z]|[0-9])/i.test(fragment)) return fragment;
   let output = '', offset = 0;

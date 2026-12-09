@@ -1,9 +1,21 @@
+import { formatIst } from './clock.js';
 import { premiumIcon as icon, type EmojiPalette, type Icon } from './emoji.js';
 
 export const escape = (value: unknown) => String(value).replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 export const quote = (value: string, ids: EmojiPalette, symbol?: Icon) =>
   `<aside><i>${symbol ? icon(symbol, ids) + ' ' : ''}${escape(value)}</i></aside>`;
+/** Rich HTML equivalent of tg://time?unix=…&format=wDT. */
+export function timeQuote(value: Date | number, ids: EmojiPalette) {
+  const ms = typeof value === 'number' ? value : value.getTime();
+  const unix = Math.floor(ms / 1000);
+  const fallback = escape(formatIst(value));
+  // Telegram's date entity supports timestamps up to 1,098 days ahead and uses int32.
+  const valid = Number.isSafeInteger(unix) && unix >= 0 && unix <= 2_147_483_647 &&
+    unix <= Math.floor(Date.now() / 1000) + 1098 * 86_400;
+  const time = valid ? '<tg-time unix="' + unix + '" format="wDT">' + fallback + '</tg-time>' : fallback;
+  return '<aside><i>' + icon('CLOCK', ids) + ' ' + time + '</i></aside>';
+}
 export const title = (text: string, ids: EmojiPalette, symbol: Icon = 'MUSIC') =>
   `<h4>${icon(symbol, ids)} ${escape(text)}</h4>`;
 const rowIcons: Readonly<Record<string, Icon>> = {

@@ -8,6 +8,8 @@ const rich = (content: string, photo?: TrackPhoto) => ({ type: 'html' as const,
   ...(photo ? { attachments: { 'track-cover': photo } } : {}),
 });
 const withoutEmoji = (content: string) => content.replace(/<tg-emoji emoji-id="\d+">([^<]*)<\/tg-emoji>/g, '$1');
+const withoutTime = (content: string) => content.replace(/<tg-time unix="\d+" format="wDT">([^<]*)<\/tg-time>/g, '$1');
+const timeRejected = /^(?:DATE_TIME_INVALID|RICH_MESSAGE_INVALID|RICH_MESSAGE_FORMAT_INVALID)$/;
 const rejected = /^(?:CUSTOM_EMOJI_INVALID|CUSTOM_EMOJI_NOT_ALLOWED|EMOJI_DOCUMENT_INVALID|DOCUMENT_INVALID|RICH_MESSAGE_CUSTOM_EMOJI_INVALID|PREMIUM_ACCOUNT_REQUIRED|ENTITY_BOUNDS_INVALID)$/;
 const richRejected = /^(?:RICH_MESSAGE_INVALID|RICH_MESSAGE_UNSUPPORTED|RICH_MESSAGE_FORMAT_INVALID|METHOD_INVALID)$/;
 export const rpcError = (error: unknown) => error && typeof error === 'object' && 'text' in error ? String(error.text) : '';
@@ -34,6 +36,8 @@ export async function render<T>(content: string, emit: (c: ReturnType<typeof ric
       if (photo && imageRejected.test(code)) { photo = undefined; continue; }
       const normal = withoutEmoji(body);
       if (normal !== body && rejected.test(code)) { body = normal; continue; }
+      const fixedTime = withoutTime(body);
+      if (fixedTime !== body && timeRejected.test(code)) { body = fixedTime; continue; }
       if (emitPlain && richRejected.test(code)) return emitPlain(plainCard(body));
       throw error;
     }

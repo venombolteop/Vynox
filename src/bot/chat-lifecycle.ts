@@ -1,7 +1,6 @@
-import { formatIst } from '../ui/clock.js';
 import type { Chat, ChatMemberUpdate, InputPeerLike, Message, TelegramClient } from '@mtcute/node';
 import { bounded } from './time.js';
-import { buttonRow, escape, quote, table, title } from '../ui/layout.js';
+import { buttonRow, escape, quote, table, timeQuote, title } from '../ui/layout.js';
 import type { EmojiPalette } from '../ui/emoji.js';
 import { renderUi as render } from '../ui/telegram-rich.js';
 
@@ -62,8 +61,7 @@ export function presenceCard(event: ChatPresence, botUsername: string | undefine
       ['Chat', name, 'GROUP'],
       ['Type', type ?? 'Chat', 'INFO'],
       ['Bot', bot ? '@' + bot : 'VenomMusic Next', 'BOT'],
-      ['Event time', formatIst(event.at), 'CLOCK'],
-    ], palette) + (user ? buttonRow([{ text: 'Open chat', icon: 'GROUP', symbol: '↗', url: 'https://t.me/' + user }], palette) : '');
+    ], palette) + timeQuote(event.at, palette) + (user ? buttonRow([{ text: 'Open chat', icon: 'GROUP', symbol: '↗', url: 'https://t.me/' + user }], palette) : '');
 }
 
 type LoggerClient = Pick<TelegramClient, 'getChat' | 'sendRichMessage' | 'sendText'>;

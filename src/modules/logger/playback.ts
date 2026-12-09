@@ -1,4 +1,3 @@
-import { formatIst } from '../../ui/clock.js';
 import { createHmac, randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -6,7 +5,7 @@ import type { InputPeerLike, TelegramClient } from '@mtcute/node';
 import { bounded } from '../../bot/time.js';
 import type { RoomEvent } from '../../playback/rooms.js';
 import type { EmojiPalette, Icon } from '../../ui/emoji.js';
-import { buttonRow, escape, quote, table, title } from '../../ui/layout.js';
+import { buttonRow, escape, quote, table, timeQuote, title } from '../../ui/layout.js';
 import { trackCoverUrl, type TrackCovers } from '../../ui/track-cover.js';
 import { renderUi } from '../../ui/telegram-rich.js';
 import { linkedTrack, trackUrl } from '../../ui/track-link.js';
@@ -107,10 +106,9 @@ export function playbackLogCard(event: PlaybackEvent, palette: EmojiPalette, now
   if ((event.phase === 'failed' || event.phase === 'interrupted') && event.cause && Object.hasOwn(failureNotes, event.cause))
     timeline.push(['Reason', escape(failureNotes[event.cause]), 'WARN']);
   if (finiteCount(event.startedMs, 600_000)) timeline.push(['Startup time', (event.startedMs / 1_000).toFixed(2) + ' s', 'CLOCK']);
-  timeline.push(['Event time', formatIst(at), 'CLOCK']);
   return title(phases[event.phase], palette, icon) + quote('Playback logger', palette) +
     table(rows, palette, ['Track details', 'Value']) +
-    quote('Playback event', palette, 'CLOCK') + table(timeline, palette, ['Metric', 'Value']);
+    (timeline.length ? quote('Playback event', palette, 'CLOCK') + table(timeline, palette, ['Metric', 'Value']) : '') + timeQuote(at, palette);
 }
 
 /** Keep exact destination and owner bound to the persisted opt-in. */
