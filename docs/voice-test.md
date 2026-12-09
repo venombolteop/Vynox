@@ -15,3 +15,6 @@ Local automated tests exercise the permission and state logic, media fixtures, r
 10. With two queued tracks, test `/loop`, `/shuffle`, `/remove` and `/clearqueue`. Test `/seek 0:20` followed by a native EOF and ensure only one next track starts. Try `/playmode admins` and confirm a member cannot queue a track via a search button opened before the change.
 
 11. Test `/ping` in a group and the bot's DM. Try a group with no Voice Chat or an offline assistant: the bot should explain the failure and remain responsive. Confirm the configured logger receives one startup card with both identities.
+
+12. In the group and bot DM, open `/start`, `/help`, and `/help seek`. Tap Previous/Next, All Topics and Home. Confirm the original card edits in place and a different group member cannot steer that person's menu.
+13. Set `VM_SMART_EMOJI_FILE` and verify premium icons on the start/help buttons, status and startup tables, errors, playback controls and progress. If the catalogue only has one progress glyph, the normal segmented progress bar must remain readable.

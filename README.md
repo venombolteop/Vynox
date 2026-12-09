@@ -1,81 +1,428 @@
-# VenomMusic Next
+import { randomBytes } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { Dispatcher, filters } from '@mtcute/dispatcher';
+import { TelegramClient, html, type Chat, type Message, type User } from '@mtcute/node';
+import { config } from '../config/env.js';
+import { isMusicGroup } from '../config/scope.js';
+import { bounded } from './time.js';
+import { startupAnnouncer } from './startup.js';
+import { Media } from '../media/provider.js';
+import { downloadTelegram, telegramTrack } from '../media/platforms/telegram.js';
+import { Rooms, type PlayView, type Track, type Operation, type VoicePort } from '../playback/rooms.js';
+import { TelegramVoice } from '../voice/telegram.js';
+import { isAdmin, mayControl, commands, parseCommand, seekSeconds } from '../modules/music/access.js';
+import { deployedRevision, markReady, ownerScope, updateCard, Updater } from '../modules/update/controller.js';
+import { Settings } from '../modules/settings/store.js';
+import { currentLyrics } from '../modules/lyrics/view.js';
+import { editableReply, render } from '../ui/telegram-rich.js';
+import { loadEmojiPalette, premiumIcon } from '../ui/emoji.js';
+import { info, playerCard, searchCard } from '../ui/cards.js';
+import { homeCard, helpCard, menuCard, helpTopic, statusCard, type MenuContext } from '../ui/menus.js';
+import { MenuSessions } from '../modules/menu/sessions.js';
 
-A separate TypeScript rebuild of VenomMusic for Telegram Voice Chat. Uses **mtcute for MTProto** and **NTgCalls for native audio**. It does not use the HTTP Bot API or a Python playback worker.
-
-## Test build
-
-| Command | What it does |
-| --- | --- |
-| `/play <song or YouTube link>` | Resolves a track or adds it to the group queue. |
-| `/play sample` | Plays the operator's local test file without an external media API. |
-| `/search <song>` | Gives up to five tracks; the requester can tap a numbered button. |
-| `/play` as a reply | Queues an accessible Telegram audio file or voice note (up to 64 MiB / 12 minutes). |
-| `/vplay <song or YouTube link>` | Prepares a short audio/video clip (up to 3 minutes) for the same Voice Chat. |
-| `/playlist <YouTube playlist>` | Queues up to 15 playable tracks from the first page. |
-| `/now`, `/queue` | Shows an MTProto rich player card or the next ten tracks. |
-| `/pause`, `/resume`, `/skip`, `/stop` | Current requester or group admins; the same controls appear as rich buttons. |
-| `/loop off\|track\|queue` | Sets the loop mode. Manual Skip always moves on. |
-| `/shuffle`, `/remove <position>`, `/clearqueue` | Changes queued tracks without replacing the current track. |
-| `/seek <seconds or m:ss>`, `/reconnect` | Restarts a track at the requested or saved offset. Reconnect is opt-in, not a retry loop. |
-| `/voteskip` | Three unique verified members can vote to skip the current track. |
-| `/settings`, `/playmode open\|admins` | Group admins can restrict new play requests. The setting persists per group. |
-| `/lyrics` | Shows an available lyric response from the existing API. |
-| `/help` | Shows the full command card. |
-
-Each group has an independent, bounded queue. The player advances after a confirmed track-end event. On a connection failure it preserves the interrupted track, its position, and queued tracks in memory. An admin or the track requester may reconnect or skip.
-
-Spotify, Apple Music and SoundCloud track links use public catalogue endpoints. JioSaavn and legacy Resso track links use public page metadata when available. These links open **YouTube match picks**; they do not directly stream from those services or automatically choose a substitute. The requester must pick a match. Redirect-only, private, DRM-protected, and catalogue playlist links are not bypassed or silently substituted. YouTube and Telegram are the playback sources.
-
-## Layout
-
-```text
-src/
-  bot/                Wiring, startup and Telegram handlers
-  config/             Local configuration
-  modules/music/      Music command and permission policy
-  modules/lyrics/     Lyrics command
-  modules/settings/   Persistent per-group request policy
-  playback/           Playback state, queue and generation guards
-  voice/              mtcute ↔ NTgCalls bridge
-  media/              Existing API adapter and bounded FFmpeg preparation
-    platforms/        Telegram media and public catalogue adapters
-  ui/                 Rich cards, tables, quotes and buttons
-  tools/              Local assistant login
-```
-
-## Start on an isolated Linux test host
-
-Install Node.js 24 and FFmpeg. Use a separate test bot and an account you control for the playback assistant. Do not copy either production session.
-
-```sh
-npm ci
-npm test
-npm run smoke:native
-cp .env.example .env
-chmod 600 .env
-# Edit .env locally before the next steps.
-npm run assistant:login
-npm start
-```
-
-Fill in the Telegram application API ID/hash and the Next bot token. All groups are allowed by default; set `VM_ALLOWED_CHAT_IDS` only to restrict the test deployment to specified groups. Add the test bot and test assistant to the test group **before** login so the account can resolve the group. Start a Voice Chat manually and allow the assistant to speak. Do not paste login codes, credentials or session files into chat.
-
-For the first check, point `VM_TEST_AUDIO` at a local audio file and try `/play sample`. For search/playlists/lyrics, configure the existing Venom media API URL and optional key. If only testing local media, clear the API URL. See [the live verification checklist](docs/voice-test.md).
-
-Groups are open by default; the optional allowlist restricts access. `/start`, `/help`, `/ping` and `/status` also work in DMs. Telegram Voice Chat playback still requires the assistant to be a group member. Queue state is in memory; play mode uses local SQLite. This is not a drop-in production replacement. See the [migration coverage list](docs/coverage.md). No production rollout is performed by this repo.
-
-## Owner-only updates
-
-On the isolated systemd deployment, the owner can run `/update` and `/updatestatus` in DM or an allowed test group. Install the [Next-only systemd updater](docs/update.md) once. The bot has no sudo or Git credentials, refuses updates during playback, and never restarts original VenomMusic. Enable the optional automatic checker to update only while idle.
-
-## Premium emoji catalogue
-
-Point `VM_SMART_EMOJI_FILE` at the same JSON format used by PampaRobot, e.g. `{"🎧":{"ids":["5170245200409644210"]}}`. Reuse a local copy readable by the Next bot user; do not commit the catalogue or put it into an image. The Next systemd service uses `ProtectHome=yes`, so use a Next-owned location outside `/home`, e.g. `/var/lib/venommusic-next/smart_emoji_db.json`. If unspecified, the bot also checks for a local `smart_emoji_db.json` in its working directory.
-
-Titles, table fields and buttons prefer matching catalogue icons, then a nearby icon, then an optional manual ID or catalogue fallback. If the catalogue is absent or Telegram rejects a custom emoji, the bot can still send its cards with standard emoji. Telegram permissions and rendering still need a live check.
-
-## Startup logger and troubleshooting
-
-Set `VM_LOGGER_CHAT_ID` to the **same existing negative logger ID**, or leave it unset and reuse your existing `LOGGER_ID` variable in Next's config. The startup card reports the bot and assistant separately. An assistant login failure no longer blocks help or status. Give the Next bot access to that logger; if it cannot resolve a private logger yet, send one ordinary message in that chat so the bot learns its peer.
-
-For playback, the native engine runs in a supervised Node child. Its exit or timeout fails only that playback attempt. Use `/ping` to distinguish bot uptime from assistant readiness. If the previous build is unresponsive, see [manual Next-only recovery](docs/update.md#recover-when-the-bot-cannot-answer).
+process.umask(0o077);
+const cfg = config();
+const { palette: emoji, entries: emojiCount } = await loadEmojiPalette(cfg.emojiFile, cfg.emoji);
+const updater = new Updater(cfg.ownerId, cfg.enableUpdates);
+const revision = await deployedRevision();
+if (!cfg.botToken || !/^\d+:[A-Za-z0-9_-]{25,}$/.test(cfg.botToken)) throw new Error('Set a dedicated VM_BOT_TOKEN.');
+await mkdir(cfg.stateDir, { recursive: true, mode: 0o700 });
+const client = (name: string) => new TelegramClient({ apiId: cfg.apiId, apiHash: cfg.apiHash,
+  storage: join(cfg.stateDir, name + '.session') });
+const tg = client('bot');
+const shutdown = new AbortController();
+const media = new Media(cfg, fetch, track => downloadTelegram(tg, track, shutdown.signal), shutdown.signal);
+const assistant = client('assistant');
+const boot = performance.now();
+const me = await tg.start({ botToken: cfg.botToken }).catch(async () => {
+  await Promise.allSettled([assistant.destroy(), tg.destroy()]);
+  throw new Error('Bot login failed. Verify the dedicated bot token.');
+});
+if (!me.isBot || cfg.botToken.split(':')[0] !== String(me.id)) {
+  await Promise.allSettled([assistant.destroy(), tg.destroy()]);
+  throw new Error('Stored bot session is not for the configured token. Use a fresh state directory.');
+}
+const authorized = await bounded((async () => {
+  await assistant.connect();
+  const account = await assistant.getMe();
+  return account.isBot || account.isDeleted ? null : account;
+})(), 10_000).catch(() => null);
+if (!authorized) void assistant.destroy().catch(() => {});
+const group = (chat: Chat | User): chat is Chat => isMusicGroup(chat, cfg.scope.allows);
+const human = (user: Chat | User): user is User => user.type === 'user' && !user.isBot && !user.isDeleted;
+const send = (m: Message, markup: string, editable = false) => {
+  const peer = m.chat.inputPeer;
+  const groupChat = m.chat.type === 'chat';
+  const threadId = m.chat.type === 'chat' && m.chat.isForum ? m.replyToMessage?.threadId ?? undefined : undefined;
+  const options = (replyTo?: number) => ({
+    ...(replyTo !== undefined ? { replyTo, mustReply: true } : {}), threadId, silent: true,
+    abortSignal: AbortSignal.timeout(8000),
+  });
+  return editableReply({
+    replyTo: groupChat ? m.id : undefined,
+    preferAnchor: groupChat && editable && markup.includes('<tg-emoji'),
+    send: replyTo => bounded(render(markup,
+      content => tg.sendRichMessage(peer, { content, ...options(replyTo) }),
+      text => tg.sendText(peer, text, options(replyTo))), 18000),
+    anchor: async () => (await bounded(tg.sendText(peer, html(premiumIcon('MUSIC', emoji)),
+      { threadId, silent: true, abortSignal: AbortSignal.timeout(2500) }), 2700)).id,
+    clean: id => tg.deleteMessagesById(m.chat.id, [id]),
+  });
+};
+const editPanel = (peer: Chat['inputPeer'], id: number, markup: string) => bounded(render(markup,
+  richMessage => tg.editMessage({ chatId: peer, message: id, richMessage }),
+  text => tg.editMessage({ chatId: peer, message: id, text })), 14000);
+function keepRecent<K, V>(map: Map<K, V>, key: K, value: V, limit = 128) {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > limit) map.delete(map.keys().next().value!);
+}
+const hints = new Map<number, string>();
+const know = (chat: Chat) => {
+  if (chat.username && /^[a-z][a-z0-9_]{2,31}$/i.test(chat.username)) keepRecent(hints, chat.id, '@' + chat.username);
+};
+const announce = startupAnnouncer(tg, cfg.scope.loggerId, me, authorized, cfg.scope.restricted, emoji);
+type Panel = { peer: Chat['inputPeer']; id: number; queue?: boolean };
+const panels = new Map<number, Panel>();
+const revisions = new Map<number, Promise<unknown>>();
+function updatePanel(chatId: number, v: PlayView) {
+  const panel = panels.get(chatId);
+  if (!panel) return;
+  const task = (revisions.get(chatId) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    if (panels.get(chatId) !== panel) return;
+    const newest = rooms.view(chatId);
+    // An older track-end notification must never overwrite a newer song.
+    if (v.run !== newest.run || v.paused !== newest.paused) return;
+    await editPanel(panel.peer, panel.id, playerCard(newest, emoji, panel.queue)).catch(() => {});
+  });
+  revisions.set(chatId, task);
+  void task.finally(() => { if (revisions.get(chatId) === task) revisions.delete(chatId); });
+}
+const settings = new Settings(join(cfg.stateDir, 'groups.sqlite'));
+const unavailable: VoicePort = {
+  async start() { throw new Error('Playback assistant is offline. Authorize it locally, then restart Next.'); },
+  async stop() {}, async pause() { return false; }, async resume() { return false; },
+};
+const rooms = new Rooms(authorized ? new TelegramVoice(assistant, media, undefined, id => hints.get(id)) : unavailable,
+  updatePanel, undefined, cfg.scope.max);
+const menus = new MenuSessions();
+function menuContext(chat: Chat | User, actor: User): MenuContext {
+  const inGroup = group(chat);
+  const view = inGroup ? rooms.view(chat.id) : undefined;
+  return { inGroup, owner: actor.id === cfg.ownerId, botUsername: me.username ?? undefined, assistantOnline: !!authorized,
+    mediaConfigured: !!cfg.mediaBase, queue: view ? { upcoming: view.pending.length, playing: !!view.current,
+      paused: view.paused, interrupted: !!view.interrupted } : undefined };
+}
+async function sendMenu(m: Message, actor: User, action: 'start' | 'help' | 'status', arg: string) {
+  const token = menus.open(m.chat.id, actor.id);
+  const ctx = menuContext(m.chat, actor);
+  const topic = action === 'help' ? helpTopic(arg, ctx.owner) : undefined;
+  const markup = action === 'start' ? homeCard(ctx, emoji, token) :
+    action === 'status' ? statusCard(ctx, emoji, token) : helpCard(emoji, ctx, token, topic, !!arg && !topic);
+  try { menus.bind(token, (await send(m, markup, true)).id); }
+  catch { menus.discard(token); console.warn('A music menu could not be delivered.'); }
+}
+const progress = setInterval(() => {
+  for (const [chat, panel] of panels) {
+    const current = rooms.view(chat);
+    if (current.current && !current.paused && !panel.queue && !revisions.has(chat)) updatePanel(chat, current);
+  }
+}, 15_000);
+progress.unref();
+const dispatcher = Dispatcher.for(tg);
+const busy = new Set<number>();
+const busyLimit = 16;
+const blocked = (chatId: number) => busy.has(chatId) || busy.size >= busyLimit;
+let requestingUpdate = false;
+const autoUpdate = cfg.autoUpdate && authorized && revision ? setInterval(() => {
+  if (requestingUpdate || busy.size || rooms.occupied() || shutdown.signal.aborted) return;
+  requestingUpdate = true;
+  void updater.autoRequest(revision, () => busy.size > 0 || rooms.occupied() || shutdown.signal.aborted)
+    .then(state => { if (state === 'queued') console.log('Automatic Next update queued while idle.'); })
+    .catch(() => console.warn('Automatic Next update check failed.'))
+    .finally(() => { requestingUpdate = false; });
+}, 60_000) : undefined;
+autoUpdate?.unref();
+type Selection = { group: number; actor: number; messageId?: number; tracks: Track[]; expires: number };
+const selections = new Map<string, Selection>();
+const expire = () => {
+  for (const [key, value] of selections) if (value.expires <= Date.now()) selections.delete(key);
+  if (selections.size >= 64) selections.delete(selections.keys().next().value!);
+};
+const trackFor = (u: User, track: Track) => ({ ...track, requestedBy: u.id, label: u.displayName.slice(0, 80) });
+const add = (chat: number, u: User, tracks: Track[]) => rooms.enqueueMany(chat, tracks.map(t => trackFor(u, t)));
+const isControl = (op: string): op is Operation => ['pause', 'resume', 'skip', 'stop'].includes(op);
+async function handle(m: Message, chat: Chat, actor: User, name: typeof commands[number], args: string) {
+  const status = async (heading: string, body: string) => { await send(m, info(heading, body, emoji)); };
+  if (name === 'ping') { await status('Bot online', 'Uptime ' + Math.floor((performance.now() - boot) / 1_000) +
+    's. Playback assistant: ' + (authorized ? 'online.' : 'offline.')); return; }
+  if (name === 'settings' || name === 'playmode') {
+    if (name === 'playmode' && args) {
+      const mode = args.toLowerCase();
+      if (mode !== 'open' && mode !== 'admins') { await status('Playback settings', 'Use /playmode open or /playmode admins.'); return; }
+      if (!await isAdmin(tg, actor, chat)) { await status('Playback settings', 'Only a verified group admin can change who starts tracks.'); return; }
+      settings.setMode(chat.id, mode);
+    }
+    await status('Playback settings', settings.mode(chat.id) === 'admins' ?
+      'Only admins can queue new tracks. Use /playmode open to let members queue.' :
+      'Members can queue new tracks. Use /playmode admins to restrict new requests.');
+    return;
+  }
+  if (name === 'lyrics') { await send(m, await currentLyrics(media, rooms.view(chat.id), emoji)); return; }
+  if (name === 'now' || name === 'queue') {
+    const sent = await send(m, playerCard(rooms.view(chat.id), emoji, name === 'queue'), true);
+    if (name === 'now' && rooms.view(chat.id).current) keepRecent(panels, chat.id, { peer: chat.inputPeer, id: sent.id });
+    return;
+  }
+  if (name === 'voteskip') {
+    const live = rooms.view(chat.id);
+    if (!live.current || !live.run) { await status('Skip vote', 'Nothing is playing.'); return; }
+    const member = await bounded(tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }), 8000).catch(() => null);
+    if (!member || !['member', 'admin', 'creator'].includes(member.status)) {
+      await status('Skip vote', 'Only verified group members can vote.'); return;
+    }
+    const result = await rooms.vote(chat.id, actor.id, live.run);
+    if (!result) { await status('Skip vote', 'The track changed before the vote could be counted.'); return; }
+    await status('Skip vote', result.skipped ? '3 / 3 votes. Track skipped.' : result.count + ' / 3 unique votes.');
+    return;
+  }
+  if (name === 'loop' || name === 'shuffle' || name === 'remove' || name === 'clearqueue' ||
+      name === 'seek' || name === 'reconnect') {
+    const live = rooms.view(chat.id);
+    const owner = live.current?.requestedBy ?? live.interrupted?.requestedBy ?? -1;
+    if (!await mayControl(tg, actor, chat, owner)) {
+      await status('Playback controls', 'Only an admin or the current track requester can do that.'); return;
+    }
+    if (blocked(chat.id)) { await status('Playback controls', 'A music action is already in progress.'); return; }
+    busy.add(chat.id);
+    try {
+      let ok = false;
+      if (name === 'seek') {
+        const position = seekSeconds(args);
+        if (position === undefined) { await status('Seek', 'Use /seek 45 or /seek 1:30.'); return; }
+        ok = !!live.run && await rooms.seek(chat.id, position, live.run);
+      } else if (name === 'reconnect') {
+        ok = !!live.interrupted && await rooms.reconnect(chat.id, live.interrupted);
+      } else if (name === 'loop') {
+        if (args !== 'off' && args !== 'track' && args !== 'queue') {
+          await status('Loop', 'Active mode: ' + live.loop + '. Use /loop off|track|queue.'); return;
+        }
+        ok = await rooms.change(chat.id, { type: 'loop', mode: args }, live.run ?? null);
+      } else if (name === 'remove') {
+        if (!/^[1-9][0-9]?$/.test(args)) { await status('Remove from queue', 'Use /remove <position from /queue>.'); return; }
+        ok = await rooms.change(chat.id, { type: 'remove', index: Number(args) }, live.run ?? null);
+      } else {
+        if (args) { await status('Queue controls', 'Use /' + name + ' without arguments.'); return; }
+        ok = await rooms.change(chat.id, { type: name === 'shuffle' ? 'shuffle' : 'clear' }, live.run ?? null);
+      }
+      await status('Playback controls', ok ? 'Applied: /' + name + '.' : 'That action is not available for the current queue or playback position.');
+    } catch {
+      await status('Playback not restored', 'Check that Voice Chat is open and the assistant can speak. The pending queue was kept.');
+    } finally { busy.delete(chat.id); }
+    return;
+  }
+  if (isControl(name)) {
+    const existing = rooms.view(chat.id);
+    if (!await mayControl(tg, actor, chat, existing.current?.requestedBy ?? existing.interrupted?.requestedBy ?? -1)) {
+      await status('Playback controls', 'Only an admin or the current track requester can do that.'); return;
+    }
+    if (!await rooms.control(chat.id, name, existing.run ?? null)) { await status('Playback controls', 'That action is not available now.'); return; }
+    if (!panels.has(chat.id)) await send(m, playerCard(rooms.view(chat.id), emoji));
+    return;
+  }
+  if (requestingUpdate || await updater.waiting() || requestingUpdate) {
+    await status('Update pending', 'Wait for the host update before queuing more music.'); return;
+  }
+  if (name !== 'search' && settings.mode(chat.id) === 'admins' && !await isAdmin(tg, actor, chat)) {
+    await status('Admin play mode', 'Only group admins can start or queue new tracks.'); return;
+  }
+  if (!args && !(name === 'play' && m.replyToMessage)) {
+    await status('Play music', 'Use /play <song>, /search <song>, /playlist <link>, or reply with /play to Telegram audio.'); return;
+  }
+  if (requestingUpdate || await updater.waiting() || requestingUpdate) {
+    await status('Update pending', 'Wait for the host update before queuing more music.'); return;
+  }
+  if (blocked(chat.id)) { await status('One request at a time', 'A music request is already being prepared.'); return; }
+  busy.add(chat.id);
+  try {
+    const note = await send(m, info('Working on your request',
+      name === 'search' ? 'Searching for matching tracks…' : 'Checking the requested source…', emoji), true);
+    const show = (markup: string) => editPanel(chat.inputPeer, note.id, markup);
+    let result: Awaited<ReturnType<Media['candidates']>>;
+    try {
+      result = name === 'playlist' ? { tracks: await media.playlist(args) } :
+        !args ? { tracks: [await telegramTrack(tg, m)] } : await media.candidates(args);
+    } catch (error) {
+      const problem = error instanceof Error ? error.message : '';
+      const detail = /^(?:Use |Give |Reply to |Protected audio|Media API|Spotify did not|Apple Music did not|SoundCloud did not|JioSaavn did not|Resso did not)/.test(problem)
+        ? problem : 'This source could not be read. Try a song name or a supported audio file.';
+      await show(info('Source unavailable', detail, emoji)); return;
+    }
+    const { catalog } = result;
+    const tracks: Track[] = name === 'vplay' ? result.tracks.flatMap(t =>
+      t.source === 'api' && t.seconds && t.seconds <= 180 ? [{ ...t, video: true }] : []) : result.tracks;
+    if (!tracks.length) { await show(info('No tracks found', name === 'vplay' ? 'Try a YouTube video up to three minutes long.' : 'Try a different song or playlist.', emoji)); return; }
+    if (name === 'search' || catalog) {
+      expire();
+      const token = randomBytes(8).toString('hex');
+      const entry: Selection = { actor: actor.id, group: chat.id, tracks, expires: Date.now() + 120_000 };
+      selections.set(token, entry);
+      try { entry.messageId = note.id; await show(searchCard(tracks, token, emoji, catalog ? catalog.platform + ' · ' + catalog.title : undefined)); }
+      catch (error) { selections.delete(token); throw error; }
+    } else {
+      const before = rooms.view(chat.id);
+      const loading = note;
+      // Best-effort update of the existing card; it should not throttle playback.
+      await show(info(before.current || before.interrupted ? 'Adding to queue' : 'Preparing playback',
+        name === 'playlist' ? tracks.length + ' playable tracks' : tracks[0]!.title, emoji)).catch(() => {});
+      let v: PlayView;
+      try { v = await add(chat.id, actor, name === 'playlist' ? tracks : tracks.slice(0, 1)); }
+      catch (error) {
+        await editPanel(chat.inputPeer, loading.id, info('Playback unavailable', error instanceof Error ? error.message : 'Try again.', emoji))
+          .catch(() => console.warn('Playback failure card could not be edited.'));
+        return;
+      }
+      const markup = playerCard(v, emoji, !!(before.current || before.interrupted));
+      await editPanel(chat.inputPeer, loading.id, markup);
+      if (!before.current && !before.interrupted) keepRecent(panels, chat.id, { peer: chat.inputPeer, id: loading.id });
+      else updatePanel(chat.id, v);
+    }
+  } finally { busy.delete(chat.id); }
+}
+dispatcher.onNewMessage(filters.command(['update', 'updatestatus']), m => {
+  const scope = ownerScope(m, cfg.scope.allows);
+  if (!updater.isOwner(scope)) return;
+  const match = /^\/(update|updatestatus)(?:@([a-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(m.text.trim());
+  if (!match || (match[2] && match[2].toLowerCase() !== me.username?.toLowerCase())) return;
+  const args = match[3] ?? '';
+  void (async () => {
+    if (match[1]?.toLowerCase() === 'updatestatus') {
+      const state = await updater.status(scope, revision, args);
+      if (state) await send(m, info('VenomMusic Next update', state, emoji));
+      return;
+    }
+    if (requestingUpdate) { await send(m, updateCard('busy', emoji)); return; }
+    requestingUpdate = true;
+    try {
+      const state = await updater.request(scope, args, () => busy.size > 0 || rooms.occupied());
+      if (state) await send(m, updateCard(state, emoji));
+    } finally { requestingUpdate = false; }
+  })().catch(() => console.error('Update command response could not be delivered.'));
+});
+dispatcher.onNewMessage(m => {
+  if (m.chat.type === 'chat' && m.chat.id === cfg.scope.loggerId) {
+    void announce({ id: m.chat.id, peer: m.chat.inputPeer });
+  }
+}, -1);
+dispatcher.onNewMessage(filters.command([...commands]), m => {
+  const chat = m.chat, actor = m.sender;
+  if (m.isOutgoing || !human(actor)) return;
+  const parsed = parseCommand(m.text, me.username ?? undefined);
+  if (!parsed) return;
+  const dm = chat.type === 'user' && chat.id === actor.id;
+  if (!dm && !group(chat)) return;
+  if (parsed.name === 'start' || parsed.name === 'help' || parsed.name === 'status') {
+    void sendMenu(m, actor, parsed.name, parsed.args);
+    return;
+  }
+  if (!group(chat)) {
+    const card = parsed.name === 'ping' ? info('Bot online', 'Playback assistant: ' + (authorized ? 'online.' : 'offline.'), emoji) :
+      info('Voice Chat', 'Add the bot and playback assistant to a Telegram group, then run music commands there.', emoji);
+    void send(m, card).catch(() => console.warn('A DM reply could not be delivered.'));
+    return;
+  }
+  know(chat);
+  void handle(m, chat, actor, parsed.name, parsed.args).catch(() =>
+    send(m, info('Request not completed', 'Check /now before retrying.', emoji)).catch(() => {
+      console.warn('A group command failed and its error card could not be delivered.');
+    }));
+});
+dispatcher.onCallbackQuery(query => { void (async () => {
+  const chat = query.chat, actor = query.user, data = query.dataStr ?? '';
+  const dm = chat.type === 'user' && chat.id === actor.id;
+  if (!human(actor) || (!dm && !group(chat))) return;
+  const edit = (content: string) => bounded(render(content, richMessage => query.editMessage({ richMessage }), text => query.editMessage({ text })), 14000);
+  const answer = (text?: string) => bounded(query.answer(text ? { text } : undefined), 4000).catch(() => {});
+  if (data.startsWith('vmnav:')) {
+    const ctx = menuContext(chat, actor);
+    const selected = menus.claim(data, { chat: chat.id, actor: actor.id, message: query.messageId, owner: ctx.owner });
+    if (!selected) { await answer('This menu expired, is busy, or belongs to someone else. Open /help.'); return; }
+    try { await answer(); await edit(menuCard(selected.page, ctx, emoji, selected.token)); }
+    finally { selected.release(); }
+    return;
+  }
+  if (!group(chat)) return;
+  know(chat);
+  const pick = /^vmselect:([a-f0-9]{16}):([0-4])$/.exec(data);
+  if (pick) {
+    const entry = selections.get(pick[1]!);
+    const track = entry?.tracks[Number(pick[2])];
+    if (!entry || !track || entry.group !== chat.id || entry.messageId !== query.messageId ||
+        entry.actor !== actor.id || entry.expires <= Date.now()) { await answer('This selection is not available to you.'); return; }
+    if (settings.mode(chat.id) === 'admins' && !await isAdmin(tg, actor, chat)) {
+      await answer('Only group admins can queue tracks.'); return;
+    }
+    if (selections.get(pick[1]!) !== entry || entry.expires <= Date.now()) {
+      await answer('This selection expired.'); return;
+    }
+    if (requestingUpdate || await updater.waiting() || requestingUpdate) { await answer('The host update is pending.'); return; }
+    if (selections.get(pick[1]!) !== entry || entry.expires <= Date.now()) { await answer('This selection expired.'); return; }
+    if (blocked(chat.id)) { await answer('Another request is loading.'); return; }
+    busy.add(chat.id); selections.delete(pick[1]!);
+    await answer('Adding track…');
+    try {
+      const before = rooms.view(chat.id);
+      const v = await add(chat.id, actor, [track]);
+      if (!before.current && !before.interrupted) keepRecent(panels, chat.id, { peer: chat.inputPeer, id: query.messageId });
+      await edit(playerCard(v, emoji, !!(before.current || before.interrupted))).catch(() => {});
+      if (before.current) updatePanel(chat.id, v);
+    } catch {
+      await edit(info('Playback unavailable', 'Check /now, the media API and Voice Chat before retrying.', emoji)).catch(() => {});
+    } finally { busy.delete(chat.id); }
+    return;
+  }
+  const match = /^vm:([a-f0-9]{16}):(queue|now|pause|resume|skip|stop)$/.exec(data);
+  const existing = rooms.view(chat.id);
+  if (!match || existing.run !== match[1] || !existing.current) { await answer('This player is no longer active.'); return; }
+  const op = match[2]!;
+  if (!isControl(op)) {
+    const panel = panels.get(chat.id);
+    if (panel?.id === query.messageId) panel.queue = op === 'queue';
+    await answer();
+    await edit(playerCard(existing, emoji, op === 'queue')).catch(() => {});
+    return;
+  }
+  if (!await mayControl(tg, actor, chat, existing.current.requestedBy)) { await answer('Only admins or the requester can control this track.'); return; }
+  if (blocked(chat.id)) { await answer('One music action at a time.'); return; }
+  busy.add(chat.id);
+  await answer();
+  try {
+    if (await rooms.control(chat.id, op, match[1]) && panels.get(chat.id)?.id !== query.messageId)
+      await edit(playerCard(rooms.view(chat.id), emoji)).catch(() => {});
+  } catch { await edit(info('Control not completed', 'Use /now to check the current stream.', emoji)).catch(() => {}); }
+  finally { busy.delete(chat.id); }
+})().catch(() => console.warn('A playback button could not be processed.')); });
+dispatcher.onError(() => { console.error('A Telegram update could not be processed.'); return true; });
+if (revision && authorized) {
+  // Acknowledge this exact process only after bot/assistant authorization
+  // and handler installation. An old PID cannot satisfy host verification.
+  try { await markReady(cfg.stateDir, revision); }
+  catch {
+    await Promise.allSettled([tg.destroy(), assistant.destroy()]);
+    throw new Error('Could not write managed release readiness.');
+  }
+}
+console.log(`VenomMusic Next bot ready. Assistant: ${authorized ? 'online' : 'offline'}. Premium catalogue entries: ${emojiCount}.`);
+void announce();
+async function close() {
+  if (shutdown.signal.aborted) return;
+  shutdown.abort();
+  clearInterval(progress);
+  clearInterval(autoUpdate);
+  await rooms.close();
+  settings.close();
+  await Promise.allSettled([tg.destroy(), assistant.destroy()]);
+}
+process.once('SIGTERM', () => { void close(); });
+process.once('SIGINT', () => { void close(); });

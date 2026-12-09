@@ -30,3 +30,29 @@ export async function render<T>(content: string, emit: (c: ReturnType<typeof ric
     throw error;
   }
 }
+
+/** Match PampaRobot's temporary premium anchor for editable group cards. */
+export async function editableReply<T>(options: {
+  replyTo?: number; preferAnchor: boolean;
+  send(replyTo?: number): Promise<T>;
+  anchor(): Promise<number>;
+  clean(id: number): Promise<unknown>;
+}) {
+  let target = options.replyTo;
+  let anchor: number | undefined;
+  if (target !== undefined && options.preferAnchor) {
+    // The anchor is separate from the card. A loss of the anchor must not
+    // prevent the actual bot reply, and DM replies never need one.
+    anchor = await options.anchor().catch(() => undefined);
+    if (anchor !== undefined) target = anchor;
+  }
+  try {
+    try { return await options.send(target); }
+    catch (error) {
+      if (target === undefined || !missingReply(error)) throw error;
+      return await options.send(undefined);
+    }
+  } finally {
+    if (anchor !== undefined) void options.clean(anchor).catch(() => {});
+  }
+}

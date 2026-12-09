@@ -5,6 +5,9 @@ import { resolve } from 'node:path';
 export const standard = {
   MUSIC: '🎧', PAUSE: '⏸', PLAY: '▶️', SKIP: '⏭', STOP: '⏹', QUEUE: '📋',
   USER: '👤', CLOCK: '⏳', LYRICS: '🎙', UPDATE: '🔄', VOTES: '🗳',
+  HOME: '🏠', HELP: '📖', GROUP: '👥', BOT: '🤖', SOURCE: '🎼', SEARCH: '🔎', SETTINGS: '⚙️',
+  BACK: '⬅️', NEXT: '➡️', STATUS: '📊', INFO: 'ℹ️', OK: '✅', WARN: '⚠️', ERROR: '❌',
+  PROGRESS_ON: '🟩', PROGRESS_OFF: '⬛',
 } as const;
 export type Icon = keyof typeof standard;
 type Entry = Readonly<{ glyph: string; id: string }>;
@@ -13,6 +16,9 @@ const aliases: Partial<Record<Icon, readonly string[]>> = {
   MUSIC: ['🎵', '🎶', '🎼'], PAUSE: ['⏯', '⏸️'], PLAY: ['⏯', '🎵'], SKIP: ['⏩', '⏭️'],
   STOP: ['🛑', '⏹️'], QUEUE: ['📜', '📝', '📑'], USER: ['👥', '🪪'], CLOCK: ['🕒', '⏱'],
   LYRICS: ['🎤', '📝'], UPDATE: ['⬆️', '♻️', '⚙️'], VOTES: ['✅', '☑️'],
+  HOME: ['🏡', '🏘️'], HELP: ['📚', '❓'], GROUP: ['👤', '🫂'], BOT: ['💻', '⚡'],
+  SOURCE: ['🎶', '🎧'], SEARCH: ['🔍', '🧭'], SETTINGS: ['🔧', '🛠'], BACK: ['◀️', '🔙'], NEXT: ['▶️', '⏩'],
+  STATUS: ['💻', '📈'], INFO: ['✨', '🔹'], OK: ['☑️', '✔️'], WARN: ['❗', '🚨'], ERROR: ['🚫', '⛔'],
 };
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 const key = (glyph: string) => glyph.replace(/[\ufe0e\ufe0f]/g, '');
@@ -42,7 +48,7 @@ export function makePalette(raw: unknown, explicit: EmojiPalette = {}): { palett
     const exact = db.get(key(standard[role]));
     const nearby = aliases[role]?.map(glyph => db.get(key(glyph))).find(Boolean);
     const manual = explicit[role];
-    const selected = exact ?? nearby ?? (validEmojiId(manual) ? manual : stable);
+    const selected = exact ?? nearby ?? (validEmojiId(manual) ? manual : role.startsWith('PROGRESS_') ? undefined : stable);
     if (selected) palette[role] = selected;
   }
   return { entries: db.size, palette: Object.freeze(palette) };
@@ -69,4 +75,15 @@ export function premiumIcon(role: Icon, palette: EmojiPalette = {}) {
   }
   const glyph = standard[role];
   return validEmojiId(chosen) ? `<tg-emoji emoji-id="${chosen}">${glyph}</tg-emoji>` : glyph;
+}
+
+/** A progress bar must not use the same fallback emoji for filled and empty cells. */
+export function progressIcons(filled: number, palette: EmojiPalette) {
+  const on = palette.PROGRESS_ON, off = palette.PROGRESS_OFF;
+  const idOf = (v: typeof on) => typeof v === 'object' ? v.id : v;
+  const a = idOf(on), b = idOf(off);
+  const count = Math.min(10, Math.max(0, Math.round(filled)));
+  return validEmojiId(a) && validEmojiId(b) && a !== b ?
+    premiumIcon('PROGRESS_ON', palette).repeat(count) + premiumIcon('PROGRESS_OFF', palette).repeat(10 - count) :
+    '▰'.repeat(count) + '▱'.repeat(10 - count);
 }
