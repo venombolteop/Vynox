@@ -49,6 +49,16 @@ export function searchCard(tracks: { title: string; artist?: string; seconds?: n
 }
 export const helpCard = (ids: Emoji) => title('VenomMusic Next', ids) + cite('Telegram Voice Chat · test build') +
   table([['Start', '/play &lt;song or link&gt; · /vplay &lt;clip&gt;'], ['Find', '/search &lt;song&gt;'], ['Playlist', '/playlist &lt;YouTube list&gt;'],
-    ['Player', '/now · /queue'], ['Controls', '/pause · /resume · /skip · /stop'], ['Queue tools', '/shuffle · /remove · /clearqueue · /loop'], ['Recovery', '/seek · /reconnect'],
+    ['Player', '/now · /queue · /status'], ['Controls', '/pause · /resume · /skip · /stop'], ['Queue tools', '/shuffle · /remove · /clearqueue · /loop'], ['Recovery', '/seek · /reconnect'],
     ['Skip vote', '/voteskip'], ['Lyrics', '/lyrics'], ['Group settings', '/settings · /playmode']], ids) +
   cite('Admins and the current track requester can control playback.');
+
+export function startupCard(bot: string | undefined, assistant: string | undefined,
+  assistantOnline: boolean, restricted: boolean, ids: Emoji = {}) {
+  const handle = (value: string | undefined) => value && /^[a-z][a-z0-9_]{2,31}$/i.test(value) ?
+    `<a href="https://t.me/${value}">@${value}</a>` : 'No public username';
+  return title('VenomMusic Next · Startup', ids) + cite('Bot and playback assistant') +
+    table([['Bot', 'Online · ' + handle(bot)], ['Assistant', assistantOnline ? 'Online · ' + handle(assistant) : 'Offline · local login required'],
+      ['Chat access', restricted ? 'Only configured groups' : 'All groups where the bot is a member'],
+      ['Music', assistantOnline ? 'Voice Chat client ready' : 'Unavailable until the assistant logs in']], ids);
+}

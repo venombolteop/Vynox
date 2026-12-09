@@ -12,9 +12,9 @@ try {
   if (account.isBot) throw new Error('Assistant must be your dedicated test user account, not a bot.');
   // Cache just enough peer references inside the new assistant's local session.
   let found = 0;
-  for await (const d of assistant.iterDialogs({ limit: 80 })) {
-    if (cfg.chats.has(d.peer.id)) found++;
-    if (found === cfg.chats.size) break;
+  if (cfg.scope.warmChats.size) for await (const d of assistant.iterDialogs({ limit: 80 })) {
+    if (cfg.scope.warmChats.has(d.peer.id)) found++;
+    if (found === cfg.scope.warmChats.size) break;
   }
   console.log('Local test assistant authorized. Test groups found: ' + found);
 } finally { await assistant.destroy(); }

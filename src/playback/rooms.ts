@@ -19,9 +19,10 @@ export type Change = { type: 'loop'; mode: Loop } | { type: 'shuffle' | 'clear' 
 export class Rooms {
   private readonly rooms = new Map<number, Session>();
   private readonly work = new Map<number, Promise<unknown>>();
+  private readonly slots = new Set<number>();
   private closing = false;
   constructor(private readonly voice: VoicePort, private readonly changed: (id: number, view: PlayView) => void = () => {},
-    private readonly now = () => performance.now()) {}
+    private readonly now = () => performance.now(), private readonly maxGroups = 16) {}
   private room(id: number) {
     let r = this.rooms.get(id);
     if (!r) {
@@ -50,6 +51,12 @@ export class Rooms {
   enqueueMany(id: number, tracks: readonly Request[]) {
     return this.serial(id, async () => {
       if (this.closing) throw new Error('Player is shutting down.');
+      if (!this.rooms.has(id) && this.rooms.size >= 128) {
+        for (const key of this.rooms.keys()) {
+          if (!this.slots.has(key) && !this.work.has(key)) { this.rooms.delete(key); break; }
+        }
+        if (this.rooms.size >= 128) throw new Error('Player is busy. Try again shortly.');
+      }
       const r = this.room(id);
       if (!tracks.length || r.pending.length + tracks.length > (r.current && r.loop === 'queue' ? 29 : 30)) throw new Error('This would exceed the 30-track queue.');
       r.pending.push(...tracks);
@@ -65,7 +72,7 @@ export class Rooms {
       if (this.closing || !r || (expectedRun !== undefined && r.run !== (expectedRun ?? undefined)) || (!r.current && op !== 'stop' && op !== 'skip')) return false;
       if (op === 'stop') {
         r.run = undefined; this.rooms.delete(id);
-        await this.voice.stop(id);
+        try { await this.voice.stop(id); } finally { this.slots.delete(id); }
       } else if (op === 'skip') {
         if (!r.current && !r.interrupted && !r.pending.length) return false;
         r.interrupted = undefined;
@@ -143,7 +150,9 @@ export class Rooms {
   private async retire(id: number, r: Session) {
     const playing = !!r.current;
     r.run = undefined; r.current = undefined; r.paused = false; r.elapsed = 0; r.voters.clear();
-    if (playing) await this.voice.stop(id);
+    if (playing) {
+      try { await this.voice.stop(id); } finally { this.slots.delete(id); }
+    }
   }
   private async next(id: number, r: Session, initial: boolean, fromLoop?: Request) {
     await this.retire(id, r);
@@ -154,6 +163,11 @@ export class Rooms {
     catch (error) { if (initial) throw error; }
   }
   private async begin(id: number, r: Session, track: Request, offset: number, paused: boolean) {
+    if (!this.slots.has(id) && this.slots.size >= this.maxGroups) {
+      r.interrupted = { track, offset, paused };
+      throw new Error('All playback slots are busy. Use /reconnect when a group finishes.');
+    }
+    this.slots.add(id);
     const key = randomUUID().replaceAll('-', '').slice(0, 16);
     r.run = key;
     try {
@@ -179,7 +193,7 @@ export class Rooms {
     } catch (error) {
       r.run = undefined; r.current = undefined; r.paused = false;
       r.interrupted = { track, offset, paused }; r.failed = true;
-      await this.voice.stop(id);
+      try { await this.voice.stop(id); } finally { this.slots.delete(id); }
       throw error;
     }
   }
@@ -189,7 +203,8 @@ export class Rooms {
   async close() {
     this.closing = true;
     await Promise.allSettled([...this.rooms].map(([id, r]) => this.serial(id, async () => {
-      r.run = undefined; this.rooms.delete(id); await this.voice.stop(id);
+      r.run = undefined; this.rooms.delete(id);
+      try { await this.voice.stop(id); } finally { this.slots.delete(id); }
     })));
   }
 }

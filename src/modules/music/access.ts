@@ -1,6 +1,7 @@
+import { bounded } from '../../bot/time.js';
 import type { Chat, TelegramClient, User } from '@mtcute/node';
 
-export const commands = ['start', 'help', 'play', 'vplay', 'playlist', 'search', 'queue', 'now', 'pause', 'resume', 'skip', 'stop', 'lyrics', 'seek', 'reconnect', 'loop', 'shuffle', 'remove', 'clearqueue', 'voteskip', 'settings', 'playmode'] as const;
+export const commands = ['start', 'help', 'ping', 'status', 'play', 'vplay', 'playlist', 'search', 'queue', 'now', 'pause', 'resume', 'skip', 'stop', 'lyrics', 'seek', 'reconnect', 'loop', 'shuffle', 'remove', 'clearqueue', 'voteskip', 'settings', 'playmode'] as const;
 export function parseCommand(value: string | Uint8Array, username?: string) {
   if (typeof value !== 'string') return null;
   const m = /^\/([a-z]+)(?:@([a-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(value.trim());
@@ -11,7 +12,7 @@ export function parseCommand(value: string | Uint8Array, username?: string) {
 }
 export async function isAdmin(tg: Pick<TelegramClient, 'getChatMember'>, actor: User, chat: Chat) {
   if (actor.isBot || actor.isDeleted) return false;
-  const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }).catch(() => null);
+  const member = await bounded(tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }), 8000).catch(() => null);
   return member?.status === 'creator' || member?.status === 'admin';
 }
 

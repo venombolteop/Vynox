@@ -35,7 +35,7 @@ Install Node.js 24, Git, FFmpeg, Bash, util-linux, OpenSSH client and systemd. T
    sudo systemctl daemon-reload
    ```
 
-4. **First deployment only:** create `/etc/venommusic-next.env` from `.env.example` and fill it in locally. Use the test bot token, test assistant, test chat IDs, and your numeric Telegram user ID in `VM_OWNER_ID`. Set `VM_ENABLE_UPDATES=1` and `VM_STATE_DIR=/var/lib/venommusic-next`. Never overwrite a working config or share secrets. Limit access with `sudo chown root:venom-next /etc/venommusic-next.env && sudo chmod 0640 /etc/venommusic-next.env`.
+4. **First deployment only:** create `/etc/venommusic-next.env` from `.env.example` and fill it in locally. Use the test bot token, test assistant, optional test chat IDs in `VM_ALLOWED_CHAT_IDS`, and your numeric Telegram user ID in `VM_OWNER_ID`. Set `VM_ENABLE_UPDATES=1` and `VM_STATE_DIR=/var/lib/venommusic-next`. Never overwrite a working config or share secrets. Limit access with `sudo chown root:venom-next /etc/venommusic-next.env && sudo chmod 0640 /etc/venommusic-next.env`.
 
 5. **First deployment only:** build, then log in as the test assistant locally on the VPS. The update service will activate the verified release after this login. Add the test assistant to the test group before authorizing it.
 
@@ -64,3 +64,21 @@ sudo journalctl -u venommusic-next-update.service -n 60 --no-pager
 ```
 
 Keep the previous release until live testing is complete. The installer does not delete old builds automatically; review disk space periodically and remove only known inactive release directories by verified revision, never the runtime state directory. Update helper or unit changes require a fresh manual install of those root-owned files.
+
+## Recover when the bot cannot answer
+
+On a host that already has the Next-only watcher installed and running, use the same request marker from the VPS console. This can restart **Next** without waiting for `/update` in Telegram. Use it only when no one is using Next playback.
+
+```sh
+sudo -u venom-next bash -c 'umask 077; set -o noclobber; : > /var/lib/venommusic-next-update/queue/request'
+sudo journalctl -u venommusic-next-update.service -n 50 --no-pager
+```
+
+If you run a standalone checkout instead, update that clean **VenomMusic-Next** checkout, build it, and restart only that test process. Never copy the bot or assistant session into the repository.
+
+If `/play` still fails after upgrading, collect the service status and recent Next logs (not your `.env`, session file, or login codes):
+
+```sh
+sudo systemctl status venommusic-next.service --no-pager
+sudo journalctl -u venommusic-next.service -n 60 --no-pager
+```

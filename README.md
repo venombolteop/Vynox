@@ -58,11 +58,11 @@ npm run assistant:login
 npm start
 ```
 
-Fill in the Telegram application API ID/hash, test bot token, and allowed test group IDs. Add the test bot and test assistant to the test group **before** login so the account can resolve the group. Start a Voice Chat manually and allow the assistant to speak. Do not paste login codes, credentials or session files into chat.
+Fill in the Telegram application API ID/hash and the Next bot token. All groups are allowed by default; set `VM_ALLOWED_CHAT_IDS` only to restrict the test deployment to specified groups. Add the test bot and test assistant to the test group **before** login so the account can resolve the group. Start a Voice Chat manually and allow the assistant to speak. Do not paste login codes, credentials or session files into chat.
 
 For the first check, point `VM_TEST_AUDIO` at a local audio file and try `/play sample`. For search/playlists/lyrics, configure the existing Venom media API URL and optional key. If only testing local media, clear the API URL. See [the live verification checklist](docs/voice-test.md).
 
-Only allowlisted groups are handled. Queue state is in memory; play mode uses local SQLite. This is not a drop-in production replacement. See the [migration coverage list](docs/coverage.md). No production rollout is performed by this repo.
+Groups are open by default; the optional allowlist restricts access. `/start`, `/help`, `/ping` and `/status` also work in DMs. Telegram Voice Chat playback still requires the assistant to be a group member. Queue state is in memory; play mode uses local SQLite. This is not a drop-in production replacement. See the [migration coverage list](docs/coverage.md). No production rollout is performed by this repo.
 
 ## Owner-only updates
 
@@ -73,3 +73,9 @@ On the isolated systemd deployment, the owner can run `/update` and `/updatestat
 Point `VM_SMART_EMOJI_FILE` at the same JSON format used by PampaRobot, e.g. `{"🎧":{"ids":["5170245200409644210"]}}`. Reuse a local copy readable by the Next bot user; do not commit the catalogue or put it into an image. The Next systemd service uses `ProtectHome=yes`, so use a Next-owned location outside `/home`, e.g. `/var/lib/venommusic-next/smart_emoji_db.json`. If unspecified, the bot also checks for a local `smart_emoji_db.json` in its working directory.
 
 Titles, table fields and buttons prefer matching catalogue icons, then a nearby icon, then an optional manual ID or catalogue fallback. If the catalogue is absent or Telegram rejects a custom emoji, the bot can still send its cards with standard emoji. Telegram permissions and rendering still need a live check.
+
+## Startup logger and troubleshooting
+
+Set `VM_LOGGER_CHAT_ID` to the **same existing negative logger ID**, or leave it unset and reuse your existing `LOGGER_ID` variable in Next's config. The startup card reports the bot and assistant separately. An assistant login failure no longer blocks help or status. Give the Next bot access to that logger; if it cannot resolve a private logger yet, send one ordinary message in that chat so the bot learns its peer.
+
+For playback, the native engine runs in a supervised Node child. Its exit or timeout fails only that playback attempt. Use `/ping` to distinguish bot uptime from assistant readiness. If the previous build is unresponsive, see [manual Next-only recovery](docs/update.md#recover-when-the-bot-cannot-answer).

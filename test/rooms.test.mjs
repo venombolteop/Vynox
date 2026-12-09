@@ -157,3 +157,19 @@ test('admin play mode persists across restarts and is scoped to one group', asyn
     reopened.close();
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('native failure releases the active slot for another group without dropping its own queue', async () => {
+  const starts = new Map();
+  const rooms = new Rooms({
+    start: async (id, _track, ended) => { starts.set(id, ended); return 120; },
+    stop: async () => {}, pause: async () => true, resume: async () => true,
+  }, () => {}, () => 0, 1);
+  await rooms.enqueueMany(-1, [track('a'), track('b')]);
+  await assert.rejects(rooms.enqueue(-2, track('c')), /playback slots are busy/);
+  starts.get(-1)(true);
+  await tick();
+  assert.equal(rooms.view(-1).pending[0].id, 'b');
+  assert.equal(await rooms.reconnect(-2, rooms.view(-2).interrupted), true);
+  assert.equal(rooms.view(-2).current.id, 'c');
+  await rooms.close();
+});
