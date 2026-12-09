@@ -2,16 +2,14 @@ import type { Operation, PlayView } from '../playback/rooms.js';
 import { progressIcons, type EmojiPalette as Emoji, type Icon } from './emoji.js';
 import { escape, quote as cite, table, title, buttonRow } from './layout.js';
 
-const format = (seconds: number) => {
-  const n = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
-  return Math.floor(n / 60) + ':' + String(n % 60).padStart(2, '0');
-};
+import { runtimeReply, timeLabel as format } from './replies.js';
 export function info(heading: string, description: string, ids: Emoji = {}) {
-  const symbol: Icon = /update|reconnect/i.test(heading) ? 'UPDATE' :
-    /offline|unavailable|not completed|interrupted/i.test(heading) ? 'ERROR' :
+  const symbol: Icon = /update|deploy/i.test(heading) ? 'UPDATE' :
+    /offline|unavailable|not completed|not restored|interrupted/i.test(heading) ? 'ERROR' :
     /wait|busy|one request/i.test(heading) ? 'WARN' : /online|ready/i.test(heading) ? 'OK' :
     /search|found/i.test(heading) ? 'SEARCH' : /settings|control/i.test(heading) ? 'SETTINGS' : 'INFO';
-  return title(heading, ids, symbol) + cite(description, ids);
+  const context = symbol === 'UPDATE' ? 'Music · Deployment' : symbol === 'ERROR' || symbol === 'WARN' ? 'Music · Check status' : 'Music · Command result';
+  return runtimeReply(ids, heading, context, symbol, [['Details', description, symbol]]);
 }
 type Button = { text: string; icon: Icon; op: Operation | 'queue' | 'now'; style?: 'primary' | 'success' | 'danger' };
 const buttons = (run: string, items: Button[], ids: Emoji) => buttonRow(items.map(item => ({
@@ -19,13 +17,29 @@ const buttons = (run: string, items: Button[], ids: Emoji) => buttonRow(items.ma
   symbol: { pause: 'Ⅱ', resume: '▶', skip: '»', stop: '■', queue: '≡', now: '♫' }[item.op], data: `vm:${run}:${item.op}`,
 })), ids);
 export function playerCard(v: PlayView, ids: Emoji = {}, queue = false) {
-  if (!v.current && v.interrupted) return title('Playback interrupted', ids, 'WARN') + cite('Use /reconnect to retry, or /skip to move on', ids, 'WARN') +
-    table([['Track', escape(v.interrupted.title)], ['Position', format(v.elapsed)], ['Queued', String(v.pending.length)]], ids);
-  if (!v.current && !v.pending.length) return info('Voice Chat', v.failed ? 'Playback stopped unexpectedly.' : 'Not playing. Use /play to queue audio.', ids);
   const first = v.current;
-  if (queue || !first) return title('Play queue', ids, 'QUEUE') + cite(first ? 'Now playing · ' + first.title : 'Playback stopped · queued tracks remain', ids) +
-    table(v.pending.length ? v.pending.slice(0, 10).map((t, i) => [String(i + 1).padStart(2, '0'), escape(t.title)]) : [['Queue', 'Empty']], ids) +
-    (v.run ? buttons(v.run, [{ text: 'Now Playing', icon: 'MUSIC', op: 'now' }], ids) : '');
+  if (queue) {
+    const active = first ?? v.interrupted;
+    const status = first ? v.paused ? 'Paused' : 'Playing' : v.interrupted ? 'Interrupted' : 'Idle';
+    const state = runtimeReply(ids, 'Play queue', 'Music · This group', 'QUEUE', [
+      ['Player', status, first || !v.interrupted ? 'STATUS' : 'WARN'],
+      ...(active ? [['Track', active.title, 'MUSIC'] as const] : []),
+      ['Upcoming', String(v.pending.length), 'QUEUE'],
+    ]);
+    const entries = table(v.pending.length ? v.pending.slice(0, 10).map((t, i) => [
+      String(i + 1).padStart(2, '0'),
+      '<b>' + escape(t.title) + '</b>' + (t.artist || t.seconds ? '<br/>' + escape([t.artist, t.seconds ? format(t.seconds) : null].filter(Boolean).join(' · ')) : ''),
+    ]) : [['Queue', 'Empty']], ids, ['#', 'UP NEXT']);
+    const footer = v.pending.length > 10 ? '<p>Showing the first 10 queued tracks.</p>' :
+      v.interrupted ? '<p>Use /reconnect or /skip to move on.</p>' : '';
+    return state + cite('Upcoming tracks', ids) + entries + footer +
+      (v.run ? buttons(v.run, [{ text: 'Now Playing', icon: 'MUSIC', op: 'now' }], ids) : '');
+  }
+  if (!first && v.interrupted) return title('Playback interrupted', ids, 'WARN') + cite('Use /reconnect to retry, or /skip to move on', ids, 'WARN') +
+    table([['Track', escape(v.interrupted.title)], ['Position', format(v.elapsed)], ['Queued', String(v.pending.length)]], ids);
+  if (!first && !v.pending.length) return runtimeReply(ids, 'Voice Chat idle', 'Music · This group', 'MUSIC',
+    [['Player', v.failed ? 'Stopped unexpectedly' : 'Not playing', 'STATUS'], ['Upcoming', '0', 'QUEUE']], 'Use /play to request a track.');
+  if (!first) return playerCard(v, ids, true);
   const total = first.seconds && first.seconds > 0 ? first.seconds : undefined;
   const time = total ? format(Math.min(v.elapsed, total)) + ' / ' + format(total) : format(v.elapsed);
   const progress = total ? '<p><b>' + progressIcons(v.elapsed / total * 10) + '</b>  ' + time + '</p>' :
@@ -42,14 +56,19 @@ export function playerCard(v: PlayView, ids: Emoji = {}, queue = false) {
     buttons(v.run, [{ text: 'Queue', icon: 'QUEUE', op: 'queue' }], ids) : '');
 }
 export function lyricsCard(name: string, body: string, ids: Emoji) {
-  return title('Lyrics', ids, 'LYRICS') + cite(name, ids) + '<p>' + escape(body).replaceAll('\n', '<br/>') + '</p>';
+  return title('Lyrics', ids, 'LYRICS') + cite('Music · Current track', ids) +
+    table([['Track', escape(name), 'MUSIC']], ids) +
+    body.split(/\n{2,}/).filter(Boolean).map(verse => '<p>' + escape(verse).replaceAll('\n', '<br/>') + '</p>').join('');
 }
 
 export function searchCard(tracks: { title: string; artist?: string; seconds?: number }[], token: string, ids: Emoji, requested?: string) {
   if (!tracks.length) return info('Search', 'No playable matches found.', ids);
   return title('Search results', ids, 'SEARCH') + cite(requested ? requested + ' · Pick a YouTube match to play' : 'Pick a track to add to the group queue', ids) +
-    table(tracks.map((t, i) => [String(i + 1), escape([t.title, t.artist, t.seconds && format(t.seconds)].filter(Boolean).join(' · '))]), ids) +
-    buttonRow(tracks.map((_, i) => ({ text: String(i + 1), icon: 'PLAY', data: `vmselect:${token}:${i}` })), ids);
+    table(tracks.slice(0, 5).map((t, i) => [String(i + 1).padStart(2, '0'), '<b>' + escape(t.title) + '</b>' +
+      (t.artist || t.seconds ? '<br/>' + escape([t.artist, t.seconds ? format(t.seconds) : null].filter(Boolean).join(' · ')) : '')]),
+    ids, ['#', 'TRACK']) +
+    buttonRow(tracks.slice(0, 5).map((_, i) => ({ text: String(i + 1), icon: 'PLAY', data: `vmselect:${token}:${i}` })), ids) +
+    '<p>Your selection is available for two minutes.</p>';
 }
 export function browseCard(tracks: readonly { source: string; id: string; title: string }[], ids: Emoji) {
   if (!tracks.length) return info('No tracks found', 'Try /search with a different name or link.', ids);

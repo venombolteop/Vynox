@@ -19,6 +19,7 @@ import { currentLyrics } from '../modules/lyrics/view.js';
 import { editableReply, render } from '../ui/telegram-rich.js';
 import { makePalette, readEmojiCatalog, premiumIcon } from '../ui/emoji.js';
 import { TrackCovers, type TrackPhoto } from '../ui/track-cover.js';
+import { actionReceipt, botHealth, loopStatus, requestMode, voteReceipt } from '../ui/replies.js';
 import { browseCard, info, playerCard, searchCard } from '../ui/cards.js';
 import { homeCard, helpForInput, menuCard, statusCard, type MenuContext } from '../ui/menus.js';
 import { MenuSessions } from '../modules/menu/sessions.js';
@@ -224,8 +225,11 @@ const isPreview = (cmd: string): cmd is 'play' | 'search' | 'playlist' | 'vplay'
 const isControl = (op: string): op is Operation => ['pause', 'resume', 'skip', 'stop'].includes(op);
 async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, args: string) {
   const status = async (heading: string, body: string) => { await send(m, info(heading, body, emoji)); };
-  if (name === 'ping') { await status('Bot online', 'Uptime ' + Math.floor((performance.now() - boot) / 1_000) +
-    's. Playback assistant: ' + (authorized ? 'online.' : 'offline.')); return; }
+  const report = (markup: string) => send(m, markup).catch(() => {
+    // An unconfirmed receipt is not a failed playback action. Never resend blindly.
+    console.warn('A music result card could not be confirmed.');
+  });
+  if (name === 'ping') { await send(m, botHealth(emoji, !!authorized, (performance.now() - boot) / 1000)); return; }
   if (name === 'settings' || name === 'playmode') {
     if (name === 'playmode' && args) {
       const mode = args.toLowerCase();
@@ -233,9 +237,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
       if (!await isAdmin(tg, actor, chat)) { await status('Playback settings', 'Only a verified group admin can change who starts tracks.'); return; }
       settings.setMode(chat.id, mode);
     }
-    await status('Playback settings', settings.mode(chat.id) === 'admins' ?
-      'Only admins can queue new tracks. Use /playmode open to let members queue.' :
-      'Members can queue new tracks. Use /playmode admins to restrict new requests.');
+    await send(m, requestMode(emoji, settings.mode(chat.id), name === 'playmode' && !!args));
     return;
   }
   if (name === 'lyrics') {
@@ -265,9 +267,10 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     }
     const result = await rooms.vote(chat.id, actor.id, live.run);
     if (!result) { await status('Skip vote', 'The track changed before the vote could be counted.'); return; }
-    await status('Skip vote', result.skipped ? '3 / 3 votes. Track skipped.' : result.count + ' / 3 unique votes.');
+    await report(voteReceipt(emoji, live.current.title, result.count, result.skipped));
     return;
   }
+  if (name === 'loop' && !args) { await send(m, loopStatus(emoji, rooms.view(chat.id))); return; }
   if (name === 'loop' || name === 'shuffle' || name === 'remove' || name === 'clearqueue' ||
       name === 'seek' || name === 'reconnect') {
     const live = rooms.view(chat.id);
@@ -287,7 +290,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
         ok = !!live.interruption && await rooms.reconnect(chat.id, live.interruption);
       } else if (name === 'loop') {
         if (args !== 'off' && args !== 'track' && args !== 'queue') {
-          await status('Loop', 'Active mode: ' + live.loop + '. Use /loop off|track|queue.'); return;
+          await send(m, loopStatus(emoji, live, true)); return;
         }
         ok = await rooms.change(chat.id, { type: 'loop', mode: args }, live.run ?? null);
       } else if (name === 'remove') {
@@ -297,9 +300,12 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
         if (args) { await status('Queue controls', 'Use /' + name + ' without arguments.'); return; }
         ok = await rooms.change(chat.id, { type: name === 'shuffle' ? 'shuffle' : 'clear' }, live.run ?? null);
       }
-      await status('Playback controls', ok ? 'Applied: /' + name + '.' : 'That action is not available for the current queue or playback position.');
+      if (ok) await report(actionReceipt(emoji, name, rooms.view(chat.id), name === 'remove' ? args : undefined));
+      else await status('Control unavailable', 'That action is not available for the current queue or playback position.');
     } catch {
-      await status('Playback not restored', 'Check that Voice Chat is open and the assistant can speak. The pending queue was kept.');
+      await report(info('Control not completed', name === 'seek' || name === 'reconnect' ?
+        'Check Voice Chat and the assistant’s access. Use /now before retrying.' :
+        'Check /queue before trying this action again.', emoji));
     } finally { busy.delete(chat.id); }
     return;
   }
@@ -311,7 +317,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
       await status('Playback controls', 'Only an admin or the current track requester can do that.'); return;
     }
     if (!await rooms.control(chat.id, op, existing.run ?? null, existing.interruption)) { await status('Playback controls', 'That action is not available now.'); return; }
-    if (!panels.has(chat.id)) await send(m, playerCard(rooms.view(chat.id), emoji));
+    await report(actionReceipt(emoji, name, rooms.view(chat.id)));
     return;
   }
   if (!authorized && name !== 'search') {
@@ -438,7 +444,7 @@ dispatcher.onNewMessage(filters.command(commandNames), m => {
   }
   if (!group(chat)) {
     if (isPreview(parsed.name)) { void browse(m, parsed.name, parsed.args).catch(quiet); return; }
-    const card = parsed.name === 'ping' ? info('Bot online', 'Playback assistant: ' + (authorized ? 'online.' : 'offline.'), emoji) :
+    const card = parsed.name === 'ping' ? botHealth(emoji, !!authorized, (performance.now() - boot) / 1000) :
       info('Voice Chat', 'Use /search here. For playback controls and queue, run this command in the group with the active Voice Chat.', emoji);
     void send(m, card).catch(quiet);
     return;

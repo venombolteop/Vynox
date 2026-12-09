@@ -4,6 +4,8 @@ A separate TypeScript rebuild of VenomMusic for Telegram Voice Chat. Uses **mtcu
 
 Now Playing uses a Telegram-native YouTube thumbnail when available. Its ten text segments stay readable without a custom emoji pack. Local files and Telegram voice notes have no YouTube thumbnail.
 
+Music command replies show the current player state, queue counts or vote totals as appropriate. Group Tools keeps short results in matching rich cards and retains native media, sticker and file outputs where the command calls for them.
+
 ## Where commands work
 
 - **Groups:** playback and group tools. Works in all supported groups where the bot is a member. For `/play`, start a Voice Chat and make sure the assistant is a member and can speak. Moderation still requires the relevant Telegram permissions and a named admin.
