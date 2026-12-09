@@ -1,14 +1,34 @@
 import { bounded } from '../../bot/time.js';
 import type { Chat, TelegramClient, User } from '@mtcute/node';
 
-export const commands = ['start', 'help', 'ping', 'status', 'play', 'vplay', 'playlist', 'search', 'queue', 'now', 'pause', 'resume', 'skip', 'stop', 'lyrics', 'seek', 'reconnect', 'loop', 'shuffle', 'remove', 'clearqueue', 'voteskip', 'settings', 'playmode'] as const;
+export const commands = ['start', 'help', 'ping', 'status', 'play', 'vplay', 'playlist', 'search', 'queue', 'now', 'pause', 'resume', 'skip', 'end', 'lyrics', 'seek', 'reconnect', 'loop', 'shuffle', 'remove', 'clearqueue', 'voteskip', 'settings', 'playmode'] as const;
+export type MusicCommand = typeof commands[number];
+export const musicAliases = {
+  menu: 'start', commands: 'help', health: 'status',
+  playmusic: 'play', playvideo: 'vplay', ytsearch: 'search', ytplaylist: 'playlist',
+  q: 'queue', listqueue: 'queue', np: 'now', nowplaying: 'now', playing: 'now', player: 'now',
+  pausemusic: 'pause', unpause: 'resume', continue: 'resume', next: 'skip', skiptrack: 'skip',
+  endmusic: 'end', stopmusic: 'end', leavevc: 'end',
+  lyricsget: 'lyrics', lyricsfind: 'lyrics',
+  jump: 'seek', rejoinvc: 'reconnect', repeat: 'loop', mixqueue: 'shuffle',
+  dequeue: 'remove', emptyqueue: 'clearqueue', skipvote: 'voteskip',
+  setting: 'settings', musicsettings: 'settings', requestmode: 'playmode',
+} as const satisfies Record<string, MusicCommand>;
+export const commandNames = [...commands, ...Object.keys(musicAliases)];
+
+export function canonicalMusicCommand(word: string): MusicCommand | undefined {
+  const name = word.toLowerCase();
+  if (Object.hasOwn(musicAliases, name)) return musicAliases[name as keyof typeof musicAliases];
+  return commands.find(command => command === name);
+}
+
 export function parseCommand(value: string | Uint8Array, username?: string) {
   if (typeof value !== 'string') return null;
   const m = /^\/([a-z]+)(?:@([a-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(value.trim());
   if (!m || (m[2] && m[2].toLowerCase() !== username?.toLowerCase())) return null;
-  const name = m[1]?.toLowerCase();
-  if (!commands.some(command => command === name)) return null;
-  return { name: name as typeof commands[number], args: m[3]?.trim() ?? '' };
+  const name = canonicalMusicCommand(m[1]!);
+  if (!name) return null;
+  return { name, args: m[3]?.trim() ?? '' };
 }
 export async function isAdmin(tg: Pick<TelegramClient, 'getChatMember'>, actor: User, chat: Chat) {
   if (actor.isBot || actor.isDeleted) return false;

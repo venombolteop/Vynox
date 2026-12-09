@@ -278,7 +278,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         if (greeting) { await send(await greetingCommand(tg, state, chat, message, greeting, arg)); return; }
         if (protect) {
           const reportCommand = ['report', 'reports', 'setlog', 'logchannel', 'unsetlog'].includes(protect);
-          await send(await protectionCommand(tg, state, chat, message, protect, arg, publishProtection), !reportCommand);
+          await send(await protectionCommand(tg, state, chat, message, protect, arg, publishProtection), !reportCommand && protect !== 'stop' && protect !== 'stopfilter');
           return;
         }
         if (karma) { await send(await karmaCommand(tg, state, chat, message, karma, arg, recordKarma)); return; }

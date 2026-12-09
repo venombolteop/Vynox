@@ -38,7 +38,7 @@ export function playerCard(v: PlayView, ids: Emoji = {}, queue = false) {
       ...(v.votes ? [['Skip votes', v.votes + ' / 3'] as [string, string]] : [])], ids) +
     (v.run ? buttons(v.run, [v.paused ? { text: 'Resume', icon: 'PLAY', op: 'resume', style: 'success' } :
       { text: 'Pause', icon: 'PAUSE', op: 'pause' }, { text: 'Skip', icon: 'SKIP', op: 'skip' },
-    { text: 'Stop', icon: 'STOP', op: 'stop', style: 'danger' }], ids) +
+    { text: 'End', icon: 'STOP', op: 'stop', style: 'danger' }], ids) +
     buttons(v.run, [{ text: 'Queue', icon: 'QUEUE', op: 'queue' }], ids) : '');
 }
 export function lyricsCard(name: string, body: string, ids: Emoji) {

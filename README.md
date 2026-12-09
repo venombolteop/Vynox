@@ -18,13 +18,15 @@ Open `/start` and choose **Music Help** or **Group Tools**. Use `/help` for musi
 
 | Group tools | Examples |
 | --- | --- |
-| Moderation, Undo, and protection | `/ban`, `/mute`, `/warn`, `/purge`, `/fixgroup`, locks, antiflood, `/filter`, `/stopfilter`, force-subscribe |
+| Moderation, Undo, and protection | `/ban`, `/mute`, `/warn`, `/purge`, `/fixgroup`, locks, antiflood, `/filter`, `/stop <name>` (also `/stopfilter`), force-subscribe |
 | Group setup and community | `/groupsettings`, `/rules`, notes, AFK, karma, FAQs, Rewind, goodbye, reports and `/setlog` |
 | Profiles and cards | `/info`, `/chatinfo`, `/adminlist`, `/moment`, anime, Pokédex and SFW art |
 | Stickers and emoji | `/kang`, `/packkang`, `/emojikang`, `/emojipackkang`, `/convert`, `/reverse` |
 | Diagnostics | `/stats`; owner-only `/logs file` in a private chat |
 
 `/settings` is for music; `/groupsettings` is for group tools. Admin rights must be granted to **the Next bot**, not the playback assistant. Settings, notes, filters and packs start under Next's state and Telegram identity; the standalone PampaRobot data, session, permissions and log links are not moved. Use the Next updater only. [Full coverage and test checklist](docs/coverage.md#pampa-group-tools).
+
+Use **`/end`** to stop music and clear its queue. **`/stop <keyword>`** is for group filters, as is `/stopfilter <keyword>`. Other music shortcuts include `/next` (skip), `/np` (Now Playing), `/q` (queue), `/unpause`, `/repeat`, and `/lyricsget`. The corresponding `/help` pages list more aliases. They keep the same permissions and never control a different chat.
 
 ## Test build
 
@@ -37,7 +39,7 @@ Open `/start` and choose **Music Help** or **Group Tools**. Use `/help` for musi
 | `/vplay <song or YouTube link>` | Prepares a short audio/video clip (up to 3 minutes) for the same Voice Chat. |
 | `/playlist <YouTube playlist>` | Queues up to 15 playable tracks from the first page. |
 | `/now`, `/queue` | Shows an MTProto rich player card or the next ten tracks. |
-| `/pause`, `/resume`, `/skip`, `/stop` | Current requester or group admins; the same controls appear as rich buttons. |
+| `/pause`, `/resume`, `/skip`, `/end` | Current requester or group admins; the same controls appear as rich buttons. |
 | `/loop off\|track\|queue` | Sets the loop mode. Manual Skip always moves on. |
 | `/shuffle`, `/remove <position>`, `/clearqueue` | Changes queued tracks without replacing the current track. |
 | `/seek <seconds or m:ss>`, `/reconnect` | Restarts a track at the requested or saved offset. Reconnect is opt-in, not a retry loop. |

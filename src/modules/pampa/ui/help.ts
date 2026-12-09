@@ -92,7 +92,8 @@ const helpPages: readonly { title: string; modules: readonly HelpModule[] }[] = 
         ['/filter <name> [text]', 'Use inline text or reply to media. HTTPS URL buttons can go on separate lines.'],
       ]),
       section('List or remove filters', '📋', [
-        ['/filters · /stopfilter <name>', 'List triggers or remove one.'],
+        ['/filters · /stop <name>', 'List triggers or remove one. /stopfilter is an equivalent command.'],
+        ['/stopfilter <name>', 'Same as /stop <name>. For music use /end.'],
         ['/removeallfilters confirm', 'Group creator: remove all filters.'],
       ])),
     module('reports', 'Reports & logs', '🚨',

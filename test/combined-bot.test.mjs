@@ -6,13 +6,26 @@ import { join } from 'node:path';
 import { Dispatcher, filters } from '@mtcute/dispatcher';
 import { PeersIndex } from '@mtcute/core';
 import { installPampa, pampaCommands } from '../dist/modules/pampa/install.js';
-import { commands } from '../dist/modules/music/access.js';
+import { commandNames, musicAliases, parseCommand } from '../dist/modules/music/access.js';
 
 test('Pampa and music command sets do not compete for the same update or start routes', () => {
   assert.equal(new Set(pampaCommands).size, pampaCommands.length);
-  assert.deepEqual(pampaCommands.filter(cmd => [...commands, 'update','updatestatus'].includes(cmd)), []);
-  for (const cmd of ['grouphelp','groupsettings','ban','setlog','filter','karma','afk','moment','packkang','emojipackkang','logs'])
+  assert.deepEqual(pampaCommands.filter(cmd => [...commandNames, 'update','updatestatus'].includes(cmd)), []);
+  for (const cmd of ['grouphelp','groupsettings','ban','setlog','filter','stop','stopfilter','karma','afk','moment','packkang','emojipackkang','logs'])
     assert.ok(pampaCommands.includes(cmd), cmd);
+});
+
+test('music aliases use existing handlers, while /stop stays reserved for group filters', () => {
+  assert.equal(new Set(commandNames).size, commandNames.length);
+  assert.deepEqual(parseCommand('/END@TestBot','testbot'), {name:'end',args:''});
+  assert.equal(parseCommand('/end@DifferentBot','testbot'), null);
+  assert.equal(parseCommand('/stop name','testbot'), null);
+  assert.equal(parseCommand('/stopfilter name','testbot'), null);
+  assert.equal(parseCommand('/cend','testbot'), null);
+  assert.equal(parseCommand('/playforce x','testbot'), null);
+  for (const [alias, name] of Object.entries(musicAliases)) {
+    assert.deepEqual(parseCommand('/' + alias + '  sample track', 'testbot'), {name,args:'sample track'});
+  }
 });
 
 test('one mtcute dispatcher routes music, Pampa commands, and callbacks across distinct groups with isolated storage', async (t) => {
@@ -26,6 +39,7 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks across d
   const eventBus = { add() {}, remove() {} };
   const tg = { onUpdate: eventBus, onRawUpdate: eventBus, storage: { self: {getCached: () => ({ isBot:true, usernames:['TestBot'] })} },
     async sendText() {return { id: 89 };},
+    async getChatMember() { return { status: 'member' }; },
     async deleteMessagesById() {},
     async sendRichMessage(_peer, options) { events.push(options); return { id: 90 }; },
     async editMessage(options) { events.push(options); return { id: 90 }; },
@@ -35,13 +49,24 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks across d
     updating: async () => queued,
     emojiCatalog: {'📚': {ids:['6321228382583397177']}}, updateStatus: async () => 'Not configured.' });
   t.after(() => pampa.stop());
-  dispatcher.onNewMessage(filters.command([...commands]), message => { events.push(message.command[0]); });
+  dispatcher.onNewMessage(filters.command(commandNames), message => { events.push(parseCommand(message.text, 'TestBot').name); });
   dispatcher.onCallbackQuery(query => query.dataStr.startsWith('vmnav:'), () => { events.push('music button'); });
   const message = (text, peerId) => dispatcher.dispatchUpdateNow({name:'new_message', data:{_peers:peers, raw:{
     _:'message', id:231, date:Math.floor(Date.now()/1000), message:text, fromId: {_: 'peerUser',userId:72}, peerId,
   }}});
   await message('/play sample', {_: 'peerChat',chatId:123});
   assert.deepEqual(events.splice(0), ['play']);
+  await message('/end@TestBot', {_: 'peerChat',chatId:123});
+  await message('/np', {_: 'peerChat',chatId:123});
+  assert.deepEqual(events.splice(0), ['end','now']);
+  await message('/stop', {_: 'peerChat',chatId:123});
+  assert.equal(events.length,1);
+  assert.match(events[0].content.content, /stop &lt;keyword&gt;.*end/);
+  events.length = 0;
+  await message('/stop example', {_: 'peerChat',chatId:123});
+  assert.equal(events.length,1);
+  assert.match(events[0].content.content, /Admin needed/);
+  events.length = 0;
   await message('/grouphelp ban', {_: 'peerUser',userId:72});
   assert.equal(events.length, 1);
   assert.equal(events[0].replyTo, undefined);

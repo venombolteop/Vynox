@@ -401,8 +401,12 @@ test('protection commands enforce admin rights and persist state', async () => {
 
     await protectionCommand(adminRun.client, state, chat, fakeMessage(), 'filter', 'hi Hello {first}');
     assert.equal(state.getFilter(chat.id, 'hi'), 'Hello {first}');
-    const stopped = await protectionCommand(adminRun.client, state, chat, fakeMessage(), 'stopfilter', 'hi');
+    const blocked = await protectionCommand(outsider.client, state, chat, fakeMessage(), 'stop', 'hi');
+    assert.equal(blocked.title, 'Admin needed');
+    assert.equal(state.getFilter(chat.id, 'hi'), 'Hello {first}');
+    const stopped = await protectionCommand(adminRun.client, state, chat, fakeMessage(), 'stop', 'hi');
     assert.equal(stopped.title, 'Filter removed');
+    assert.equal(state.getFilter(chat.id, 'hi'), undefined);
 
     const flood = await protectionCommand(adminRun.client, state, chat, fakeMessage(), 'setflood', '7');
     assert.ok(flood.featured.includes('7'));

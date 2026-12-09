@@ -11,4 +11,4 @@ The review covered routing, playback and queue state, MTProto/NTgCalls boundarie
 
 ## Live checks before rollout
 
-In a private test group, check the new build using `/ping`, `/play sample`, the Queue and Now Playing buttons, and `/pause` / `/resume` / `/stop`. Check `/grouphelp`, a harmless filter, and a consenting test account for moderation and Undo. On the isolated managed VPS, check `/updatestatus` in DM. Do not install this over the original VenomMusic or standalone PampaRobot service.
+In a private test group, check the new build using `/ping`, `/play sample`, the Queue and Now Playing buttons, and `/pause` / `/resume` / `/end`. Check `/grouphelp`, a harmless filter, and a consenting test account for moderation and Undo. On the isolated managed VPS, check `/updatestatus` in DM. Do not install this over the original VenomMusic or standalone PampaRobot service.

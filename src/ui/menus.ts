@@ -1,4 +1,5 @@
 import { buttonRow, escape, quote, table, title } from './layout.js';
+import { canonicalMusicCommand, musicAliases } from '../modules/music/access.js';
 import type { EmojiPalette, Icon } from './emoji.js';
 
 const pages = {
@@ -11,7 +12,7 @@ const pages = {
       ['/loop off | track | queue', 'Choose what to repeat.'], ['/shuffle', 'Shuffle upcoming tracks.'],
       ['/remove <position>', 'Remove one upcoming track.'], ['/clearqueue', 'Clear upcoming tracks only.']] },
   control: { label: 'Playback Controls', icon: 'SETTINGS', description: 'Admins and the current requester control playback. Members can vote to skip.',
-    commands: [['/pause · /resume', 'Pause or continue the track.'], ['/skip · /stop', 'Skip one track or stop and clear the queue.'],
+    commands: [['/pause · /resume', 'Pause or continue the track.'], ['/skip · /end', 'Skip one track or stop and clear the queue.'],
       ['/seek <m:ss>', 'Jump to a position, e.g. /seek 1:30.'], ['/voteskip', 'Three unique member votes skip the current track.'],
       ['/reconnect', 'Retry an interrupted track from its saved position.']] },
   sources: { label: 'Sources & Lyrics', icon: 'LYRICS', description: 'What VenomMusic searches and plays.',
@@ -35,19 +36,20 @@ export type MenuContext = {
   queue?: { upcoming: number; playing: boolean; paused: boolean; interrupted: boolean };
 };
 const topics = (owner: boolean) => (Object.keys(pages) as Topic[]).filter(page => page !== 'owner' || owner);
-const aliases: Readonly<Record<string, Topic>> = {
+const helpRoutes: Readonly<Record<string, Topic>> = {
   play: 'play', search: 'play', playlist: 'play', vplay: 'play', queue: 'queue', now: 'queue',
   loop: 'queue', shuffle: 'queue', remove: 'queue', clearqueue: 'queue', control: 'control', controls: 'control',
-  pause: 'control', resume: 'control', skip: 'control', stop: 'control', seek: 'control',
+  pause: 'control', resume: 'control', skip: 'control', end: 'control', seek: 'control',
   voteskip: 'control', reconnect: 'control', sources: 'sources', lyrics: 'sources',
-  spotify: 'sources', youtube: 'sources', apple: 'sources', settings: 'settings', playmode: 'settings',
+  spotify: 'sources', youtube: 'sources', apple: 'sources', status: 'settings', ping: 'settings', settings: 'settings', playmode: 'settings',
   owner: 'owner', update: 'owner', updatestatus: 'owner',
 };
 export const validPage = (value: string): value is MenuPage =>
   value === 'home' || value === 'help' || value === 'status' || value === 'grouphelp' || Object.hasOwn(pages, value);
 export function helpTopic(value: string, owner: boolean): Topic | undefined {
   const key = value.trim().replace(/^\//, '').toLowerCase().split(/\s+/, 1)[0] ?? '';
-  const topic = Object.hasOwn(aliases, key) ? aliases[key] : undefined;
+  const command = canonicalMusicCommand(key) ?? key;
+  const topic = Object.hasOwn(helpRoutes, command) ? helpRoutes[command] : undefined;
   return topic === 'owner' && !owner ? undefined : topic;
 }
 const navGlyphs: Partial<Record<Icon, string>> = { GROUP: '◉', BACK: '‹', NEXT: '›' };
@@ -94,7 +96,12 @@ export function helpCard(ids: EmojiPalette, ctx?: MenuContext, token?: string, t
   const item = pages[topic];
   const page = list.indexOf(topic);
   return title(item.label, ids, item.icon) + quote(item.description, ids) +
-    table(item.commands.map(([cmd, desc]) => [cmd, escape(desc), item.icon]), ids, ['COMMAND', 'WHAT IT DOES']) +
+    table(item.commands.map(([cmd, desc]) => {
+      const names = [...cmd.matchAll(/\/([a-z]+)/g)].map(match => match[1]);
+      const matching = Object.entries(musicAliases).filter(([, primary]) => names.includes(primary));
+      const shortcut = matching.length ? '<br/><i>Also:</i> ' + matching.map(([word]) => code('/' + word)).join(' · ') : '';
+      return [cmd, escape(desc) + shortcut, item.icon];
+    }), ids, ['COMMAND', 'WHAT IT DOES']) +
     quote(`Music Help · ${page + 1} / ${list.length}`, ids, 'HELP') +
     (token ? buttonRow([
       ...(page > 0 ? [nav(token,list[page - 1]!,'Previous','BACK')] : []),

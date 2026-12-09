@@ -25,7 +25,7 @@ type Member = ChatMember | null;
 export const protectionCommands = [
   'lock', 'unlock', 'locks', 'locktypes',
   'addblacklist', 'unblacklist', 'blacklist', 'blacklistmode',
-  'filter', 'stopfilter', 'filters', 'removeallfilters',
+  'filter', 'stop', 'stopfilter', 'filters', 'removeallfilters',
   'approve', 'unapprove', 'approved', 'approval', 'unapproveall',
   'afk', 'back', 'unafk', 'fsub', 'forcesubscribe', 'forcesub',
   'setflood', 'setfloodmode', 'flood',
@@ -668,7 +668,7 @@ export async function protectionCommand(tg: Client, state: GroupState, chat: Cha
             ['Media', 'Photo, video, GIF, video note, audio, voice, file, or sticker.'],
             ['Link buttons', 'On a new line: [Label](buttonurl:https://example.org)'],
             ['Same row', '[Label](buttonurl:https://example.org:same)'],
-            ['Manage', '/filters to list · /stopfilter <keyword> to remove']]);
+            ['Manage', '/filters to list · /stop <keyword> to remove']]);
       }
       const parsed = parseFilterButtons(explicit);
       if (!parsed) return box('Invalid buttons', 'Put each button on its own line: [Label](buttonurl:https://example.org).');
@@ -705,7 +705,9 @@ export async function protectionCommand(tg: Client, state: GroupState, chat: Cha
           ['Link buttons', String(buttons.flat().length)]],
         source ? ['Keep the original message available so the filter can use it.'] : undefined);
     }
+    case 'stop':
     case 'stopfilter': {
+      if (!args.trim()) return box('Filters', 'Use /stop <keyword> to remove a filter. To stop music, use /end.');
       const denied = needRight('deleteMessages');
       if (denied) return denied;
       const trigger = (args.trim().match(/^"([^"]+)"$/)?.[1] ?? args.trim()).toLowerCase();
@@ -716,7 +718,7 @@ export async function protectionCommand(tg: Client, state: GroupState, chat: Cha
     case 'filters': {
       const triggers = state.listFilters(chat.id);
       return box('Filters', triggers.length ? `${triggers.length} filter(s) active.` : 'No filters saved.',
-        triggers.slice(0, 40).map(trigger => ['#' + trigger, '/stopfilter ' + trigger]));
+        triggers.slice(0, 40).map(trigger => ['#' + trigger, '/stop ' + trigger]));
     }
     case 'removeallfilters': {
       if (self?.status !== 'creator') return box('Group creator only', 'Only the group creator can remove every filter.');

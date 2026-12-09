@@ -12,7 +12,7 @@ import { Media } from '../media/provider.js';
 import { downloadTelegram, telegramTrack } from '../media/platforms/telegram.js';
 import { Rooms, type PlayView, type Track, type Operation, type VoicePort } from '../playback/rooms.js';
 import { TelegramVoice } from '../voice/telegram.js';
-import { isAdmin, mayControl, commands, parseCommand, seekSeconds } from '../modules/music/access.js';
+import { isAdmin, mayControl, commandNames, parseCommand, seekSeconds, type MusicCommand } from '../modules/music/access.js';
 import { deployedRevision, markReady, ownerScope, updateCard, Updater } from '../modules/update/controller.js';
 import { Settings } from '../modules/settings/store.js';
 import { currentLyrics } from '../modules/lyrics/view.js';
@@ -218,7 +218,7 @@ const isPreview = (cmd: string): cmd is 'play' | 'search' | 'playlist' | 'vplay'
   ['play', 'search', 'playlist', 'vplay'].includes(cmd);
 
 const isControl = (op: string): op is Operation => ['pause', 'resume', 'skip', 'stop'].includes(op);
-async function handle(m: Message, chat: Chat, actor: User, name: typeof commands[number], args: string) {
+async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, args: string) {
   const status = async (heading: string, body: string) => { await send(m, info(heading, body, emoji)); };
   if (name === 'ping') { await status('Bot online', 'Uptime ' + Math.floor((performance.now() - boot) / 1_000) +
     's. Playback assistant: ' + (authorized ? 'online.' : 'offline.')); return; }
@@ -299,12 +299,14 @@ async function handle(m: Message, chat: Chat, actor: User, name: typeof commands
     } finally { busy.delete(chat.id); }
     return;
   }
-  if (isControl(name)) {
+  if (name === 'end' || name === 'pause' || name === 'resume' || name === 'skip') {
+    if (args) { await status('Playback controls', 'Send /' + name + ' without arguments.'); return; }
+    const op = name === 'end' ? 'stop' : name;
     const existing = rooms.view(chat.id);
     if (!await mayControl(tg, actor, chat, existing.current?.requestedBy ?? existing.interrupted?.requestedBy ?? -1)) {
       await status('Playback controls', 'Only an admin or the current track requester can do that.'); return;
     }
-    if (!await rooms.control(chat.id, name, existing.run ?? null, existing.interruption)) { await status('Playback controls', 'That action is not available now.'); return; }
+    if (!await rooms.control(chat.id, op, existing.run ?? null, existing.interruption)) { await status('Playback controls', 'That action is not available now.'); return; }
     if (!panels.has(chat.id)) await send(m, playerCard(rooms.view(chat.id), emoji));
     return;
   }
@@ -408,7 +410,7 @@ dispatcher.onNewMessage(m => {
     void announce({ id: m.chat.id, peer: m.chat.inputPeer });
   }
 }, -3);
-dispatcher.onNewMessage(filters.command([...commands]), m => {
+dispatcher.onNewMessage(filters.command(commandNames), m => {
   const chat = m.chat;
   if (m.isOutgoing) return;
   const parsed = parseCommand(m.text, me.username ?? undefined);

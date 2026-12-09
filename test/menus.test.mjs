@@ -21,6 +21,10 @@ test('start in a DM and in groups has correct context, links and themed rich but
 });
 test('help topics have commands, paging and owner-only navigation', () => {
   assert.equal(helpTopic('/seek', false), 'control');
+  assert.equal(helpTopic('/endmusic', false), 'control');
+  assert.equal(helpTopic('/np', false), 'queue');
+  assert.equal(helpTopic('/stop', false), undefined);
+  assert.match(menuCard('control', ctx, ids, token), /\/end.*\/endmusic/);
   assert.equal(helpTopic('updatestatus', false), undefined);
   assert.equal(helpTopic('updatestatus', true), 'owner');
   assert.match(helpCard(ids, ctx, token), /Playback Controls/);

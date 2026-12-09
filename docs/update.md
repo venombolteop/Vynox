@@ -68,7 +68,7 @@ sudo systemctl restart venommusic-next.service
 
 Systemd checks the fixed private main branch roughly every five minutes. The check itself cannot restart the bot. Next reads the result and queues the normal update only when its bot/assistant is healthy and there is no current, queued, or interrupted playback to preserve. After a build or readiness failure, automatic checks do not retry that same revision. A newer main commit or a manual owner `/update` can try again. To stop automatic updates, disable the timer or set `VM_AUTO_UPDATE=0` and restart Next; manual `/update` can stay enabled.
 
-Use `/updatestatus` in the bot's DM to see which release is running. Only the owner can request `/update`, in their DM or in any supported group where the bot is a member. Active, queued or interrupted playback blocks an update; let it finish or use `/stop` first. A queued update blocks new music requests until it finishes. Queue/rollback does not update the separately operated media API. The bot remains on the old release if build/tests fail. This mechanism is not wired to Docker or other hosting providers.
+Use `/updatestatus` in the bot's DM to see which release is running. Only the owner can request `/update`, in their DM or in any supported group where the bot is a member. Active, queued or interrupted playback blocks an update; let it finish or use `/end` first. A queued update blocks new music requests until it finishes. Queue/rollback does not update the separately operated media API. The bot remains on the old release if build/tests fail. This mechanism is not wired to Docker or other hosting providers.
 
 Troubleshoot from the host without printing credentials:
 
