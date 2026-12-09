@@ -1,0 +1,26 @@
+{
+  "name": "venommusic-next",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "check": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "start": "node --env-file-if-exists=.env dist/bot/index.js",
+    "assistant:login": "node --env-file-if-exists=.env dist/tools/login.js",
+    "smoke:native": "node scripts/smoke-native.mjs"
+  },
+  "dependencies": {
+    "@mtcute/node": "0.32.9",
+    "@mtcute/dispatcher": "0.32.9",
+    "ntgcalls": "3.0.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "typescript": "5.9.3"
+  }
+}

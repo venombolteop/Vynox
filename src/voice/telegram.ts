@@ -1,0 +1,96 @@
+import { TelegramClient, type tl } from '@mtcute/node';
+import { ConnectionKind, ConnectionState, LogLevel, MediaSource, NTgCalls, StreamDevice, StreamMode, StreamType, setLogLevel } from 'ntgcalls';
+import type { Media, Audio } from '../media/provider.js';
+import type { Track, VoicePort } from '../playback/rooms.js';
+
+type Client = Pick<TelegramClient, 'getFullChat' | 'call'>;
+type Engine = Pick<NTgCalls, 'createCall' | 'connect' | 'onConnectionChange' | 'onStreamEnd' | 'setStreamSources' | 'stop' | 'pause' | 'resume'>;
+type Active = { engine: Engine; audio: Audio; call: tl.TypeInputGroupCall; source: number; joined: boolean; closing: boolean };
+const rpc = { timeout: 12_000, floodSleepThreshold: 0, maxRetryCount: 0 };
+export function sourceId(payload: string) {
+  const id: unknown = (JSON.parse(payload) as { ssrc?: unknown }).ssrc;
+  if (typeof id !== 'number' || !Number.isInteger(id) || id < -2147483648 || id > 4294967295 || id === 0) {
+    throw new Error('Invalid voice engine source ID.');
+  }
+  return id | 0;
+}
+export class TelegramVoice implements VoicePort {
+  private calls = new Map<number, Active>();
+  constructor(private readonly assistant: Client, private readonly media: Pick<Media, 'audio'>, private readonly openEngine: () => Engine = () => new NTgCalls()) {
+    setLogLevel(LogLevel.ERROR);
+  }
+  async start(chat: number, track: Track, finish: (failed: boolean) => void) {
+    if (this.calls.has(chat)) throw new Error('Close the current stream before opening another.');
+    const target = await this.assistant.getFullChat(chat).catch(() => null);
+    const full = target?.full;
+    if (!target || target.id !== chat || !full || !('call' in full) || !full.call) {
+      throw new Error('Open Voice Chat and add the test assistant to this group. Its account must already know the group.');
+    }
+    const call = full.call;
+    const audio = await this.media.audio(track);
+    const key = BigInt(chat);
+    let active: Active | undefined;
+    try {
+      const engine = this.openEngine();
+      const opened = Promise.withResolvers<boolean>();
+      let running = false;
+      let finished = false;
+      const done = (failed: boolean) => {
+        if (!active?.closing && !finished) { finished = true; finish(failed); }
+      };
+      engine.onConnectionChange((id, state) => {
+        if (id !== key || state.kind !== ConnectionKind.NORMAL) return;
+        if (state.state === ConnectionState.CONNECTED) opened.resolve(true);
+        if ([ConnectionState.FAILED, ConnectionState.CLOSED, ConnectionState.TIMEOUT].includes(state.state)) {
+          opened.resolve(false);
+          if (running) done(true);
+        }
+      });
+      engine.onStreamEnd((id, type, device) => {
+        if (id === key && type === StreamType.AUDIO && device === StreamDevice.MICROPHONE) done(false);
+      });
+      active = { engine, audio, call, source: 0, joined: false, closing: false };
+      this.calls.set(chat, active);
+      const payload = await engine.createCall(key);
+      active.source = sourceId(payload);
+      // Joining does not create or end the group's Voice Chat.
+      const result = await this.assistant.call({
+        _: 'phone.joinGroupCall', call, joinAs: { _: 'inputPeerSelf' },
+        params: { _: 'dataJSON', data: payload }, muted: false, videoStopped: true,
+      }, rpc);
+      active.joined = true;
+      const updates = result._ === 'updates' || result._ === 'updatesCombined' ? result.updates :
+        result._ === 'updateShort' ? [result.update] : [];
+      const connection = updates.find(u => u._ === 'updateGroupCallConnection' && !u.presentation);
+      const selfMuted = updates.some(u => u._ === 'updateGroupCallParticipants' &&
+        u.participants.some(p => p.self && p.muted && !p.canSelfUnmute));
+      if (selfMuted) throw new Error('The assistant is muted by the group.');
+      if (connection?._ !== 'updateGroupCallConnection') throw new Error('No audio connection returned.');
+      await engine.connect(key, connection.params.data, false);
+      const signal = AbortSignal.timeout(12_000);
+      const connected = await Promise.race([opened.promise, new Promise<boolean>(resolve =>
+        signal.addEventListener('abort', () => resolve(false), { once: true }))]);
+      if (!connected) throw new Error('Voice Chat connection did not become ready.');
+      running = true;
+      await engine.setStreamSources(key, StreamMode.CAPTURE, {
+        microphone: { mediaSource: MediaSource.FILE, sampleRate: 48_000, channelCount: 2, input: audio.path, keepOpen: false },
+      });
+      return audio.seconds;
+    } catch {
+      if (active) await this.stop(chat);
+      else await audio.dispose().catch(() => {});
+      throw new Error('Voice Chat connection failed. Check that the assistant can speak in the test group.');
+    }
+  }
+  async pause(chat: number) { return await this.calls.get(chat)?.engine.pause(BigInt(chat)) ?? false; }
+  async resume(chat: number) { return await this.calls.get(chat)?.engine.resume(BigInt(chat)) ?? false; }
+  async stop(chat: number) {
+    const active = this.calls.get(chat);
+    if (!active) return;
+    active.closing = true; this.calls.delete(chat);
+    await Promise.allSettled([active.engine.stop(BigInt(chat)), ...(active.joined && active.source ? [
+      this.assistant.call({ _: 'phone.leaveGroupCall', call: active.call, source: active.source }, rpc),
+    ] : [])]);
+    await active.audio.dispose().catch(() => {});
+  }
+}

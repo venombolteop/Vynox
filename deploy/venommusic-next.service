@@ -1,0 +1,27 @@
+# Example test unit: create a fresh unprivileged user and paths before enabling.
+[Unit]
+Description=VenomMusic Next isolated test bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=venom-next
+Group=venom-next
+WorkingDirectory=/opt/venommusic-next
+EnvironmentFile=/etc/venommusic-next.env
+Environment=VM_STATE_DIR=/var/lib/venommusic-next
+StateDirectory=venommusic-next
+StateDirectoryMode=0700
+ExecStart=/usr/bin/node /opt/venommusic-next/dist/bot/index.js
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=45
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
