@@ -7,6 +7,7 @@ import type { InputPeerLike } from '@mtcute/core';
 import { type Dispatcher, filters, PropagationAction } from '@mtcute/dispatcher';
 import { html, type TelegramClient } from '@mtcute/node';
 import type { CallbackQuery, Chat, Message, User } from '@mtcute/node';
+import { styleRichUi } from '../../ui/small-caps.js';
 import { themedGroupReply } from './ui/replies.js';
 import { deliverView, rulesView } from './ui/cards.js';
 import type { Card, View } from './ui/cards.js';
@@ -107,8 +108,10 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
   const greetingTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const artCache = new WaifuImArt(fetch);
   const banners = new RichBanners(photoUploader(tg));
-  const richContent = (card: Card, peer: InputPeerLike, deadline: ImageDeadline) =>
-    card.attachments ? deadline.run(() => banners.content(card, peer)) : banners.content(card, peer);
+  const richContent = (card: Card, peer: InputPeerLike, deadline: ImageDeadline) => {
+    const styled = { ...card, content: styleRichUi(card.content, { firstHeadingIsData: card.firstHeadingIsData }) };
+    return styled.attachments ? deadline.run(() => banners.content(styled, peer)) : banners.content(styled, peer);
+  };
   const prepareArt = async (view: View, deadline: ImageDeadline, decorate = true): Promise<View> => {
     try {
       return await deadline.run(() => withApiArt(view, artCache, decorate));

@@ -65,7 +65,7 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks across d
   events.length = 0;
   await message('/stop example', {_: 'peerChat',chatId:123});
   assert.equal(events.length,1);
-  assert.match(events[0].content.content, /Admin needed/);
+  assert.match(events[0].content.content, /ᴀᴅᴍɪɴ ɴᴇᴇᴅᴇᴅ/);
   events.length = 0;
   await message('/grouphelp ban', {_: 'peerUser',userId:72});
   assert.equal(events.length, 1);
@@ -101,7 +101,7 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks across d
   queued = true;
   await message('/stats', {_: 'peerUser',userId:72});
   assert.equal(events.length, 1);
-  assert.match(events[0].content.content, /Update pending/);
+  assert.match(events[0].content.content, /ᴜᴘᴅᴀᴛᴇ ᴘᴇɴᴅɪɴɢ/);
   assert.equal(pampa.occupied(), false);
   assert.ok((await readdir(join(stateDir,'bot-999-community'))).includes('group-state.sqlite'));
 });

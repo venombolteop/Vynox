@@ -14,9 +14,10 @@ import { Rooms, type PlayView, type Track, type Operation, type VoicePort } from
 import { TelegramVoice } from '../voice/telegram.js';
 import { isAdmin, mayControl, commandNames, parseCommand, seekSeconds, type MusicCommand } from '../modules/music/access.js';
 import { deployedRevision, markReady, ownerScope, updateCard, Updater } from '../modules/update/controller.js';
+import { PlaybackLogger } from '../modules/logger/playback.js';
 import { Settings } from '../modules/settings/store.js';
 import { currentLyrics } from '../modules/lyrics/view.js';
-import { editableReply, render } from '../ui/telegram-rich.js';
+import { editableReply, renderUi as render } from '../ui/telegram-rich.js';
 import { makePalette, readEmojiCatalog, premiumIcon } from '../ui/emoji.js';
 import { TrackCovers, type TrackPhoto } from '../ui/track-cover.js';
 import { actionReceipt, botHealth, loopStatus, requestMode, voteReceipt } from '../ui/replies.js';
@@ -114,12 +115,15 @@ function updatePanel(chatId: number, v: PlayView) {
   void task.finally(() => { if (revisions.get(chatId) === task) revisions.delete(chatId); });
 }
 const settings = new Settings(join(cfg.stateDir, 'groups.sqlite'));
+const playbackLogger = new PlaybackLogger({
+  tg, stateDir: cfg.stateDir, ownerId: cfg.ownerId, destination: cfg.scope.loggerId, emoji, signal: shutdown.signal,
+});
 const unavailable: VoicePort = {
   async start() { throw new Error('Playback assistant is offline. Authorize it locally, then restart Next.'); },
   async stop() {}, async pause() { return false; }, async resume() { return false; },
 };
 const rooms = new Rooms(authorized ? new TelegramVoice(assistant, media, undefined, id => hints.get(id)) : unavailable,
-  updatePanel, undefined, cfg.scope.max);
+  updatePanel, undefined, cfg.scope.max, event => { void playbackLogger.log(event); });
 const menus = new MenuSessions();
 function menuContext(chat: Chat | User, actor: User): MenuContext {
   const inGroup = group(chat);
@@ -267,7 +271,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     }
     const result = await rooms.vote(chat.id, actor.id, live.run);
     if (!result) { await status('Skip vote', 'The track changed before the vote could be counted.'); return; }
-    await report(voteReceipt(emoji, live.current.title, result.count, result.skipped));
+    await report(voteReceipt(emoji, live.current, result.count, result.skipped));
     return;
   }
   if (name === 'loop' && !args) { await send(m, loopStatus(emoji, rooms.view(chat.id))); return; }
@@ -367,7 +371,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
       const loading = note;
       // Best-effort update of the existing card; it should not throttle playback.
       await show(info(before.current || before.interrupted ? 'Adding to queue' : 'Preparing playback',
-        name === 'playlist' ? tracks.length + ' playable tracks' : tracks[0]!.title, emoji)).catch(() => {});
+        name === 'playlist' ? tracks.length + ' playable tracks' : 'Resolving the selected track for Voice Chat.', emoji)).catch(() => {});
       if (settings.mode(chat.id) === 'admins' && !await isAdmin(tg, actor, chat)) {
         await show(info('Admin play mode', 'Only group admins can start or queue tracks.', emoji)).catch(() => {});
         return;
@@ -392,6 +396,16 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     }
   } finally { busy.delete(chat.id); }
 }
+dispatcher.onNewMessage(filters.command('logger'), m => {
+  if (m.chat.type === 'chat' && m.chat.chatType === 'channel') return;
+  const scope = ownerScope(m);
+  if (!scope || scope.userId !== cfg.ownerId) return;
+  const match = /^\/logger(?:@([a-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(m.text.trim());
+  if (!match || (match[1] && match[1].toLowerCase() !== me.username?.toLowerCase())) return;
+  void playbackLogger.command({ chatId: m.chat.id, actorId: scope.userId }, match[2] ?? '',
+    async markup => (await send(m, markup, true)).id).catch(() => console.warn('Playback logger control failed.'));
+  return PropagationAction.Stop;
+}, -2);
 dispatcher.onNewMessage(filters.command(['update', 'updatestatus']), m => {
   if (m.chat.type === 'chat' && m.chat.chatType === 'channel') return;
   const scope = ownerScope(m);
@@ -460,12 +474,19 @@ dispatcher.onNewMessage(filters.command(commandNames), m => {
       console.warn('A group command failed and its error card could not be delivered.');
     }));
 });
-dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vm):/.test(query.dataStr ?? ''), query => { void (async () => {
+dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vm):/.test(query.dataStr ?? ''), query => { void (async () => {
   const chat = query.chat, actor = query.user, data = query.dataStr ?? '';
   const dm = chat.type === 'user' && chat.id === actor.id;
   if (!human(actor) || (!dm && !group(chat))) return;
   const edit = (content: string) => bounded(render(content, richMessage => query.editMessage({ richMessage }), text => query.editMessage({ text })), 14000);
   const answer = (text?: string) => bounded(query.answer(text ? { text } : undefined), 4000).catch(() => {});
+  if (data.startsWith('vmlog:')) {
+    if (actor.id !== cfg.ownerId) { await answer('Owner only.'); return; }
+    const result = await playbackLogger.callback({ chatId: chat.id, actorId: actor.id, messageId: query.messageId },
+      data, async markup => { await edit(markup); });
+    await answer(result);
+    return;
+  }
   if (data.startsWith('vmnav:')) {
     const ctx = menuContext(chat, actor);
     const selected = menus.claim(data, { chat: chat.id, actor: actor.id, message: query.messageId, owner: ctx.owner });

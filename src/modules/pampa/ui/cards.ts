@@ -8,6 +8,7 @@ import { pemoji, premiumEmoji } from './emoji-db.js';
 
 export type Card = Readonly<{
   type: 'html'; content: string; skipEntityDetection: true;
+  firstHeadingIsData?: boolean;
   /** HTTPS artwork or reusable native Telegram photos, keyed by attachment name. */
   attachments?: Record<string, string | tl.RawInputPhoto>;
 }>;
@@ -50,6 +51,7 @@ export function profileMention(user: { id: number; displayName?: string; usernam
 
 export type View = {
   title?: string;
+  titleIsData?: boolean;
   /** Raw HTML heading (already built with pemoji/smallCaps by the caller). */
   titleHtml?: string;
   titleLevel?: 3 | 4;
@@ -279,6 +281,7 @@ export function renderView(view: View, ids: Emblems = {}): Card {
   }
   return {
     type: 'html', skipEntityDetection: true,
+    ...(view.titleIsData ? { firstHeadingIsData: true } : {}),
     ...(Object.keys(attachments).length ? { attachments } : {}),
     content: img +
       `<h${level}>${icon} ${heading}</h${level}>` +

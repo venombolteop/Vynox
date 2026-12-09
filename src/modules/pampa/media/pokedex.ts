@@ -23,7 +23,7 @@ export function pokedexView(data: Record<string, unknown>): View {
   const statRow = stats.map(entry => `${entry.stat.name}: ${entry.base_stat}`).join(' · ');
   const name = String(data.name ?? 'unknown');
   return {
-    title: name.charAt(0).toUpperCase() + name.slice(1), quote: `#${data.id} · PokéAPI`, icon: 'core', iconEmoji: '🔍',
+    title: name.charAt(0).toUpperCase() + name.slice(1), titleIsData: true, quote: `#${data.id} · PokéAPI`, icon: 'core', iconEmoji: '🔍',
     rows: [
       ['Type', types],
       ['Abilities', abilities],

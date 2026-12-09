@@ -6,6 +6,10 @@ Now Playing uses a Telegram-native YouTube thumbnail when available. Its ten tex
 
 Music command replies show the current player state, queue counts or vote totals as appropriate. Group Tools keeps short results in matching rich cards and retains native media, sticker and file outputs where the command calls for them.
 
+Cards use small-cap UI labels while keeping usernames, links, commands, track titles and original content unmodified. YouTube tracks are linked by their validated video ID throughout the playback, queue, search and lyrics cards. Local or Telegram audio does not get a fabricated video link.
+
+For playback logging, the owner can use `/logger enable` or `/logger disable`, or tap Enable/Disable on `/logger`. This is separate from startup and group-report logging and remains off until enabled. It needs the configured private `VM_LOGGER_CHAT_ID` (or `LOGGER_ID`) with no public username or linked discussion. Playback event cards can show the track's public YouTube link, format, duration, position, queue, start time and UTC event time, not private file names, requester details, or group identities.
+
 ## Where commands work
 
 - **Groups:** playback and group tools. Works in all supported groups where the bot is a member. For `/play`, start a Voice Chat and make sure the assistant is a member and can speak. Moderation still requires the relevant Telegram permissions and a named admin.

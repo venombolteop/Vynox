@@ -2,7 +2,7 @@ import type { Chat, ChatMemberUpdate, InputPeerLike, Message, TelegramClient } f
 import { bounded } from './time.js';
 import { buttonRow, escape, quote, table, title } from '../ui/layout.js';
 import type { EmojiPalette } from '../ui/emoji.js';
-import { render } from '../ui/telegram-rich.js';
+import { renderUi as render } from '../ui/telegram-rich.js';
 
 type LifecycleChat = Pick<Chat, 'id' | 'chatType' | 'title' | 'username'>;
 type Presence = 'added' | 'left' | 'removed';

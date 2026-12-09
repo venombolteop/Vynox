@@ -52,10 +52,10 @@ test('logger serializes notices, does not leak private details or retry ambiguou
   const log=chatLifecycleLogger(tg,id,'TestBot',{},sig.signal,()=>{});
   await Promise.all([log(added),log({...added,kind:'removed',chat:channel}),log({...added,chat:{...chat,id}})]);
   assert.equal(calls.length,2);
-  assert.match(calls[0],/Bot added to a chat/);
+  assert.match(calls[0],/ʙᴏᴛ ᴀᴅᴅᴇᴅ ᴛᴏ ᴀ ᴄʜᴀᴛ/);
   assert.match(calls[0],/Private chat/);
   assert.doesNotMatch(calls[0],/Private group|-123/);
-  assert.match(calls[1],/Bot removed from a chat/);
+  assert.match(calls[1],/ʙᴏᴛ ʀᴇᴍᴏᴠᴇᴅ ꜰʀᴏᴍ ᴀ ᴄʜᴀᴛ/);
   assert.match(calls[1],/https:\/\/t.me\/SupportGroup/);
   assert.match(presenceCard({...added,kind:'left'},'TestBot',{}),/Bot left/);
   const bad=chatLifecycleLogger({...tg,getChat:async()=>({id:123,chatType:'group'})},id,'TestBot',{},sig.signal);

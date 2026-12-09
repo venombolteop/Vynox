@@ -212,3 +212,23 @@ test('leaving one Telegram group releases only its playback and queue', async ()
   assert.equal(rooms.view(-2).current.id, 'other');
   assert.deepEqual(events.filter(x=>x[0]==='stop'), [['stop', -1]]);
 });
+
+test('playback lifecycle reports verified activity and startup latency without blocking playback', async () => {
+  const events = [];
+  const finished = [];
+  let now = 0;
+  const r = new Rooms({
+    async start(chat, track, end) { now += 250; finished.push(end); return 60; },
+    async stop() {}, async pause() { return true; }, async resume() { return true; },
+  }, () => {}, () => now, 4, entry => { events.push(entry); if(entry.phase === 'paused') throw new Error('logger unavailable'); });
+  await r.enqueueMany(-1, [track('a'), track('b')]);
+  assert.equal(await r.control(-1,'pause'), true);
+  assert.equal(await r.control(-1,'resume'), true);
+  finished[0](false);
+  await tick();
+  await r.control(-1,'stop');
+  assert.deepEqual(events.map(x=>x.phase),['queued','started','paused','resumed','finished','started','ended']);
+  assert.equal(events[1].startedMs,250);
+  assert.equal(events[0].added,1);
+  assert.equal(events.at(-1).track.id,'b');
+});

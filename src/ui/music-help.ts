@@ -2,7 +2,7 @@ import { canonicalMusicCommand, type MusicCommand } from '../modules/music/acces
 import type { Icon } from './emoji.js';
 
 export type HelpTopic = 'play' | 'queue' | 'control' | 'sources' | 'settings' | 'owner';
-type HelpCommand = MusicCommand | 'update' | 'updatestatus';
+type HelpCommand = MusicCommand | 'update' | 'updatestatus' | 'logger';
 export type DetailPage = `cmd_${HelpCommand}`;
 export type CommandGuide = Readonly<{
   topic: HelpTopic; title: string; icon: Icon; syntax: string; where: string; permissions: string;
@@ -121,6 +121,11 @@ export const guides: Record<HelpCommand, CommandGuide> = {
     'Changes the request policy for this group only.',
     [['/playmode admins', 'Restrict new play requests to admins.'], ['/playmode open', 'Let group members queue music again.']],
     'The selected mode is saved across restarts. Search and read-only player commands stay available.'),
+  logger: guide('owner', 'Playback logger', 'SETTINGS', '/logger [enable | disable]', 'Owner DM or supported group',
+    'Configured numeric bot owner only',
+    'Opens the playback logger control card and can enable or disable logging.',
+    [['/logger enable', 'Enable playback event cards in the configured private logger.'], ['/logger disable', 'Stop sending playback events.']],
+    'The card has Enable and Disable buttons. Startup and group-report logging are separate.'),
   update: guide('owner', 'Update this Next instance', 'UPDATE', '/update', 'Owner DM or supported group',
     'Configured numeric bot owner only', 'Queues the configured systemd updater for the private main branch when the bot is idle.',
     [['/update', 'Queue an update with no arguments. Then check /updatestatus.']],

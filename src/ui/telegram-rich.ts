@@ -1,3 +1,4 @@
+import { styleRichUi } from './small-caps.js';
 import type { TrackPhoto } from './track-cover.js';
 
 const coverHtml = '<figure><img src="tg://photo?id=track-cover"/></figure>';
@@ -63,4 +64,10 @@ export async function editableReply<T>(options: {
   } finally {
     if (anchor !== undefined) void options.clean(anchor).catch(() => {});
   }
+}
+
+/** Render production UI with styling; protocol-only tests may use render directly. */
+export function renderUi<T>(content: string, emit: Parameters<typeof render<T>>[1],
+  emitPlain?: Parameters<typeof render<T>>[2], photo?: Parameters<typeof render<T>>[3]): Promise<T> {
+  return render(styleRichUi(content), emit, emitPlain, photo);
 }

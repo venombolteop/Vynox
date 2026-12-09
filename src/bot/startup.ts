@@ -1,5 +1,5 @@
 import type { InputPeerLike, User, TelegramClient } from '@mtcute/node';
-import { render } from '../ui/telegram-rich.js';
+import { renderUi as render } from '../ui/telegram-rich.js';
 import { startupCard } from '../ui/cards.js';
 import type { EmojiPalette } from '../ui/emoji.js';
 import { bounded } from './time.js';

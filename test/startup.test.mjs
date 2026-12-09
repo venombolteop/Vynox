@@ -37,7 +37,7 @@ test('offline or unresolved logger does not block startup and an ambiguous send 
     getChat: async () => { throw new Error('unresolved'); },
     sendRichMessage: async (_peer, request) => {
       sent++;
-      assert.match(request.content.content, /Assistant.*Offline/);
+      assert.match(request.content.content, /ᴀꜱꜱɪꜱᴛᴀɴᴛ.*Offline/);
       throw new Error('Transport timeout');
     },
   }, -100222, { username: 'NextBot', isBot: true }, null, {}, message => logs.push(message));

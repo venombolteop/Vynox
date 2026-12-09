@@ -67,7 +67,7 @@ export function mediaView(kind: 'Anime' | 'Manga', data: Record<string, unknown>
   if (kind === 'Manga' && data.volumes != null) rows.push(['Volumes', String(data.volumes)]);
   if (genres) rows.push(['Genres', genres]);
   return {
-    title: name, quote: kind + ' · AniList', icon: 'guide', iconEmoji: '🔍',
+    title: name, titleIsData: true, quote: kind + ' · AniList', icon: 'guide', iconEmoji: '🔍',
     rows, lines: lines(clean(data.description as string | undefined, 400)),
     linkRows: data.siteUrl ? [['Open on AniList', String(data.siteUrl)]] : undefined,
   };
@@ -78,7 +78,7 @@ export function characterView(data: Record<string, unknown>): View {
   const media = data.media as { nodes?: Array<{ title?: { romaji?: string } }> } | undefined;
   const shows = (media?.nodes ?? []).map(node => node.title?.romaji).filter(Boolean).join(', ');
   return {
-    title: name?.full || 'Unknown', quote: 'Character · AniList', icon: 'guide', iconEmoji: '🔍',
+    title: name?.full || 'Unknown', titleIsData: true, quote: 'Character · AniList', icon: 'guide', iconEmoji: '🔍',
     rows: [
       ...(name?.native ? [['Native', name.native] as [string, string]] : []),
       ...(data.favourites != null ? [['Favourites', String(data.favourites)] as [string, string]] : []),

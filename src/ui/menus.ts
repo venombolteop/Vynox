@@ -28,6 +28,7 @@ const pages = {
   owner: { label: 'Owner Tools', icon: 'UPDATE', description: 'Maintains VenomMusic Next only.',
     commands: [['/update', 'Queue an update when the player is idle.'],
       ['/updatestatus', 'Check the host updater and release status.'],
+      ['/logger enable | disable', 'Control playback logging in the private logger group.'],
       ['Auto-update', 'Checks main and applies changes only when no playback or queue is active.']] },
 } as const satisfies Record<string, { label: string; icon: Icon; description: string; commands: readonly (readonly [string, string])[] }>;
 type Topic = HelpTopic;
