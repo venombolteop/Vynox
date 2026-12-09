@@ -208,6 +208,16 @@ export class Rooms {
   occupied() {
     return this.work.size > 0 || [...this.rooms.values()].some(r => !!r.current || !!r.interrupted || r.pending.length > 0);
   }
+  /** Release just this chat when Telegram confirms bot membership was lost. */
+  leave(id: number) {
+    return this.serial(id, async () => {
+      const r = this.rooms.get(id);
+      if (!r) return;
+      r.run = undefined;
+      this.rooms.delete(id);
+      try { await this.voice.stop(id); } finally { this.slots.delete(id); }
+    });
+  }
   async close() {
     this.closing = true;
     await Promise.allSettled([...this.rooms].map(([id, r]) => this.serial(id, async () => {

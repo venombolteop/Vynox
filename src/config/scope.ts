@@ -30,6 +30,17 @@ export function chatConfig(env: Env) {
   };
 }
 type ChatKind = { type: string; id: number; chatType?: string };
+export function isGroupChat(chat: ChatKind) {
+  return chat.type === 'chat' && ['group', 'supergroup', 'gigagroup', 'community'].includes(chat.chatType ?? '');
+}
 export function isMusicGroup(chat: ChatKind, allows: (id: number) => boolean) {
-  return chat.type === 'chat' && (chat.chatType === 'group' || chat.chatType === 'supergroup') && allows(chat.id);
+  return isGroupChat(chat) && allows(chat.id);
+}
+
+type Sender = { type: string; id: number; isBot?: boolean; isDeleted?: boolean };
+export function commandContext(chat: ChatKind, sender: Sender | undefined, allows: (id: number) => boolean) {
+  if (chat.type === 'chat' && chat.chatType === 'channel' && allows(chat.id)) return 'channel' as const;
+  if (sender?.type !== 'user' || sender.isBot || sender.isDeleted) return;
+  if (chat.type === 'user' && chat.id === sender.id) return 'dm' as const;
+  if (isMusicGroup(chat, allows)) return 'group' as const;
 }

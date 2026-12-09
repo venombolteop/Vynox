@@ -4,8 +4,8 @@ import type { EmojiPalette, Icon } from './emoji.js';
 const pages = {
   play: { label: 'Play & Search', icon: 'PLAY', description: 'Find a track and start a group Voice Chat.',
     commands: [['/play <song or link>', 'Search for a song or play a supported link.'], ['/play', 'Reply to Telegram audio or a voice note.'],
-      ['/vplay <link>', 'Play a short YouTube video in Voice Chat.'], ['/search <song>', 'Choose a match from the search card.'],
-      ['/playlist <link>', 'Queue the first playable YouTube playlist tracks.']] },
+      ['/vplay <link>', 'Play a short YouTube video in Voice Chat.'], ['/search <song>', 'Preview matches in DM/channel, or select a track in a group.'],
+      ['/playlist <link>', 'Preview YouTube tracks or queue them from a group.']] },
   queue: { label: 'Queue & Loop', icon: 'QUEUE', description: 'See what is next or change the order.',
     commands: [['/queue', 'See the current track and next ten tracks.'], ['/now', 'Open the live Now Playing card.'],
       ['/loop off | track | queue', 'Choose what to repeat.'], ['/shuffle', 'Shuffle upcoming tracks.'],
@@ -71,7 +71,7 @@ export function homeCard(ctx: MenuContext, ids: EmojiPalette, token: string) {
     table([
       ['Start', ctx.inGroup ? 'Open Voice Chat · ' + code('/play <song>') : 'Add the bot and assistant to your group.', 'PLAY'],
       ['Assistant', ctx.assistantOnline ? 'Online' : 'Offline · playback unavailable', ctx.assistantOnline ? 'OK' : 'WARN'],
-      ['Help', 'Music: ' + code('/help') + ' · Group tools: ' + code('/grouphelp') + '.', 'HELP'],
+      ['Try', code(ctx.inGroup ? '/play <song>' : '/search <song>') + ' · ' + code('/grouphelp'), 'HELP'],
     ], ids) + buttonRow([nav(token,'help','Music Help','HELP'), nav(token,'grouphelp','Group Tools','GROUP')], ids) +
     buttonRow([nav(token,'status','Status','STATUS'),
       ...(!ctx.inGroup && bot ? [{ text: 'Add to Group', icon: 'GROUP' as const, symbol: '+', url: `https://t.me/${bot}?startgroup=music` }] : []),

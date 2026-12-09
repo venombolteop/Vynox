@@ -4,6 +4,14 @@ A separate TypeScript rebuild of VenomMusic for Telegram Voice Chat. Uses **mtcu
 
 Now Playing uses a Telegram-native YouTube thumbnail when available. Its ten text segments stay readable without a custom emoji pack. Local files and Telegram voice notes have no YouTube thumbnail.
 
+## Where commands work
+
+- **Groups:** playback and group tools. Leave `VM_ALLOWED_CHAT_IDS` empty to use all supported groups. For `/play`, start a Voice Chat and make sure the assistant is a member and can speak. Moderation still requires the relevant Telegram permissions and a named admin.
+- **DM:** search or preview with `/search`, `/play <name>`, or `/playlist`; open Music Help, Group Tools or status. DM previews never join or change another group's Voice Chat.
+- **Broadcast channels:** read-only search/playlist previews, help and status if the bot can see and post in the channel. Playback, group moderation, and owner updates are not executed as channel posts.
+
+Set `VM_LOGGER_CHAT_ID` (or existing `LOGGER_ID`) to the negative ID of a group/channel where the bot can post. The startup card and bot **added, left, or removed** cards use that exact destination. Private chat names, IDs, invite links and user details are not forwarded. Test by adding and removing the bot in a separate test group. Use a real group Voice Chat for playback testing.
+
 ## Music + group tools
 
 Open `/start` and choose **Music Help** or **Group Tools**. Use `/help` for music or `/grouphelp` for PampaRobot features (`/grouphelp ban`, `/grouphelp sticker`). Both use the same local premium emoji catalogue, `VM_SMART_EMOJI_FILE`.

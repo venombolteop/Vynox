@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { open, rename, rm, writeFile, lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { EmojiPalette } from '../../ui/emoji.js';
+import { isGroupChat } from '../../config/scope.js';
 import { info } from '../../ui/cards.js';
 
 const defaultRoot = '/var/lib/venommusic-next-update';
@@ -34,7 +35,7 @@ export function ownerScope(message: { chat: { type: string; id: number; chatType
   if (message.isOutgoing || sender.type !== 'user' || sender.isBot || sender.isDeleted ||
     !Number.isSafeInteger(sender.id) || sender.id <= 0) return;
   if (chat.type === 'user' && chat.id === sender.id) return { mode: 'dm', userId: sender.id, allowedChat: true };
-  if (chat.type === 'chat' && ['group', 'supergroup'].includes(chat.chatType ?? '') && allows(chat.id))
+  if (isGroupChat(chat) && allows(chat.id))
     return { mode: 'group', userId: sender.id, allowedChat: true };
 }
 async function safeRead(path: string, limit: number) {

@@ -201,3 +201,14 @@ test('room capacity does not silently evict interrupted playback or queued track
   assert.equal(r.view(-1).interrupted.id, 'waiting');
   assert.equal(r.view(-1).pending[0].id, 'queued');
 });
+
+test('leaving one Telegram group releases only its playback and queue', async () => {
+  const { rooms, events } = fixture();
+  await rooms.enqueueMany(-1, [track('playing'), track('queued')]);
+  await rooms.enqueue(-2, track('other'));
+  await rooms.leave(-1);
+  assert.equal(rooms.view(-1).current, undefined);
+  assert.equal(rooms.view(-1).pending.length, 0);
+  assert.equal(rooms.view(-2).current.id, 'other');
+  assert.deepEqual(events.filter(x=>x[0]==='stop'), [['stop', -1]]);
+});

@@ -51,6 +51,14 @@ export function searchCard(tracks: { title: string; artist?: string; seconds?: n
     table(tracks.map((t, i) => [String(i + 1), escape([t.title, t.artist, t.seconds && format(t.seconds)].filter(Boolean).join(' · '))]), ids) +
     buttonRow(tracks.map((_, i) => ({ text: String(i + 1), icon: 'PLAY', data: `vmselect:${token}:${i}` })), ids);
 }
+export function browseCard(tracks: readonly { source: string; id: string; title: string }[], ids: Emoji) {
+  if (!tracks.length) return info('No tracks found', 'Try /search with a different name or link.', ids);
+  const rows = tracks.slice(0, 10).map((t, i) => [String(i + 1).padStart(2, '0'),
+    t.source === 'api' && /^[a-zA-Z0-9_-]{11}$/.test(t.id) ?
+      '<a href="https://www.youtube.com/watch?v=' + t.id + '">' + escape(t.title) + '</a>' : escape(t.title)] as const);
+  return title('Track results', ids, 'SEARCH') + cite('Preview in this chat · Play in a group Voice Chat', ids) + table(rows, ids, ['#', 'TRACK']) +
+    '<p>In your group, send <code>/play</code> with the song name or link.</p>';
+}
 export function startupCard(bot: string | undefined, assistant: string | undefined,
   assistantOnline: boolean, restricted: boolean, ids: Emoji = {}) {
   const handle = (value: string | undefined) => value && /^[a-z][a-z0-9_]{2,31}$/i.test(value) ?

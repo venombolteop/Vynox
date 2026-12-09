@@ -1,12 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Dispatcher, filters } from '@mtcute/dispatcher';
+import { Dispatcher, filters, PropagationAction } from '@mtcute/dispatcher';
 import { TelegramClient, html, type Chat, type Message, type User } from '@mtcute/node';
 import { config } from '../config/env.js';
-import { isMusicGroup } from '../config/scope.js';
+import { commandContext, isMusicGroup } from '../config/scope.js';
 import { bounded } from './time.js';
 import { startupAnnouncer } from './startup.js';
+import { chatLifecycleLogger, PresenceDedupe, presenceFromMember, presenceFromMessage, type ChatPresence } from './chat-lifecycle.js';
 import { Media } from '../media/provider.js';
 import { downloadTelegram, telegramTrack } from '../media/platforms/telegram.js';
 import { Rooms, type PlayView, type Track, type Operation, type VoicePort } from '../playback/rooms.js';
@@ -18,7 +19,7 @@ import { currentLyrics } from '../modules/lyrics/view.js';
 import { editableReply, render } from '../ui/telegram-rich.js';
 import { makePalette, readEmojiCatalog, premiumIcon } from '../ui/emoji.js';
 import { TrackCovers, type TrackPhoto } from '../ui/track-cover.js';
-import { info, playerCard, searchCard } from '../ui/cards.js';
+import { browseCard, info, playerCard, searchCard } from '../ui/cards.js';
 import { homeCard, helpCard, menuCard, helpTopic, statusCard, type MenuContext } from '../ui/menus.js';
 import { MenuSessions } from '../modules/menu/sessions.js';
 
@@ -58,7 +59,7 @@ const group = (chat: Chat | User): chat is Chat => isMusicGroup(chat, cfg.scope.
 const human = (user: Chat | User): user is User => user.type === 'user' && !user.isBot && !user.isDeleted;
 const send = (m: Message, markup: string, editable = false, photo?: TrackPhoto) => {
   const peer = m.chat.inputPeer;
-  const groupChat = m.chat.type === 'chat';
+  const groupChat = group(m.chat);
   const threadId = m.chat.type === 'chat' && m.chat.isForum ? m.replyToMessage?.threadId ?? undefined : undefined;
   const options = (replyTo?: number) => ({
     ...(replyTo !== undefined ? { replyTo, mustReply: true } : {}), threadId, silent: true,
@@ -87,6 +88,9 @@ const hints = new Map<number, string>();
 const know = (chat: Chat) => {
   if (chat.username && /^[a-z][a-z0-9_]{2,31}$/i.test(chat.username)) keepRecent(hints, chat.id, '@' + chat.username);
 };
+const logPresence = chatLifecycleLogger(tg, cfg.scope.loggerId, me.username ?? undefined, emoji, shutdown.signal);
+const presenceSeen = new PresenceDedupe();
+const absent = new Map<number, number>();
 const announce = startupAnnouncer(tg, cfg.scope.loggerId, me, authorized, cfg.scope.restricted, emoji);
 type Panel = { peer: Chat['inputPeer']; id: number; queue?: boolean };
 const panels = new Map<number, Panel>();
@@ -172,7 +176,47 @@ const expire = () => {
   if (selections.size >= 64) selections.delete(selections.keys().next().value!);
 };
 const trackFor = (u: User, track: Track) => ({ ...track, requestedBy: u.id, label: u.displayName.slice(0, 80) });
-const add = (chat: number, u: User, tracks: Track[]) => rooms.enqueueMany(chat, tracks.map(t => trackFor(u, t)));
+const add = (chat: number, u: User, tracks: Track[]) => {
+  if (absent.has(chat)) throw new Error('The bot is no longer in that group.');
+  return rooms.enqueueMany(chat, tracks.map(t => trackFor(u, t)));
+};
+function trackPresence(event: ChatPresence | undefined) {
+  if (!event || !presenceSeen.accepts(event)) return;
+  if (event.kind === 'added') absent.delete(event.chat.id);
+  else {
+    keepRecent(absent, event.chat.id, event.at, 512);
+    panels.delete(event.chat.id);
+    hints.delete(event.chat.id);
+    for (const [key, selection] of selections) if (selection.group === event.chat.id) selections.delete(key);
+    void rooms.leave(event.chat.id).catch(() => console.warn('Could not release playback after the bot left a chat.'));
+  }
+  void logPresence(event);
+}
+dispatcher.onChatMemberUpdate(update => trackPresence(presenceFromMember(update, me.id)), -4);
+dispatcher.onNewMessage(message => trackPresence(presenceFromMessage(message, me.id)), -4);
+
+const previewing = new Set<number>();
+async function browse(m: Message, name: 'play' | 'search' | 'playlist' | 'vplay', args: string) {
+  if (!args) { await send(m, info('Track preview', 'Try /search <song> or /playlist <YouTube link>. Playback runs in a group Voice Chat.', emoji)); return; }
+  if (previewing.has(m.chat.id) || previewing.size >= 8) { await send(m, info('Search busy', 'Wait for the current preview to finish.', emoji)); return; }
+  previewing.add(m.chat.id);
+  try {
+    let tracks: Track[];
+    try {
+      tracks = name === 'playlist' ? await media.playlist(args) : (await media.candidates(args)).tracks;
+      if (name === 'vplay') tracks = tracks.filter(t => t.source === 'api' && !!t.seconds && t.seconds <= 180);
+    } catch (error) {
+      const reason = error instanceof Error && /^(?:Give |Use |Media API|Spotify did not|Apple Music did not|SoundCloud did not|JioSaavn did not|Resso did not)/.test(error.message) ?
+        error.message : 'The source did not return usable tracks. Try another name or link.';
+      await send(m, info('Preview unavailable', reason, emoji));
+      return;
+    }
+    await send(m, browseCard(tracks, emoji));
+  } finally { previewing.delete(m.chat.id); }
+}
+const isPreview = (cmd: string): cmd is 'play' | 'search' | 'playlist' | 'vplay' =>
+  ['play', 'search', 'playlist', 'vplay'].includes(cmd);
+
 const isControl = (op: string): op is Operation => ['pause', 'resume', 'skip', 'stop'].includes(op);
 async function handle(m: Message, chat: Chat, actor: User, name: typeof commands[number], args: string) {
   const status = async (heading: string, body: string) => { await send(m, info(heading, body, emoji)); };
@@ -337,6 +381,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: typeof commands
   } finally { busy.delete(chat.id); }
 }
 dispatcher.onNewMessage(filters.command(['update', 'updatestatus']), m => {
+  if (m.chat.type === 'chat' && m.chat.chatType === 'channel') return;
   const scope = ownerScope(m, cfg.scope.allows);
   if (!updater.isOwner(scope)) return;
   const match = /^\/(update|updatestatus)(?:@([a-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(m.text.trim());
@@ -356,28 +401,46 @@ dispatcher.onNewMessage(filters.command(['update', 'updatestatus']), m => {
       if (state) await send(m, updateCard(state, emoji));
     } finally { requestingUpdate = false; }
   })().catch(() => console.error('Update command response could not be delivered.'));
-});
+  return PropagationAction.Stop;
+}, -2);
 dispatcher.onNewMessage(m => {
   if (m.chat.type === 'chat' && m.chat.id === cfg.scope.loggerId) {
     void announce({ id: m.chat.id, peer: m.chat.inputPeer });
   }
 }, -3);
 dispatcher.onNewMessage(filters.command([...commands]), m => {
-  const chat = m.chat, actor = m.sender;
-  if (m.isOutgoing || !human(actor)) return;
+  const chat = m.chat;
+  if (m.isOutgoing) return;
   const parsed = parseCommand(m.text, me.username ?? undefined);
   if (!parsed) return;
-  const dm = chat.type === 'user' && chat.id === actor.id;
-  if (!dm && !group(chat)) return;
+  const actor = chat.type === 'chat' && chat.chatType === 'channel' ? undefined : m.sender;
+  const scope = commandContext(chat, actor, cfg.scope.allows);
+  if (!scope) return;
+  const quiet = () => console.warn('A command response could not be delivered.');
+  if (scope === 'channel') {
+    const ctx: MenuContext = { assistantOnline: !!authorized, mediaConfigured: !!cfg.mediaBase, owner: false, inGroup: false };
+    if (parsed.name === 'help') void send(m, helpCard(emoji, ctx, undefined, helpTopic(parsed.args, false))).catch(quiet);
+    else if (parsed.name === 'status' || parsed.name === 'ping') void send(m, statusCard(ctx, emoji)).catch(quiet);
+    else if (isPreview(parsed.name)) void browse(m, parsed.name, parsed.args).catch(quiet);
+    else void send(m, info('Channel commands', 'Use /search, /playlist, /help or /status here. Playback and group controls need a group Voice Chat.', emoji)).catch(quiet);
+    return;
+  }
+  if (!actor || !human(actor)) return;
   if (parsed.name === 'start' || parsed.name === 'help' || parsed.name === 'status') {
     void sendMenu(m, actor, parsed.name, parsed.args);
     return;
   }
   if (!group(chat)) {
+    if (isPreview(parsed.name)) { void browse(m, parsed.name, parsed.args).catch(quiet); return; }
     const card = parsed.name === 'ping' ? info('Bot online', 'Playback assistant: ' + (authorized ? 'online.' : 'offline.'), emoji) :
-      info('Voice Chat', 'Add the bot and playback assistant to a Telegram group, then run music commands there.', emoji);
-    void send(m, card).catch(() => console.warn('A DM reply could not be delivered.'));
+      info('Voice Chat', 'Use /search here. For playback controls and queue, run this command in the group with the active Voice Chat.', emoji);
+    void send(m, card).catch(quiet);
     return;
+  }
+  const leftAt = absent.get(chat.id);
+  if (leftAt !== undefined) {
+    if (!chat.isMember || m.date.getTime() <= leftAt) return;
+    absent.delete(chat.id);
   }
   know(chat);
   void handle(m, chat, actor, parsed.name, parsed.args).catch(() =>
