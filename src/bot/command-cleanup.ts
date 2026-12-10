@@ -14,14 +14,20 @@ export function canCleanCommand(message: CommandMessage, enabled: boolean) {
 
 /**
  * Keep the actual command as the default reply anchor. Cleanup is possible
- * only when the command already replied to a separate ordinary-chat message.
+ * only when a separate, ordinary-chat reply anchor is available.
  */
-export function commandReplyAnchor(message: CommandMessage & Pick<Message, 'replyToMessage'>, enabled: boolean) {
+export function commandReplyAnchor(message: CommandMessage & Pick<Message, 'replyToMessage'>, enabled: boolean, recent?: () => number | undefined) {
   const original = message.replyToMessage;
-  if (canCleanCommand(message, enabled) && message.chat.type === 'chat' && !message.chat.isForum &&
-      original?.origin === 'same_chat' && !original.isScheduled && !original.isForumTopic &&
-      Number.isSafeInteger(original.id) && original.id! > 0 && original.id! < message.id) {
-    return { command: message.id, original: original.id! };
+  if (canCleanCommand(message, enabled) && message.chat.type === 'chat' && !message.chat.isForum) {
+    if (original?.origin === 'same_chat' && !original.isScheduled && !original.isForumTopic &&
+        Number.isSafeInteger(original.id) && original.id! > 0 && original.id! < message.id) {
+      return { command: message.id, original: original.id! };
+    }
+    // An explicit but unsuitable reply must not be silently replaced.
+    const fallback = !original ? recent?.() : undefined;
+    if (fallback !== undefined && Number.isSafeInteger(fallback) && fallback > 0 && fallback < message.id) {
+      return { command: message.id, original: fallback };
+    }
   }
   return { command: message.id };
 }

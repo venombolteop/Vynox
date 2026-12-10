@@ -262,3 +262,31 @@ test('leaving while media is preparing cancels the start and suppresses its queu
   assert.equal(events.some(event => event.chatId === -1 && ['started', 'failed'].includes(event.phase)), false);
   await rooms.close();
 });
+
+test('the /play observer ends with its request and never sees controls or automatic advances', async () => {
+  const { voice, starts } = fixture();
+  const requests = [], global = [];
+  const rooms = new Rooms(voice, undefined, undefined, 16, e => global.push(e.phase));
+  await rooms.enqueueMany(-1, [track('a')], e => requests.push([e.phase, e.track.id]));
+  await rooms.enqueueMany(-1, [track('b')], e => requests.push([e.phase, e.track.id]));
+  await rooms.enqueue(-1, track('c'));
+  await rooms.control(-1, 'pause');
+  await rooms.control(-1, 'resume');
+  await rooms.control(-1, 'skip');
+  starts[1](false);
+  await tick();
+  await rooms.control(-1, 'stop');
+  assert.deepEqual(requests, [['started', 'a'], ['queued', 'b']]);
+  assert.deepEqual(global, ['started', 'queued', 'queued', 'paused', 'resumed', 'skipped', 'started', 'finished', 'started', 'ended']);
+  await rooms.close();
+});
+
+test('initial playback failures remain visible to the active /play observer', async () => {
+  const { voice } = fixture();
+  voice.start = async () => { throw new Error('test failure'); };
+  const rooms = new Rooms(voice);
+  const requests = [];
+  await assert.rejects(rooms.enqueueMany(-1, [track('a')], e => requests.push(e)), /test failure/);
+  assert.deepEqual(requests.map(e => [e.phase, e.cause, e.track.id]), [['failed', 'start-failed', 'a']]);
+  await rooms.close();
+});

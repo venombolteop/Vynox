@@ -17,10 +17,10 @@ import { findBlindbeatTracks } from '../modules/blindbeat/lookup.js';
 import { Mixtapes, mixCard, parseMixCode } from '../modules/mixtape/mixtape.js';
 import { commandReplyAnchor, cleanHandledCommand } from './command-cleanup.js';
 import { startupAnnouncer } from './startup.js';
-import { chatLifecycleLogger, PresenceDedupe, presenceFromMember, presenceFromMessage, type ChatPresence } from './chat-lifecycle.js';
+import { PresenceDedupe, presenceFromMember, presenceFromMessage, type ChatPresence } from './chat-lifecycle.js';
 import { Media } from '../media/provider.js';
 import { downloadTelegram, telegramTrack } from '../media/platforms/telegram.js';
-import { Rooms, type PlayView, type Track, type Operation, type VoicePort } from '../playback/rooms.js';
+import { Rooms, type PlayView, type RoomEvent, type Track, type Operation, type VoicePort } from '../playback/rooms.js';
 import { TelegramVoice } from '../voice/telegram.js';
 import { isAdmin, mayControl, commandNames, parseCommand, seekSeconds, type MusicCommand } from '../modules/music/access.js';
 import { deployedRevision, markReady, ownerScope, updateCard, Updater } from '../modules/update/controller.js';
@@ -114,7 +114,8 @@ const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, ori
 };
 const send = async (m: Message, markup: string) => (await sendCardReply(m, markup)).sent;
 const commandReply = (m: Message) => {
-  const anchor = commandReplyAnchor(m, cfg.scope.cleanCommands);
+  const anchor = commandReplyAnchor(m, cfg.scope.cleanCommands,
+    () => replyAnchors.cleanupBefore(m.chat.id, replyScope(m), m.id));
   let keepCommand = anchor.original === undefined;
   let confirmed: number | undefined;
   return {
@@ -123,7 +124,7 @@ const commandReply = (m: Message) => {
       // retained an independent native reply target in this same chat.
       const result = await sendCardReply(m, markup, cover, anchor.original, quick, strict);
       const actualReply = result.sent.replyToMessage;
-      if (result.replyTo !== anchor.original || actualReply?.origin !== 'same_chat' ||
+      if (result.sent.chat.id !== m.chat.id || result.replyTo !== anchor.original || actualReply?.origin !== 'same_chat' ||
           actualReply.id !== anchor.original) keepCommand = true;
       confirmed = result.sent.id;
       return result.sent;
@@ -150,7 +151,6 @@ const hints = new Map<number, string>();
 const know = (chat: Chat) => {
   if (chat.username && /^[a-z][a-z0-9_]{2,31}$/i.test(chat.username)) keepRecent(hints, chat.id, '@' + chat.username);
 };
-const logPresence = chatLifecycleLogger(tg, cfg.scope.loggerId, me.username ?? undefined, emoji, shutdown.signal);
 const presenceSeen = new PresenceDedupe();
 const absent = new Map<number, number>();
 const announce = startupAnnouncer(tg, cfg.scope.loggerId, me, authorized, emoji, {
@@ -238,6 +238,9 @@ const settings = new Settings(join(cfg.stateDir, 'groups.sqlite'));
 const playbackLogger = new PlaybackLogger({
   tg, stateDir: cfg.stateDir, ownerId: cfg.ownerId, destination: cfg.scope.loggerId, emoji, signal: shutdown.signal, covers,
 });
+const logPlay: (event: RoomEvent) => void = event => {
+  void playbackLogger.log(event).catch(() => console.warn('A /play log was not delivered.'));
+};
 const unavailable: VoicePort = {
   async start() { throw new Error('Playback assistant is offline. Authorize it locally, then restart Next.'); },
   async stop() {}, async pause() { return false; }, async resume() { return false; },
@@ -250,7 +253,6 @@ const rooms = new Rooms(authorized ? new TelegramVoice(assistant, { audio: (...a
   updatePanel, undefined, cfg.scope.max, event => {
     try { mixtapes.observe(event); }
     catch { console.warn('Mixtape could not store a playback event.'); }
-    void playbackLogger.log(event).catch(() => console.warn('A playback log was not delivered.'));
   });
 const blindbeat = new Blindbeat(rooms, emoji);
 const menus = new MenuSessions();
@@ -323,16 +325,16 @@ const autoUpdate = cfg.autoUpdate && authorized && revision ? setInterval(() => 
     .finally(() => { requestingUpdate = false; });
 }, 60_000) : undefined;
 autoUpdate?.unref();
-type Selection = { group: number; actor: number; messageId?: number; tracks: Track[]; expires: number };
+type Selection = { group: number; actor: number; messageId?: number; tracks: Track[]; expires: number; logPlay?: boolean };
 const selections = new Map<string, Selection>();
 const expire = () => {
   for (const [key, value] of selections) if (value.expires <= Date.now()) selections.delete(key);
   if (selections.size >= 64) selections.delete(selections.keys().next().value!);
 };
 const trackFor = (u: User, track: Track) => ({ ...track, requestedBy: u.id, label: u.displayName.slice(0, 80) });
-const add = (chat: number, u: User, tracks: Track[]) => {
+const add = (chat: number, u: User, tracks: Track[], log = false) => {
   if (absent.has(chat)) throw new Error('The bot is no longer in that group.');
-  return rooms.enqueueMany(chat, tracks.map(t => trackFor(u, t)));
+  return rooms.enqueueMany(chat, tracks.map(t => trackFor(u, t)), log ? logPlay : undefined);
 };
 function trackPresence(event: ChatPresence | undefined) {
   if (!event || !presenceSeen.accepts(event)) return;
@@ -348,7 +350,6 @@ function trackPresence(event: ChatPresence | undefined) {
     for (const [key, selection] of selections) if (selection.group === event.chat.id) selections.delete(key);
     void rooms.leave(event.chat.id).catch(() => console.warn('Could not release playback after the bot left a chat.'));
   }
-  void logPresence(event).catch(() => console.warn('A group lifecycle log was not delivered.'));
 }
 dispatcher.onChatMemberUpdate(update => trackPresence(presenceFromMember(update, me.id)), -4);
 dispatcher.onNewMessage(message => {
@@ -556,6 +557,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     await status('Update pending', 'Wait for the host update before queuing more music.'); return;
   }
   if (blocked(chat.id)) { await status('One request at a time', 'A music request is already being prepared.'); return; }
+  const logThisPlay = name === 'play' && /^\/play(?:@[a-z0-9_]+)?(?:\s|$)/i.test(m.text.trim());
   busy.add(chat.id);
   try {
     const note = await reply(info('Working on your request',
@@ -569,7 +571,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
       const problem = error instanceof Error ? error.message : '';
       const detail = /^(?:Use |Give |Reply to |Protected audio|Media API|Local YouTube:|Spotify did not|Apple Music did not|SoundCloud did not|JioSaavn did not|Resso did not)/.test(problem)
         ? problem : 'This source could not be read. Try a song name or a supported audio file.';
-      if (name !== 'search') void playbackLogger.log({ chatId: chat.id, phase: 'failed', cause: 'source-failed' });
+      if (logThisPlay) logPlay({ chatId: chat.id, phase: 'failed', cause: 'source-failed' });
       await show(info('Source unavailable', name === 'search' ? detail :
         detail + ' · Ref: ' + playbackLogger.reference(chat.id), emoji)); return;
     }
@@ -580,7 +582,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     if (name === 'search' || catalog) {
       expire();
       const token = randomBytes(8).toString('hex');
-      const entry: Selection = { actor: actor.id, group: chat.id, tracks, expires: Date.now() + 120_000 };
+      const entry: Selection = { actor: actor.id, group: chat.id, tracks, expires: Date.now() + 120_000, logPlay: logThisPlay };
       selections.set(token, entry);
       try { entry.messageId = note.id; await show(searchCard(tracks, token, emoji, catalog ? catalog.platform + ' · ' + catalog.title : undefined)); }
       catch (error) { selections.delete(token); throw error; }
@@ -593,7 +595,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
         return;
       }
       let v: PlayView;
-      try { v = await add(chat.id, actor, name === 'playlist' ? tracks : tracks.slice(0, 1)); }
+      try { v = await add(chat.id, actor, name === 'playlist' ? tracks : tracks.slice(0, 1), logThisPlay); }
       catch (error) {
         await editPanel(chat.id, chat.inputPeer, loading.id, info('Playback unavailable', (error instanceof Error ? error.message : 'Try again.') +
           ' · Ref: ' + playbackLogger.reference(chat.id), emoji))
@@ -826,7 +828,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
     try {
       void answer('Adding track…');
       const before = rooms.view(chat.id);
-      const v = await add(chat.id, actor, [track]);
+      const v = await add(chat.id, actor, [track], entry.logPlay);
       if (!before.current && !before.interrupted) {
         mountPanel(chat, query.messageId);
         updatePanel(chat.id, v);

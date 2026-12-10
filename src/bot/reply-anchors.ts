@@ -36,6 +36,13 @@ export class ReplyAnchors {
     this.entries.set(key, [{ id, expires, stable }, ...previous].slice(0, 8));
   }
 
+  /** Only ordinary, recent anchors eligible to outlive command cleanup. */
+  cleanupBefore(chatId: number, scope: number | undefined, command: number) {
+    if (scope === undefined) return;
+    return this.entries.get(chatId + ':' + scope)?.find(entry =>
+      entry.stable && entry.id < command && entry.expires > this.now())?.id;
+  }
+
   before(chatId: number, scope: number | undefined, command: number) {
     if (scope === undefined) return [];
     const list = (this.entries.get(chatId + ':' + scope) ?? [])

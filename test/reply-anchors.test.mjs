@@ -42,3 +42,17 @@ test('diagnostics distinguish a sent card without a reply from Telegram reducing
   assert.equal(richReceiptIssue(msg, 0, true), 'catalogue-empty-for-card');
   assert.equal(richReceiptIssue({ ...msg, replyToMessage: null }, 2, true), 'reply-not-confirmed');
 });
+
+test('cleanup only uses an older stable anchor in the same chat and topic', () => {
+  let now = 1000;
+  const anchors = new ReplyAnchors(() => now);
+  anchors.remember({ id: 8, chat: group, text: '/play previous' });
+  assert.equal(anchors.cleanupBefore(group.id, 0, 10), undefined);
+  anchors.remember({ id: 5, chat: group, text: 'Previous message' });
+  anchors.add(group.id, 0, 25);
+  assert.equal(anchors.cleanupBefore(group.id, 0, 10), 5);
+  assert.equal(anchors.cleanupBefore(group.id, 2, 10), undefined);
+  assert.equal(anchors.cleanupBefore(-10002, 0, 10), undefined);
+  now += 16 * 60_000;
+  assert.equal(anchors.cleanupBefore(group.id, 0, 10), undefined);
+});

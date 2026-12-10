@@ -219,3 +219,14 @@ test('playback logger uploads spoiler art only to the verified destination and p
   assert.equal(calls, 1, 'no thumbnail fetch for a private attachment or unverified destination');
   assert.equal(cards.length, 3);
 });
+
+test('logger delivery ignores all playback controls and background lifecycle events', async t => {
+  const f = await fixture(t);
+  await f.logger.command(owner, 'enable', async () => 501);
+  for (const phase of ['paused', 'resumed', 'skipped', 'ended', 'finished', 'interrupted', 'seeked', 'reconnected']) {
+    await f.logger.log({ ...event, phase });
+  }
+  assert.equal(f.messages.length, 0);
+  await f.logger.log(event);
+  assert.equal(f.messages.length, 1);
+});

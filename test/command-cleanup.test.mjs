@@ -41,3 +41,11 @@ test('cleanup never deletes a command when that command is the only reliable rep
   assert.deepEqual(commandReplyAnchor({ ...message, chat: { ...message.chat, isForum: true } }, true), { command: 13 });
   assert.deepEqual(commandReplyAnchor({ ...message, chat: { type: 'user', id: 105 } }, true), { command: 13 });
 });
+
+test('standalone addressed commands use a stable prior anchor, never a DM or an unverified reply', () => {
+  const recent = () => 11;
+  assert.deepEqual(commandReplyAnchor(incoming, true, recent), { command: 13, original: 11 });
+  assert.deepEqual(commandReplyAnchor(incoming, false, recent), { command: 13 });
+  assert.deepEqual(commandReplyAnchor(incoming, true, () => 16), { command: 13 });
+  assert.deepEqual(commandReplyAnchor({ ...incoming, replyToMessage: { origin: 'external_chat', id: 8 } }, true, recent), { command: 13 });
+});
