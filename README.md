@@ -132,7 +132,7 @@ After setup, the owner can use `/update` and `/updatestatus`. Check the exact ru
 
 | If you need to… | Do this |
 | --- | --- |
-| Check bot vs. assistant readiness | Use `/ping` and `/status`. The startup card reports both identities separately; bot commands can still work if the playback assistant is offline. |
+| Check bot vs. assistant readiness | Use `/ping`. The bot owner can use `/status` in DM for detailed host checks. The startup card reports both identities separately; bot commands can still work if the playback assistant is offline. |
 | Enable playback logging | Use `/logger enable`, `/logger disable`, or the buttons on `/logger`. It defaults to off and requires the configured verified private logger with no public username or linked discussion. Reports include verified source group name/ID, public track metadata, outcomes and timing, not private requesters, invite links or message contents. |
 | Manage startup, DM start or group report logs | Startup and bot add/leave use the configured destination. The separate DM start logger records each `/start` and basic Telegram profile fields only in a verified private logger. If Telegram exposes a separately set **public** profile photo or video, it may be sent as a spoiler. Set `VM_START_LOGGER=0` to disable DM start logging. Group reports use their own `/setlog`. |
 | Investigate an update or native failure | In the owner’s DM, use `/updatestatus` or `/logs file`. On Linux, check `venommusic-next.service` logs for Telegram readiness, not just the systemd “active” state. Native dependencies must be built with the same Node 24 runtime the service uses. |

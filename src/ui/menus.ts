@@ -28,19 +28,20 @@ const pages = {
       ['JioSaavn · Resso', 'Use public metadata when available, then choose a matching result.'],
       ['Telegram audio', 'Reply to an accessible audio file or voice note.']] },
   settings: { label: 'Group Settings', icon: 'GROUP', description: 'Check bot health and choose who can request new tracks.',
-    commands: [['/status · /ping', 'Check whether the bot and playback assistant are online.'],
+    commands: [['/ping', 'Check whether the bot and playback assistant are online.'],
       ['/settings', 'Show the group play mode.'], ['/playmode open | admins', 'Admins choose who can queue music.'],
       ['Voice Chat', 'Add the playback assistant to the group and let it speak.']] },
   owner: { label: 'Owner Tools', icon: 'UPDATE', description: 'Maintains VenomMusic Next only.',
     commands: [['/update', 'Queue an update when the player is idle.'],
       ['/updatestatus', 'Check the host updater and release status.'],
+      ['/status', 'View detailed music and host diagnostics in the owner DM.'],
       ['/logger enable | disable', 'Control playback logging in the private logger group.'],
       ['Auto-update', 'Checks main and applies changes only when no playback or queue is active.']] },
 } as const satisfies Record<string, { label: string; icon: Icon; description: string; commands: readonly (readonly [string, string])[] }>;
 type Topic = HelpTopic;
 export type MenuPage = Topic | DetailPage | 'home' | 'help' | 'status' | 'grouphelp';
 export type MenuContext = {
-  botUsername?: string; assistantOnline: boolean; mediaConfigured: boolean; localYoutube?: boolean; mediaTools?: MediaToolsStatus; autoMediaStage?: AutoMediaStage; owner: boolean; inGroup: boolean;
+  botUsername?: string; assistantOnline: boolean; mediaConfigured: boolean; localYoutube?: boolean; mediaTools?: MediaToolsStatus; autoMediaStage?: AutoMediaStage; owner: boolean; inGroup: boolean; privateStatus?: boolean;
   welcome?: {
     actor: Pick<StartupIdentity, 'id' | 'displayName'>;
     bot: Pick<StartupIdentity, 'id' | 'displayName'>;
@@ -54,14 +55,18 @@ const helpRoutes: Readonly<Record<string, Topic>> = {
   loop: 'queue', shuffle: 'queue', remove: 'queue', clearqueue: 'queue', control: 'control', controls: 'control',
   pause: 'control', resume: 'control', skip: 'control', end: 'control', seek: 'control',
   voteskip: 'control', reconnect: 'control', sources: 'sources', lyrics: 'sources',
-  spotify: 'sources', youtube: 'sources', apple: 'sources', status: 'settings', ping: 'settings', settings: 'settings', playmode: 'settings',
+  spotify: 'sources', youtube: 'sources', apple: 'sources', status: 'owner', ping: 'settings', settings: 'settings', playmode: 'settings',
   owner: 'owner', update: 'owner', updatestatus: 'owner',
 };
 export const validPage = (value: string): value is MenuPage =>
   value === 'home' || value === 'help' || value === 'status' || value === 'grouphelp' || Object.hasOwn(pages, value) || detailCommand(value) !== undefined;
 export function ownerOnlyPage(page: MenuPage) {
   const command = detailCommand(page);
-  return page === 'owner' || (!!command && guides[command].topic === 'owner');
+  return page === 'status' || page === 'owner' || (!!command && guides[command].topic === 'owner');
+}
+export function mayOpenMenuPage(page: MenuPage, context: { owner: boolean; privateStatus?: boolean }) {
+  if (page === 'status' || page === 'cmd_status') return context.owner && context.privateStatus === true;
+  return !ownerOnlyPage(page) || context.owner;
 }
 export function helpTopic(value: string, owner: boolean): Topic | undefined {
   const key = value.trim().replace(/^\//, '').toLowerCase().split(/\s+/, 1)[0] ?? '';
@@ -75,6 +80,7 @@ const nav = (token: string, page: MenuPage, label: string, icon: Icon) =>
 const username = (input?: string) => input && /^[a-z][a-z0-9_]{2,31}$/i.test(input) ? input : undefined;
 const code = (input: string) => input.startsWith('/') ? '<code>' + escape(input) + '</code>' : escape(input);
 export function statusCard(ctx: MenuContext, ids: EmojiPalette, token?: string) {
+  if (!mayOpenMenuPage('status', ctx)) return title('Not available', ids, 'WARN');
   const stats = ctx.queue && ctx.inGroup ? [
     ['Player', ctx.queue.playing ? (ctx.queue.paused ? 'Paused' : 'Playing') : ctx.queue.interrupted ? 'Interrupted' : 'Idle', 'PLAY'],
     ['Up next', String(ctx.queue.upcoming), 'QUEUE'],
@@ -125,7 +131,7 @@ export function homeCard(ctx: MenuContext, ids: EmojiPalette, token: string) {
       { text: 'Support Channel', icon: 'INFO', url: welcome.links.channel },
       { text: 'Support Group', icon: 'GROUP', url: welcome.links.group },
     ], ids) : '') +
-    buttonRow([nav(token,'status','Status','STATUS'),
+    buttonRow([...(mayOpenMenuPage('status', ctx) ? [nav(token,'status','Status','STATUS')] : []),
       ...(!ctx.inGroup && bot ? [{ text: 'Add to Group', icon: 'GROUP' as const, symbol: '+', url: `https://t.me/${bot}?startgroup=music` }] : []),
     ], ids);
 }
@@ -145,13 +151,13 @@ export function helpCard(ids: EmojiPalette, ctx?: MenuContext, token?: string, t
   }
   const item = pages[topic];
   const page = list.indexOf(topic);
-  const commandsHere = Object.entries(guides).filter(([, guide]) => guide.topic === topic)
+  const commandsHere = Object.entries(guides).filter(([name, guide]) => guide.topic === topic && (name !== 'status' || !!ctx && mayOpenMenuPage('status', ctx)))
     .map(([name, guide]) => nav(token ?? '', `cmd_${name}` as DetailPage, '/' + name, guide.icon));
   const commandRows = [];
   for (let i = 0; i < commandsHere.length; i += 2)
     commandRows.push(buttonRow(commandsHere.slice(i, i + 2), ids));
   return title(item.label, ids, item.icon) + quote(item.description, ids) +
-    table(item.commands.map(([cmd, desc]) => {
+    table(item.commands.filter(([cmd]) => cmd !== '/status' || !!ctx && mayOpenMenuPage('status', ctx)).map(([cmd, desc]) => {
       const names = [...cmd.matchAll(/\/([a-z]+)/g)].map(match => match[1]);
       const matching = Object.entries(musicAliases).filter(([, primary]) => names.includes(primary));
       const shortcut = matching.length ? '<br/><i>Also:</i> ' + matching.map(([word]) => code('/' + word)).join(' · ') : '';
@@ -165,9 +171,9 @@ export function helpCard(ids: EmojiPalette, ctx?: MenuContext, token?: string, t
 }
 export function commandGuide(page: DetailPage, ctx: MenuContext, ids: EmojiPalette, token?: string) {
   const command = detailCommand(page);
-  if (!command || ownerOnlyPage(page) && !ctx.owner) return helpCard(ids, ctx, token);
+  if (!command || !mayOpenMenuPage(page, ctx)) return helpCard(ids, ctx, token);
   const guide = guides[command];
-  const names = Object.keys(guides).filter((name) => isHelpCommand(name) && guides[name].topic === guide.topic);
+  const names = Object.keys(guides).filter((name) => isHelpCommand(name) && guides[name].topic === guide.topic && (name !== 'status' || mayOpenMenuPage('status', ctx)));
   const offset = names.indexOf(command);
   const siblings = (direction: -1 | 1) => names[offset + direction];
   const aliases = Object.entries(musicAliases).filter(([, target]) => target === command).map(([alias]) => code('/' + alias));
@@ -186,6 +192,8 @@ export function commandGuide(page: DetailPage, ctx: MenuContext, ids: EmojiPalet
 }
 
 export function helpForInput(ids: EmojiPalette, ctx: MenuContext, arg: string, token?: string) {
+  const requested = canonicalMusicCommand((arg.trim().replace(/^\//, '').toLowerCase().split(/\s+/, 1)[0] ?? ''));
+  if (requested === 'status' && !mayOpenMenuPage('status', ctx)) return helpCard(ids, ctx, token, undefined, true);
   const detail = requestedDetail(arg, ctx.owner);
   if (detail) return commandGuide(detail, ctx, ids, token);
   const topic = helpTopic(arg, ctx.owner);

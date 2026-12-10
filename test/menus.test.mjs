@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { homeCard, helpCard, helpTopic, menuCard, statusCard } from '../dist/ui/menus.js';
+import { homeCard, helpCard, helpTopic, menuCard, statusCard, helpForInput } from '../dist/ui/menus.js';
 import { MenuSessions } from '../dist/modules/menu/sessions.js';
 import { makePalette, progressIcons } from '../dist/ui/emoji.js';
 import { playerCard, searchCard, info } from '../dist/ui/cards.js';
@@ -39,7 +39,7 @@ test('help topics have commands, paging and owner-only navigation', () => {
   assert.doesNotMatch(menuCard('owner', ctx, ids, token), /updatestatus/);
 });
 test('status, search and alerts share theme, and progress uses readable segments irrespective of DB', () => {
-  assert.match(statusCard({ ...ctx, inGroup: true, queue: { upcoming: 4, playing: true, paused: true, interrupted: false } }, ids), /Paused/);
+  assert.match(statusCard({ ...ctx, owner: true, privateStatus: true }, ids), /Venom Media API/);
   assert.match(searchCard([{ title: 'Music' }], token, ids), /data="vmselect:[^"]+">▶️ 1<\/tg-button/);
   assert.match(info('Playback unavailable','Audio failed',ids), /❌ Playback unavailable/);
   const track = { source: 'sample', id: 'a', title: 'Title', requestedBy: 1, label: 'Name', seconds: 20 };
@@ -139,18 +139,57 @@ test('welcome links accept public overrides and never include private invites or
 });
 
 test('status shows standalone YouTube even when the Media API is not configured', () => {
-  const card = menuCard('status', { ...ctx, localYoutube: true, mediaConfigured: false }, ids, token);
+  const card = menuCard('status', { ...ctx, owner: true, privateStatus: true, localYoutube: true, mediaConfigured: false }, ids, token);
   assert.match(card, /Local yt-dlp/);
   assert.doesNotMatch(card, /Local files and Telegram audio only/);
-  assert.match(menuCard('status', { ...ctx, localYoutube: true, mediaConfigured: true }, ids, token), /Configured · lyrics/);
+  assert.match(menuCard('status', { ...ctx, owner: true, privateStatus: true, localYoutube: true, mediaConfigured: true }, ids, token), /Configured · lyrics/);
 });
 
 test('status separates Media API selection from detected local tools without exposing paths', () => {
-  const card = menuCard('status', { ...ctx, mediaConfigured: true, localYoutube: false,
+  const card = menuCard('status', { ...ctx, owner: true, privateStatus: true, mediaConfigured: true, localYoutube: false,
     mediaTools: { ytDlp: true, runtimes: ['Node', 'Deno'], ffmpeg: true, aria2: false, wpc: 'detected' } }, ids, token);
   assert.match(card, /YouTube source/);
   assert.match(card, /Venom Media API/);
   assert.match(card, /yt-dlp/);
   assert.match(card, /Node · Deno/);
   assert.match(card, /Detected · inactive/);
+});
+
+test('status button, help, commands and old callbacks require the exact owner DM', async () => {
+  const { mayReadPrivateStatus } = await import('../dist/config/scope.js');
+  const { parseCommand } = await import('../dist/modules/music/access.js');
+  const owner = { type: 'user', id: 55 };
+  const stranger = { type: 'user', id: 66 };
+  const group = { type: 'chat', id: -123, chatType: 'supergroup' };
+  const channel = { type: 'chat', id: -124, chatType: 'channel' };
+  assert.equal(mayReadPrivateStatus(owner, owner, 55), true);
+  assert.equal(mayReadPrivateStatus(stranger, stranger, 55), false);
+  assert.equal(mayReadPrivateStatus(stranger, owner, 55), false);
+  assert.equal(mayReadPrivateStatus(group, owner, 55), false);
+  assert.equal(mayReadPrivateStatus(channel, undefined, 55), false);
+  assert.equal(mayReadPrivateStatus(owner, { ...owner, isBot: true }, 55), false);
+  assert.equal(parseCommand('/health').name, 'status');
+
+  const ownerDm = { ...ctx, owner: true, privateStatus: true };
+  const ownerGroup = { ...ctx, owner: true, inGroup: true };
+  for (const publicCtx of [ctx, ownerGroup]) {
+    assert.doesNotMatch(homeCard(publicCtx, ids, token), /:status"/);
+    assert.doesNotMatch(menuCard('settings', publicCtx, ids, token), /\/status|cmd_status/);
+    assert.doesNotMatch(menuCard('owner', publicCtx, ids, token), /\/status|cmd_status/);
+    assert.doesNotMatch(helpForInput(ids, publicCtx, 'health', token), /Music status|\/status/);
+    assert.doesNotMatch(statusCard(publicCtx, ids), /YouTube source|Media API|FFmpeg/);
+  }
+  assert.match(homeCard(ownerDm, ids, token), /:status"/);
+  assert.match(helpForInput(ids, ownerDm, 'status', token), /Owner DM only/);
+
+  const menus = new MenuSessions();
+  for (const [chat, allowed] of [[55, true], [-123, false]]) {
+    const id = menus.open(chat, 55);
+    menus.bind(id, 22);
+    for (const page of ['status', 'cmd_status']) {
+      const hit = menus.claim('vmnav:' + id + ':' + page, { chat, actor: 55, owner: true, privateStatus: allowed, message: 22 });
+      assert.equal(!!hit, allowed);
+      hit?.release();
+    }
+  }
 });

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { ownerOnlyPage, validPage, type MenuPage } from '../../ui/menus.js';
+import { mayOpenMenuPage, validPage, type MenuPage } from '../../ui/menus.js';
 
 type Session = { chat: number; actor: number; message?: number; until: number; busy?: boolean };
 export class MenuSessions {
@@ -18,14 +18,14 @@ export class MenuSessions {
     if (item && item.message === undefined) item.message = message;
   }
   discard(token: string) { this.sessions.delete(token); }
-  claim(data: string, context: { chat: number; actor: number; message: number; owner: boolean }):
+  claim(data: string, context: { chat: number; actor: number; message: number; owner: boolean; privateStatus?: boolean }):
     { token: string; page: MenuPage; release(): void } | null {
     const match = /^vmnav:([a-f0-9]{16}):([a-z_]+)$/.exec(data);
     if (!match || !validPage(match[2]!)) return null;
     const token = match[1]!, page = match[2]!;
     const item = this.sessions.get(token);
     if (!item || item.busy || item.until <= this.now() || item.chat !== context.chat ||
-        item.actor !== context.actor || item.message !== context.message || (ownerOnlyPage(page) && !context.owner)) return null;
+        item.actor !== context.actor || item.message !== context.message || !mayOpenMenuPage(page, context)) return null;
     item.busy = true;
     return { token, page, release: () => { item.busy = false; } };
   }

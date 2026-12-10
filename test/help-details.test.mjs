@@ -17,7 +17,7 @@ test('every registered music command has syntax, role, context, real examples an
     assert.ok(entry.permissions && entry.where, name);
     assert.ok(entry.examples.some(([line, purpose]) => line.startsWith('/') && purpose.length > 12), name);
     assert.ok(entry.notes.length > 0, name);
-    const rich = helpForInput({}, {...ctx,owner:true}, name, token);
+    const rich = helpForInput({}, {...ctx,owner:true,privateStatus:true,inGroup:false}, name, token);
     assert.equal((rich.match(/<aside><i>/g) ?? []).length, 3, name);
     assert.equal((rich.match(/<table bordered striped compact>/g) ?? []).length, 3, name);
     assert.match(rich, /Permissions/);

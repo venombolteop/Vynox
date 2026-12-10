@@ -79,3 +79,30 @@ test('definite Telegram media rejection retries the card as text, but an ambiguo
     assert.equal(sends, ambiguous ? 1 : 2);
   }
 });
+
+test('cold optional art never blocks a reply and later reuses the same spoiler photo', async () => {
+  let release;
+  const stalled = new Promise(resolve => { release = resolve; });
+  let ensures = 0;
+  let uploads = 0;
+  const art = new CommandArt({
+    async resolvePeer(input) { return input; },
+    async call() {
+      uploads++;
+      return { _: 'messageMediaPhoto', photo: { ...photo, _: 'photo' } };
+    },
+  }, new AbortController().signal, {
+    ensure() { ensures++; return stalled; },
+    pick() { return { url: 'https://example.org/pending.jpg' }; },
+  });
+  assert.equal(art.take(-10, peer, photo), photo);
+  assert.equal(ensures, 0);
+  assert.equal(art.take(-10, peer), undefined);
+  assert.equal(art.take(-10, peer), undefined);
+  assert.deepEqual([ensures, uploads], [1, 0]);
+  release();
+  const warmed = await art.get(-10, peer);
+  assert.deepEqual(warmed, photo);
+  assert.equal(art.take(-10, peer), warmed);
+  assert.deepEqual([ensures, uploads], [1, 1]);
+});

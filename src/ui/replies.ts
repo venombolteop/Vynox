@@ -21,7 +21,7 @@ export function botHealth(ids: EmojiPalette, assistant: boolean, uptime: number,
     ['Telegram', 'Connected via MTProto', 'OK'],
     ['Assistant', assistant ? 'Online' : 'Offline', assistant ? 'OK' : 'WARN'],
     ['Uptime', timeLabel(uptime), 'CLOCK'],
-  ], assistant ? undefined : 'Playback needs the assistant. See /status.');
+  ], assistant ? undefined : 'Playback needs the playback assistant.');
 }
 
 export function requestMode(ids: EmojiPalette, mode: 'admins' | 'open', changed: boolean) {

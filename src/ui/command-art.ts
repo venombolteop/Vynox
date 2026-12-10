@@ -35,6 +35,14 @@ export class CommandArt {
     return !this.signal.aborted && entry && entry.until > this.now() ? entry.photo : undefined;
   }
 
+  /** Optional art must never delay the first reply. Warm it for subsequent cards. */
+  take(chatId: number, peer: InputPeerLike, existing?: TrackPhoto): TrackPhoto | undefined {
+    if (existing) return existing;
+    const ready = this.peek(chatId);
+    if (!ready) void this.get(chatId, peer);
+    return ready;
+  }
+
   get(chatId: number, peer: InputPeerLike, existing?: TrackPhoto): Promise<TrackPhoto | undefined> {
     if (existing) return Promise.resolve(existing);
     if (this.signal.aborted || !Number.isSafeInteger(chatId) || !chatId) return noArt;

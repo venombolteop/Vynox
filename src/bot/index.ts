@@ -6,7 +6,7 @@ import { TelegramClient, type Chat, type Message, type User } from '@mtcute/node
 import { config } from '../config/env.js';
 import { inspectMediaTools } from '../config/media-status.js';
 import { provisionManagedMedia, type AutoMediaStage } from '../modules/update/media-setup.js';
-import { commandContext, isMusicGroup } from '../config/scope.js';
+import { commandContext, isMusicGroup, mayReadPrivateStatus } from '../config/scope.js';
 import { bounded } from './time.js';
 import { ReplyAnchors, replyScope } from './reply-anchors.js';
 import { maintainPlayerReply } from './player-reply.js';
@@ -90,7 +90,7 @@ function checkRichReceipt(sent: Message, markup: string, isGroup: boolean) {
     }
   } catch { /* diagnostics should not change a confirmed delivery */ }
 }
-const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, original?: number, quick = false, strict = false) => {
+const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, original?: number, _quick = false, strict = false) => {
   const peer = m.chat.inputPeer;
   const scope = replyScope(m);
   const threadId = scope && scope > 1 ? scope : undefined;
@@ -99,10 +99,8 @@ const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, ori
     abortSignal: AbortSignal.timeout(8000),
   });
   replyAnchors.remember(m);
-  // A slow image fetch must not cause the loading card to miss its original
-  // command. The live player's edit can attach the photo once it's ready.
-  if (quick && !photo) void commandArt.get(m.chat.id, peer);
-  const artwork = quick ? photo ?? commandArt.peek(m.chat.id) : await commandArt.get(m.chat.id, peer, photo);
+  // Optional art must not block commands. The shared cache warms in parallel.
+  const artwork = commandArt.take(m.chat.id, peer, photo);
   const result = await stableReply(m.id, original, replyTo => {
     const emit = (content: Parameters<Parameters<typeof renderPlayerUi<Message>>[1]>[0]) =>
       tg.sendRichMessage(peer, { content, ...options(replyTo) });
@@ -223,7 +221,7 @@ function updatePanel(chatId: number, v: PlayView) {
     // An older track-end notification must never overwrite a newer song.
     if (v.run !== newest.run || v.paused !== newest.paused) return;
     const cover = panel.queue ? undefined : await covers.get(chatId, panel.peer, newest.current);
-    const photo = await commandArt.get(chatId, panel.peer, cover);
+    const photo = commandArt.take(chatId, panel.peer, cover);
     if (panels.get(chatId) !== panel) return;
     const latest = rooms.view(chatId);
     if (latest.run !== newest.run || latest.paused !== newest.paused) return;
@@ -265,13 +263,13 @@ const mediaStatus = () => ({
 });
 function menuContext(chat: Chat | User, actor: User): MenuContext {
   const inGroup = group(chat);
-  const view = inGroup ? rooms.view(chat.id) : undefined;
-  return { inGroup, owner: actor.id === cfg.ownerId, botUsername: me.username ?? undefined, assistantOnline: !!authorized,
+  const privateStatus = mayReadPrivateStatus(chat, actor, cfg.ownerId);
+  return { inGroup, privateStatus, owner: actor.id === cfg.ownerId, botUsername: me.username ?? undefined, assistantOnline: !!authorized,
     welcome: { actor, bot: me, links: cfg.welcome },
-    ...mediaStatus(), queue: view ? { upcoming: view.pending.length, playing: !!view.current,
-      paused: view.paused, interrupted: !!view.interrupted } : undefined };
+    ...(privateStatus ? mediaStatus() : { mediaConfigured: false }) };
 }
 async function sendMenu(m: Message, actor: User, action: 'start' | 'help' | 'status', arg: string) {
+  if (action === 'status' && !mayReadPrivateStatus(m.chat, actor, cfg.ownerId)) return;
   const groupCommand = arg.trim().replace(/^\//, '').toLowerCase();
   if (action === 'help' && pampaCommands.some(command => command === groupCommand)) {
     await pampa.sendHelp(m, groupCommand).catch(() => console.warn('A group help card could not be delivered.'));
@@ -389,7 +387,7 @@ async function showMixtape(m: Message, actor: User, arg: string) {
 async function startBlindbeat(m: Message, chat: Chat, actor: User, args: string) {
   const response = commandReply(m);
   const say = (body: string) => response.reply(info('Blindbeat', body, emoji));
-  if (!authorized) { await say('The playback assistant is offline. See /status.'); return; }
+  if (!authorized) { await say('The playback assistant is offline. See /ping.'); return; }
   if (args.length > 100 || /(?:https?:|tg:|www\.)/i.test(args)) { await say('Use a short genre or song search, not a URL.'); return; }
   if (!await isAdmin(tg, actor, chat)) { await say('Only a verified group admin can start a round.'); return; }
   if (absent.has(chat.id)) return;
@@ -471,12 +469,13 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     await reply(card); return;
   }
   if (name === 'now' || name === 'queue') {
-    const before = rooms.view(chat.id);
-    const cover = name === 'now' ? await covers.get(chat.id, chat.inputPeer, before.current) : undefined;
     const latest = rooms.view(chat.id);
-    const sent = await reply(playerCard(latest, emoji, name === 'queue'), latest.run === before.run ? cover : undefined, false, !!latest.current);
-    if (name === 'now' && rooms.view(chat.id).current && rooms.view(chat.id).run === latest.run)
+    const sent = await reply(playerCard(latest, emoji, name === 'queue'), undefined, true, !!latest.current);
+    if (name === 'now' && rooms.view(chat.id).current && rooms.view(chat.id).run === latest.run) {
       mountPanel(chat, sent, replyScope(m));
+      // Cover work can update the reply once ready without slowing the first card.
+      updatePanel(chat.id, rooms.view(chat.id));
+    }
     return;
   }
   if (name === 'voteskip') {
@@ -542,7 +541,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     return;
   }
   if (!authorized && name !== 'search') {
-    await status('Assistant offline', 'Music playback needs the authorized assistant. /status shows its state.'); return;
+    await status('Assistant offline', 'Music playback needs the authorized assistant. /ping shows its state.'); return;
   }
   if (requestingUpdate || await updater.waiting() || requestingUpdate) {
     await status('Update pending', 'Wait for the host update before queuing more music.'); return;
@@ -588,9 +587,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     } else {
       const before = rooms.view(chat.id);
       const loading = note;
-      // Best-effort update of the existing card; it should not throttle playback.
-      await show(info(before.current || before.interrupted ? 'Adding to queue' : 'Preparing playback',
-        name === 'playlist' ? tracks.length + ' playable tracks' : 'Resolving the selected track for Voice Chat.', emoji)).catch(() => {});
+      // The loading card is already sent. Start media work without another Telegram edit.
       if (settings.mode(chat.id) === 'admins' && !await isAdmin(tg, actor, chat)) {
         await show(info('Admin play mode', 'Only group admins can start or queue tracks.', emoji)).catch(() => {});
         return;
@@ -661,14 +658,14 @@ dispatcher.onNewMessage(filters.command(commandNames), m => {
   if (!parsed) return;
   const actor = chat.type === 'chat' && chat.chatType === 'channel' ? undefined : m.sender;
   const scope = commandContext(chat, actor);
-  if (!scope) return;
+  if (!scope || (parsed.name === 'status' && !mayReadPrivateStatus(chat, actor, cfg.ownerId))) return;
   const quiet = () => console.warn('A command response could not be delivered.');
   if (scope === 'channel') {
-    const ctx: MenuContext = { assistantOnline: !!authorized, ...mediaStatus(), owner: false, inGroup: false };
+    const ctx: MenuContext = { assistantOnline: !!authorized, mediaConfigured: false, owner: false, inGroup: false };
     if (parsed.name === 'help') void send(m, helpForInput(emoji, ctx, parsed.args)).catch(quiet);
-    else if (parsed.name === 'status' || parsed.name === 'ping') void send(m, statusCard(ctx, emoji)).catch(quiet);
+    else if (parsed.name === 'ping') void send(m, botHealth(emoji, !!authorized, (performance.now() - boot) / 1000)).catch(quiet);
     else if (isPreview(parsed.name)) void browse(m, parsed.name, parsed.args).catch(quiet);
-    else void send(m, info('Channel commands', 'Use /search, /playlist, /help or /status here. Playback and group controls need a group Voice Chat.', emoji)).catch(quiet);
+    else void send(m, info('Channel commands', 'Use /search, /playlist, /help or /ping here. Playback and group controls need a group Voice Chat.', emoji)).catch(quiet);
     return;
   }
   if (!actor || !human(actor)) return;
@@ -721,7 +718,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
   const dm = chat.type === 'user' && chat.id === actor.id;
   if (!human(actor) || (!dm && !group(chat))) return;
   const edit = async (content: string) => {
-    const art = await commandArt.get(chat.id, chat.inputPeer);
+    const art = commandArt.take(chat.id, chat.inputPeer);
     const emit = (richMessage: Parameters<Parameters<typeof renderPlayerUi<Message>>[1]>[0]) => query.editMessage({ richMessage });
     return bounded(group(chat) ? renderPlayerUi(content, emit, art, emoji) :
       render(content, emit, text => query.editMessage({ text }), art, emoji), 14000);
@@ -736,7 +733,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
   }
   if (data.startsWith('vmnav:')) {
     const ctx = menuContext(chat, actor);
-    const selected = menus.claim(data, { chat: chat.id, actor: actor.id, message: query.messageId, owner: ctx.owner });
+    const selected = menus.claim(data, { chat: chat.id, actor: actor.id, message: query.messageId, owner: ctx.owner, privateStatus: ctx.privateStatus });
     if (!selected) { await answer('This menu expired, is busy, or belongs to someone else. Open /help.'); return; }
     try {
       await answer();
@@ -811,7 +808,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
   }
   const pick = /^vmselect:([a-f0-9]{16}):([0-4])$/.exec(data);
   if (pick) {
-    if (!authorized) { await answer('Playback assistant is offline. See /status.'); return; }
+    if (!authorized) { await answer('Playback assistant is offline. See /ping.'); return; }
     const entry = selections.get(pick[1]!);
     const track = entry?.tracks[Number(pick[2])];
     if (!entry || !track || entry.group !== chat.id || entry.messageId !== query.messageId ||
@@ -827,7 +824,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
     if (blocked(chat.id)) { await answer('Another request is loading.'); return; }
     busy.add(chat.id); selections.delete(pick[1]!);
     try {
-      await answer('Adding track…');
+      void answer('Adding track…');
       const before = rooms.view(chat.id);
       const v = await add(chat.id, actor, [track]);
       if (!before.current && !before.interrupted) {

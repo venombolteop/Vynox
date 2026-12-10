@@ -50,7 +50,7 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks across d
   const art = { _: 'inputPhoto', id: 200n, accessHash: 0n, fileReference: new Uint8Array() };
   const pampa = await installPampa({ tg, dispatcher, stateDir, self: { id: 999, username: 'TestBot' },
     updating: async () => queued,
-    commandArt: { async get() { return art; } },
+    commandArt: { take() { return art; } },
     emojiCatalog: {'📚': {ids:['6321228382583397177']}}, updateStatus: async () => 'Not configured.' });
   t.after(() => pampa.stop());
   dispatcher.onNewMessage(filters.command(commandNames), message => { events.push(parseCommand(message.text, 'TestBot').name); });

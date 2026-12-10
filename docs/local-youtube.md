@@ -30,13 +30,13 @@ sudo -u venom-next env PATH=/opt/venommusic-next-node24/bin:/usr/bin:/bin \
 
 For other systemd hosts or containers, adapt the runtime user, Node path and persistent volume. Restart your test bot if you change the backend or `settings.json`. Cookie and proxy edits take effect on the next new request.
 
-After setup, `/status` shows the selected YouTube source separately from the tools detected on the bot host. In `auto` mode a configured Media API still takes priority even if yt-dlp is installed. A detected tool is not a live YouTube or Telegram connectivity check.
+After setup, the bot owner’s DM `/status` shows the selected YouTube source separately from the tools detected on the bot host. In `auto` mode a configured Media API still takes priority even if yt-dlp is installed. A detected tool is not a live YouTube or Telegram connectivity check.
 
 ## Managed bot updates
 
 On the managed systemd updater, both a Telegram `/update` that installs a new release and an automatic release update start the same provisioner after Telegram readiness. It runs as the bot user, verifies tools in the service's persistent state directory, and refreshes local playback configuration in the running bot. The Media API remains the active YouTube source in `auto` mode if configured. Cookies, proxy and existing settings are retained.
 
-The updater does not run sudo or install system packages from Telegram. If a host lacks unzip, Python 3.11+, Xvfb, xauth or Chromium libraries, or cannot download Chromium, `/status` shows the incomplete setup while existing playback remains available. Install missing OS prerequisites once on the VPS. Partial setups are throttled and checked again after the cooldown while idle. `VM_AUTO_MEDIA_SETUP=0` opts out. An already-current `/update` does not restage the bot; a running managed bot still checks incomplete provisioning periodically.
+The updater does not run sudo or install system packages from Telegram. If a host lacks unzip, Python 3.11+, Xvfb, xauth or Chromium libraries, or cannot download Chromium, the owner’s DM `/status` shows the incomplete setup while existing playback remains available. Install missing OS prerequisites once on the VPS. Partial setups are throttled and checked again after the cooldown while idle. `VM_AUTO_MEDIA_SETUP=0` opts out. An already-current `/update` does not restage the bot; a running managed bot still checks incomplete provisioning periodically.
 
 ## Full one-command setup
 

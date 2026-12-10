@@ -31,3 +31,8 @@ export function commandContext(chat: ChatKind, sender: Sender | undefined) {
   if (chat.type === 'user' && chat.id === sender.id) return 'dm' as const;
   if (isMusicGroup(chat)) return 'group' as const;
 }
+
+/** Detailed host status never belongs in a shared conversation, even when the owner asks there. */
+export function mayReadPrivateStatus(chat: ChatKind, sender: Sender | undefined, ownerId: number | undefined) {
+  return ownerId !== undefined && sender?.id === ownerId && commandContext(chat, sender) === 'dm';
+}

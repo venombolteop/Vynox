@@ -72,7 +72,7 @@ export const pampaCommands = ['grouphelp', 'groupsettings', 'rewind', 'setup', '
 
 export async function installPampa({ tg, dispatcher, self, stateDir, owner, emojiCatalog, commandArt, replyAlternates, updateStatus, updating }: {
   tg: TelegramClient; dispatcher: Dispatcher; self: User; stateDir: string; owner?: number;
-  emojiCatalog?: unknown; commandArt?: Pick<CommandArt, 'get'>;
+  emojiCatalog?: unknown; commandArt?: Pick<CommandArt, 'take'>;
   replyAlternates?: (chatId: number, threadId: number | undefined, command: number) => readonly number[];
   updateStatus: () => Promise<string>; updating: () => Promise<boolean>;
 }) {
@@ -118,16 +118,11 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
     return styled.attachments ? deadline.run(() => banners.content(styled, peer)) : banners.content(styled, peer);
   };
   const noGallery = { ensure: async () => {}, pick: () => undefined };
-  const prepareArt = async (view: View, deadline: ImageDeadline, chat: number, peer: InputPeerLike): Promise<View> => {
-    try {
-      if (view.img !== undefined || view.nativePhoto || !commandArt)
-        return await withApiArt(view, noGallery, false);
-      const nativePhoto = await deadline.run(() => commandArt.get(chat, peer));
-      return nativePhoto ? { ...view, nativePhoto } : view;
-    } catch (error) {
-      if (!(error instanceof ImageTimeout)) throw error;
-      return { ...view, img: '' };
-    }
+  const prepareArt = async (view: View, chat: number, peer: InputPeerLike): Promise<View> => {
+    if (view.img !== undefined || view.nativePhoto || !commandArt)
+      return withApiArt(view, noGallery, false);
+    const nativePhoto = commandArt.take(chat, peer);
+    return nativePhoto ? { ...view, nativePhoto } : view;
   };
   const editCard = (query: CallbackQuery, view: View, deadline = new ImageDeadline()) => {
     const chat = query.chat;
@@ -143,7 +138,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
           .some(message => message?.id === anchor && message.chat.id === chat.id && replyScope(message) === scope);
         if (!attached) throw Object.assign(new Error('The original card reply target is no longer available.'), { text: 'REPLY_MESSAGE_ID_INVALID' });
       }
-      const next = await prepareArt(view, deadline, chat.id, chat.inputPeer);
+      const next = await prepareArt(view, chat.id, chat.inputPeer);
       return deliverView(themedGroupReply(next), emblems, async card => {
         const richMessage = await richContent(card, chat.inputPeer, deadline);
         return tg.editMessage({ chatId: chat.inputPeer, message: query.messageId, richMessage });
@@ -183,7 +178,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
   const sendCard = async (chatId: number, peer: InputPeerLike, view: View, target: ReplyTarget,
     options: { inspectFallback?: boolean; silent?: boolean; imageDeadline?: ImageDeadline; onPrepared?: (view: View) => void } = {}) => {
     const deadline = options.imageDeadline ?? new ImageDeadline();
-    const prepared = await prepareArt(view, deadline, chatId, peer);
+    const prepared = await prepareArt(view, chatId, peer);
     options.onPrepared?.(prepared);
     const { anchorScope, ...telegramTarget } = target;
     const scope = anchorScope ?? telegramTarget.threadId ?? (options.inspectFallback === false ? undefined : 0);
@@ -461,7 +456,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
             async () => {
               if (!guard.view) return;
               const deadline = new ImageDeadline();
-              const view = await prepareArt(guard.view, deadline, chat.id, chat.inputPeer);
+              const view = await prepareArt(guard.view, chat.id, chat.inputPeer);
               await sendRich(chat.inputPeer, view, reply, deadline, true);
             }));
           if (delivered && guard.afterFilterMedia) await send(guard.afterFilterMedia);
