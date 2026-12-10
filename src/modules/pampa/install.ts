@@ -12,7 +12,7 @@ import { styleRichUi } from '../../ui/small-caps.js';
 import { replyScope } from '../../bot/reply-anchors.js';
 import { bounded } from '../../bot/time.js';
 import { themedGroupReply } from './ui/replies.js';
-import { deliverView, rulesView } from './ui/cards.js';
+import { botDisplayCell, deliverView, rulesView } from './ui/cards.js';
 import type { Card, View } from './ui/cards.js';
 import { chatMode, commandTarget, explicitReply, TapGuard } from './ui/delivery.js';
 import type { Reply } from './ui/delivery.js';
@@ -374,12 +374,12 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         case 'age': await send(ageView(await ageVerifier.status())); return;
         case 'signal':
         case 'alive': await send({ title: 'Bot online', quote: 'Connected over MTProto.', icon: 'signal', iconEmoji: '⚡',
-          rows: [['Bot', { type: 'mention', userId: self.id, label: self.displayName }], ['Connection', 'MTProto'], ['This chat', group ? 'Group reply' : 'Direct message']] }); return;
+          rows: [['Bot', botDisplayCell(self)], ['Connection', 'MTProto'], ['This chat', group ? 'Group reply' : 'Direct message']] }); return;
         case 'stats': {
           const info = await collectSystemInfo(stateDir);
           await send(statsView(info, {
             ...state.stats(),
-            username: self.username ?? undefined, displayName: self.displayName,
+            username: self.username ?? undefined, displayName: self.displayName, botId: self.id,
             uptimeMs: Date.now() - startedAt,
             rssMb: Math.round(process.memoryUsage().rss / 1_048_576),
           }));
@@ -643,7 +643,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         const info = await collectSystemInfo(stateDir);
         view = statsView(info, {
           ...state.stats(),
-          username: self.username ?? undefined, displayName: self.displayName,
+          username: self.username ?? undefined, displayName: self.displayName, botId: self.id,
           uptimeMs: Date.now() - startedAt,
           rssMb: Math.round(process.memoryUsage().rss / 1_048_576),
         });

@@ -5,6 +5,7 @@ import type { tl } from '@mtcute/core';
 import type { Emblems } from './config.js';
 import { isEmojiRejected, rpcText } from './anchored-card.js';
 import { smallCapsText, styleInterface } from '../../../ui/small-caps.js';
+import { displayName as nameMention } from '../../../ui/startup-card.js';
 import { pemoji, premiumEmoji } from './emoji-db.js';
 
 export type Card = Readonly<{
@@ -25,7 +26,21 @@ export type ButtonRow = Readonly<RichButton[]>;
 export type CardMention = Readonly<{ type: 'mention'; userId: number; label: string }>;
 type CardUsernames = Readonly<{ type: 'telegram-usernames'; handles: readonly string[]; context?: string }>;
 type CardCode = Readonly<{ type: 'code'; text: string; context: string }>;
-export type CardCell = string | CardMention | CardUsernames | CardCode;
+type BotDisplay = Readonly<{ type: 'bot-display'; id?: number; displayName: string; username?: string | null }>;
+export type CardCell = string | CardMention | CardUsernames | CardCode | BotDisplay;
+
+export function botDisplayCell(bot: Omit<BotDisplay, 'type'>): BotDisplay {
+  return { ...bot, type: 'bot-display' };
+}
+
+/** Prefer a native mention even for bots without a public username. */
+export function renderBotDisplay(bot: Omit<BotDisplay, 'type'>) {
+  if (bot.id !== undefined && Number.isSafeInteger(bot.id) && bot.id > 0)
+    return nameMention({ id: bot.id, displayName: bot.displayName });
+  const label = nameMention({ id: 0, displayName: bot.displayName });
+  return bot.username && handlePattern.test(bot.username)
+    ? '<a href="https://t.me/' + bot.username + '">' + label + '</a>' : label;
+}
 
 const handlePattern = /^[A-Za-z][A-Za-z0-9_]{3,31}$/;
 
@@ -127,6 +142,7 @@ function emblem(key: keyof Emblems | undefined, ids: Emblems, fallback = '⚡') 
 
 function renderCell(value: CardCell, interfaceCopy = false): string {
   if (typeof value === 'string') return escapeHtml(interfaceCopy ? smallCapsText(value) : value);
+  if (value.type === 'bot-display') return renderBotDisplay(value);
   if (value.type === 'code') return `<code>${escapeHtml(value.text)}</code> · ${escapeHtml(value.context)}`;
   if (value.type === 'telegram-usernames') {
     const links = value.handles.filter(handle => handlePattern.test(handle)).map(handle =>

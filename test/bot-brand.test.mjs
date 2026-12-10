@@ -3,7 +3,7 @@ import test from 'node:test';
 import { playerCard } from '../dist/ui/cards.js';
 import { styleRichUi } from '../dist/ui/small-caps.js';
 import { renderView } from '../dist/modules/pampa/ui/cards.js';
-import { statsView, startupView } from '../dist/modules/pampa/ui/help.js';
+import { startView, statsView, startupView } from '../dist/modules/pampa/ui/help.js';
 import { helpExamples } from '../dist/modules/pampa/ui/help-examples.js';
 import { diagnosticsView } from '../dist/modules/pampa/diagnostics/runtime-logs.js';
 
@@ -23,13 +23,16 @@ test('group help, logs, and stats do not leak inherited branding or unrelated de
   const name = 'My & Bot';
   const stats = statsView({ platform: 'Linux', kernel: '6.0', arch: 'x64', nodeVersion: '24', mtCuteVersion: '0.32',
     ramUsedGiB: 1, ramTotalGiB: 4, diskUsedGiB: 2, diskTotalGiB: 50, coresPhysical: null, coresLogical: 2, cpuGhz: null }, {
-    displayName: name, username: 'CustomBot', uptimeMs: 100, rssMb: 42,
+    displayName: name, username: 'CustomBot', botId: 1234, uptimeMs: 100, rssMb: 42,
     chats: 0, notes: 0, warnings: 0, filters: 0, approvals: 0, karma: 0, afk: 0,
   });
   const html = renderView(stats).content;
-  assert.match(html, /My &amp; Bot/);
+  const mention = '<a href="tg://user?id=1234">My &amp; Bot</a>';
+  assert.ok(html.includes(mention));
   assert.match(html, /https:\/\/t\.me\/CustomBot/);
-  assert.match(renderView(startupView({ displayName: name, startedAt: new Date(0), bootMs: 42 })).content, /My &amp; Bot/);
+  assert.ok(renderView(startupView({ botId: 1234, displayName: name, startedAt: new Date(0), bootMs: 42 })).content.includes(mention));
+  const legacyWelcome = renderView(startView(name, { botId: 1234 })).content;
+  assert.equal(legacyWelcome.split(mention).length - 1, 2, 'name links in both heading and introduction');
   assert.doesNotMatch(renderView(diagnosticsView([], 'usage')).content, /pampa/i);
   assert.doesNotMatch(helpExamples.get('hyperlink').join(' '), /pampa|telegram\.me|t\.me/i);
 });
