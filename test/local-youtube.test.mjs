@@ -33,7 +33,7 @@ test('local mode finds installer files automatically; existing API retains prior
   assert.throws(() => config(localEnv), /maxHeight/);
 });
 
-async function fixture(t, mediaFile) {
+async function fixture(t, mediaFile, solver = "normal") {
   const base = await mkdtemp(join(tmpdir(), 'vn-local-test-'));
   t.after(() => rm(base, { recursive: true, force: true }));
   const bin = join(base, 'yt-dlp'), cookies = join(base, 'job.cookies'), capture = join(base, 'argv.json');
@@ -49,6 +49,11 @@ writeFileSync(${JSON.stringify(capture)}, JSON.stringify({
   cookie: a.includes('--cookies') ? readFileSync(cookie, 'utf8') : null,
   secret: process.env.VM_BOT_TOKEN ?? null
 }));
+const mode = ${JSON.stringify(solver)};
+if (mode !== 'normal' && a.some(x => x.startsWith('deno:'))) {
+  console.error(mode === 'denied' ? 'HTTP Error 403: signature solving failed' : 'Signature solving failed');
+  process.exit(1);
+}
 if (a.includes('--cookies')) writeFileSync(cookie, 'changed cookie copy');
 const row = { id: ${JSON.stringify(id)}, title: 'The Song', channel: 'Artist', availability: 'public', duration: 1 };
 if (a.includes('--output')) {
@@ -109,7 +114,7 @@ test('local download routes audio and video into the existing FFmpeg playback ou
         assert.equal((await stat(output.video.path)).size, 1920 * 1080 * 3 / 2 * 15);
       }
       const { a } = JSON.parse(await readFile(capture, 'utf8'));
-      assert.equal(a[a.indexOf('--format') + 1], video ? 'bv[height>=1080][height<=2160]+ba/b[height>=1080][height<=2160]' : 'ba/b');
+      assert.equal(a[a.indexOf('--format') + 1], video ? 'bv[height>=1080][height<=2160]+bestaudio/b[height>=1080][height<=2160]' : 'bestaudio/best');
       assert.equal(a[a.indexOf('--proxy') + 1], '');
       assert.equal(a[a.indexOf('--concurrent-fragments') + 1], '4');
       assert.equal(a.includes('--downloader'), false);
@@ -129,5 +134,35 @@ test('local download routes audio and video into the existing FFmpeg playback ou
       assert.equal(a.includes('dash,m3u8:native'), expected);
       assert.equal(a.includes(aria2c), expected);
     } finally { await audio.dispose(); }
+  }
+});
+
+test('uses supported player clients and retries a signature failure with the next solver only', async t => {
+  for (const mode of ['solver', 'denied']) {
+    const { base, bin, capture } = await fixture(t, undefined, mode);
+    const deno = join(base, 'deno');
+    await writeFile(deno, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+    const media = new Media({ ffmpeg, localYoutube: { bin, ffmpeg, runtimes: { deno },
+      playerClients: ['default', 'tv', 'tv_samsung', 'web', 'mweb'] } }, noApi);
+    if (mode === 'denied') await assert.rejects(media.search('https://youtu.be/' + id), /source unavailable/);
+    else assert.equal((await media.search('https://youtu.be/' + id))[0].id, id);
+    const { a } = JSON.parse(await readFile(capture, 'utf8'));
+    assert.ok(a.includes('youtube:player_client=default,tv,tv_samsung,web,mweb'));
+    assert.ok(a.some(x => x.startsWith('node:')));
+    assert.equal(a.some(x => x.startsWith('deno:')), mode === 'denied');
+  }
+});
+
+test('WPC browser starts only for an explicitly configured public, direct watch request', async t => {
+  const { base, bin, capture, cookies } = await fixture(t);
+  const wpc = { bin, browser: join(base, 'browser'), display: join(base, 'xvfb-run'), plugins: join(base, 'plugins') };
+  await writeFile(wpc.browser, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  await writeFile(wpc.display, '#!/bin/sh\nshift\nexec "$@"\n', { mode: 0o700 });
+  for (const [options, expected] of [[{}, true], [{ cookies }, false], [{ proxy: 'http://localhost:9090' }, false]]) {
+    const media = new Media({ ffmpeg, localYoutube: { bin, ffmpeg, wpc, ...options } }, noApi);
+    await media.search('https://youtu.be/' + id);
+    const { a } = JSON.parse(await readFile(capture, 'utf8'));
+    assert.equal(a.includes('--plugin-dirs'), expected);
+    assert.equal(a.includes('youtubepot-wpc:browser_path=' + wpc.browser), expected);
   }
 });

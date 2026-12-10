@@ -5,12 +5,16 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 export type LocalYoutubeConfig = { bin: string; cookies?: string; proxy?: string; cookieFile?: string; proxyFile?: string;
-  migrateCredentials?: boolean; ffmpeg: string; fragments?: number; aria2c?: string; maxHeight?: number };
+  migrateCredentials?: boolean; ffmpeg: string; fragments?: number; aria2c?: string; maxHeight?: number;
+  runtimes?: Partial<Record<'deno' | 'quickjs' | 'bun', string>>; playerClients?: string[];
+  wpc?: { bin: string; browser: string; plugins: string; display: string } };
 const cap = 64 * 1024 * 1024;
 const playlistId = /^[A-Za-z0-9_-]{8,64}$/;
 const videoId = /^[A-Za-z0-9_-]{11}$/;
 const watch = (id: string) => 'https://www.youtube.com/watch?v=' + id;
 const error = (reason: string) => new Error('Local YouTube: ' + reason);
+const executable = (file: string) => access(file, constants.X_OK).then(() => true, () => false);
+class SolverFailure extends Error {}
 
 async function privateText(path: string, max: number, label: string, optional: boolean) {
   const fd = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((e: NodeJS.ErrnoException) => {
@@ -40,18 +44,40 @@ function validateProxy(value: string) {
 
 export class LocalYoutube {
   private active = 0;
+  private wpcActive = false;
   constructor(private readonly config: LocalYoutubeConfig, private readonly shutdown?: AbortSignal) {}
 
   private async run(args: string[], input: string, timeout: number, outer?: AbortSignal, outputDir?: string, fileCap = cap) {
     const signal = AbortSignal.any([AbortSignal.timeout(timeout), ...(this.shutdown ? [this.shutdown] : []), ...(outer ? [outer] : [])]);
+    const runtimes = new Map<string, string>([['node', process.execPath]]);
+    for (const [name, path] of Object.entries(this.config.runtimes ?? {}))
+      if (path && await executable(path)) runtimes.set(name, path);
+    try {
+      return await this.attempt(args, input, signal, runtimes, outputDir, fileCap);
+    } catch (cause) {
+      // Retry a diagnosed JS failure once with the next solver, within the original deadline.
+      // A network denial, private media, empty playlist or partial file must not trigger a retry.
+      if (!(cause instanceof SolverFailure)) throw cause;
+      const first = ['deno', 'node', 'quickjs', 'bun'].find(x => runtimes.has(x));
+      if (!first || runtimes.size < 2 || signal.aborted || (outputDir && (await readdir(outputDir)).length))
+        throw error('signature solver failed. Check installed JavaScript runtimes.');
+      runtimes.delete(first);
+      try { return await this.attempt(args, input, signal, runtimes, outputDir, fileCap); }
+      catch (e) { if (e instanceof SolverFailure) throw error('signature solver failed on both attempts.'); throw e; }
+    }
+  }
+
+  private async attempt(args: string[], input: string, signal: AbortSignal, runtimes: ReadonlyMap<string, string>, outputDir?: string, fileCap = cap) {
     signal.throwIfAborted();
     if (this.active >= 4) throw error('busy. Try again shortly.');
     this.active++;
     let scratch: string | undefined;
+    let claimedWpc = false;
     try {
       scratch = await mkdtemp(join(tmpdir(), 'venommusic-ytdlp-'));
       const opts = ['--ignore-config', '--no-plugin-dirs', '--no-cache-dir', '--no-remote-components', '--no-js-runtimes',
-        '--js-runtimes', 'node:' + process.execPath, '--socket-timeout', '8', '--retries', '1',
+        ...[...runtimes].flatMap(([name, path]) => ['--js-runtimes', name + ':' + path]),
+        '--socket-timeout', '8', '--retries', '1',
         '--extractor-retries', '1', '--fragment-retries', '1', '--no-progress', '--no-color',
         '--ffmpeg-location', this.config.ffmpeg, '--proxy', ''];
       if (this.config.migrateCredentials) throw error('move old cookie/proxy settings to their files and remove the old environment entries.');
@@ -71,6 +97,23 @@ export class LocalYoutube {
         await writeFile(file, cookie, { mode: 0o600 });
         opts.push('--cookies', file);
       }
+      const isWatch = input.startsWith('https://www.youtube.com/watch?v=');
+      if (isWatch && this.config.playerClients?.length)
+        opts.push('--extractor-args', 'youtube:player_client=' + this.config.playerClients.join(','));
+      let executablePath = this.config.bin;
+      let prefix: string[] = [];
+      const wpc = this.config.wpc;
+      if (isWatch && wpc && !cookie.trim() && !proxy) {
+        if (process.getuid?.() === 0) throw error('WPC must run as a non-root bot user.');
+        if (this.wpcActive) throw error('WPC is busy; try again shortly.');
+        if (!(await Promise.all([wpc.bin, wpc.display, wpc.browser].map(executable))).every(Boolean))
+          throw error('WPC setup is missing; run npm run setup:youtube:wpc.');
+        if (this.wpcActive) throw error('WPC is busy; try again shortly.');
+        this.wpcActive = claimedWpc = true;
+        executablePath = wpc.display;
+        prefix = ['-a', wpc.bin];
+        opts.push('--plugin-dirs', wpc.plugins, '--extractor-args', 'youtubepot-wpc:browser_path=' + wpc.browser);
+      }
       const aria = this.config.aria2c;
       if (outputDir && aria && !cookie.trim() && !proxy && await access(aria, constants.X_OK).then(() => true, () => false)) {
         opts.push('--downloader', aria, '--downloader', 'dash,m3u8:native',
@@ -78,11 +121,13 @@ export class LocalYoutube {
       }
       signal.throwIfAborted();
       return await new Promise<string>((resolve, reject) => {
-        const child = spawn(this.config.bin, [...opts, ...args, '--', input], {
-          cwd: scratch, detached: true, stdio: ['ignore', 'pipe', 'ignore'],
+        const child = spawn(executablePath, [...prefix, ...opts, ...args, '--', input], {
+          cwd: scratch, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
           env: { PATH: dirname(process.execPath) + ':/usr/bin:/bin', HOME: scratch, XDG_CONFIG_HOME: scratch,
             XDG_CACHE_HOME: scratch, TMPDIR: scratch, LANG: 'C.UTF-8', PYTHONNOUSERSITE: '1' },
         });
+        let diagnostics = '';
+        child.stderr.on('data', (chunk: Buffer) => { diagnostics = (diagnostics + chunk.toString()).slice(-12_288); });
         let chunks: Buffer[] = [], size = 0, failure: Error | undefined, checking = false;
         const stop = (reason: Error) => {
           failure ??= reason;
@@ -114,11 +159,16 @@ export class LocalYoutube {
         child.once('close', code => {
           signal.removeEventListener('abort', abort);
           if (monitor) clearInterval(monitor);
-          if (failure || code !== 0) reject(failure ?? error('source unavailable. Check yt-dlp, cookies or proxy.'));
+          if (failure || code !== 0) {
+            const solverOnly = /(?:signature|(?:n|javascript|js) challenge) solving failed|no supported javascript runtime/i.test(diagnostics) &&
+              !/sign in|\(403\)|HTTP Error 403|private video|age.restricted/i.test(diagnostics);
+            reject(failure ?? (solverOnly ? new SolverFailure() : error('source unavailable. Check yt-dlp, cookies or proxy.')));
+          }
           else resolve(Buffer.concat(chunks).toString('utf8'));
         });
       });
     } finally {
+      if (claimedWpc) this.wpcActive = false;
       this.active--;
       if (scratch) await rm(scratch, { recursive: true, force: true }).catch(() => {});
     }
@@ -149,12 +199,12 @@ export class LocalYoutube {
     if (!videoId.test(id)) throw error('invalid video ID.');
     const bound = video ? 180 : 720;
     const height = this.config.maxHeight ?? 2160;
-    const format = video ? 'bv[height>=1080][height<=' + height + ']+ba/b[height>=1080][height<=' + height + ']' : 'ba/b';
+    const format = video ? 'bv[height>=1080][height<=' + height + ']+bestaudio/b[height>=1080][height<=' + height + ']' : 'bestaudio/best';
     const fileCap = (video ? 384 : 64) * 1024 * 1024;
     await this.run(['--no-playlist', '--no-simulate', '--max-filesize', video ? '384M' : '64M',
       '--concurrent-fragments', String(this.config.fragments ?? 4), '--abort-on-unavailable-fragments',
       '--match-filters', 'duration <= ' + bound + ' & !is_live & !was_live & availability = public',
-      '--format', format, '--merge-output-format', 'mkv', '--no-mtime',
+      '--format', format, '--format-sort', video ? 'res,abr,acodec,asr' : 'abr,acodec,asr', '--merge-output-format', 'mkv', '--no-mtime',
       '--output', join(dir, 'source.%(ext)s')], watch(id), clip ? 24_000 : video ? 150_000 : 85_000, signal, dir, fileCap);
     const files = (await readdir(dir)).filter(name => /^source\.(?:mp4|webm|m4a|mkv|ogg|opus|aac|mp3|3gp|flac|wav)$/.test(name));
     const path = files.length === 1 ? join(dir, files[0]!) : undefined;

@@ -30,10 +30,35 @@ sudo -u venom-next env PATH=/opt/venommusic-next-node24/bin:/usr/bin:/bin \
 
 For other systemd hosts or containers, adapt the runtime user, Node path and persistent volume. Restart your test bot if you change the backend or `settings.json`. Cookie and proxy edits take effect on the next new request.
 
+## JavaScript solvers and player clients
+
+Node 24 works out of the box. To install checksum-verified Deno, Bun and QuickJS-NG in the same persistent state directory, run:
+
+```sh
+npm run setup:youtube -- --runtimes
+```
+
+`--runtimes` can be combined with `--deps`. The bot detects executables under `youtube/bin/`; yt-dlp prioritizes Deno, Node, QuickJS and Bun. Bun is optional and pinned to a version supported by yt-dlp. On a diagnosed signature-solving failure the bot may try the next solver once within the original time limit, but not on HTTP 403, login or private-video failures. [Upstream runtime notes](https://github.com/yt-dlp/yt-dlp/wiki/EJS).
+
+YouTube watch requests try the upstream default clients plus TV, Samsung TV, Web and Mobile Web. Override the list in `settings.json` if a host needs a smaller set, for example `"playerClients": ["default","tv","tv_samsung","web","mweb"]`. yt-dlp can skip clients incompatible with the current credentials. Search and flat playlist listing don't launch player-client fallbacks.
+
+## Optional WPC PO Token provider
+
+WPC uses an experimental [upstream browser plugin](https://github.com/coletdjnz/yt-dlp-getpot-wpc) and is off by default. On Linux, use Python 3.11+ with venv. On supported Debian/Ubuntu hosts with sudo permission for OS packages, the setup can install Playwright-managed Chromium and its dependencies. Run as the non-root bot user with the same persistent state directory:
+
+```sh
+npm run setup:youtube:wpc -- --playwright --deps
+```
+
+If OS dependencies (including Xvfb and xauth) are already installed, omit `--deps`. If you already have system Chrome or Chromium under `/usr/bin` too, run `npm run setup:youtube:wpc` without flags. Playwright only provisions the browser; WPC drives it with nodriver. [Playwright browser installation](https://playwright.dev/python/docs/browsers).
+
+Then add `"wpc": true` to `youtube/settings.json` and restart the test bot. The isolated WPC environment is used only for public watch requests without configured cookies or a proxy. The bot does not start a separate direct browser for proxied traffic and does not disable Chromium's sandbox. Leave WPC off if the host cannot launch a sandboxed browser.
+
 ## Quality and speed
 
 - Local `/vplay` selects a YouTube video at least **1080p**, up to **2160p** by default. Set `maxHeight` to `4320` to allow 8K downloads, or `1080` to keep source downloads smaller. A source below 1080p is not used. Telegram gets a **1080p, 15 fps input**; viewers' received quality depends on Telegram, bandwidth and clients. API mode is unchanged.
 - Source clips are limited to 3 minutes and 384 MiB for video, and 12 minutes and 64 MiB for audio. The current voice backend needs temporary raw frames (up to about 8.4 GB for three minutes at 1080p); the bot reserves space before writing and deletes the files after use. 2160p and 4320p fetches can make playback *slower*, so try 1080 first if startup time matters.
+- Audio uses the best available source and is not converted to MP3 on the way to the player. Telegram Voice Chat still encodes its own stream, so received quality is not the original file bitrate.
 - By default, native yt-dlp downloads four DASH/HLS fragments in parallel. Set `fragments` from 1 to 6. When `/usr/bin/aria2c` is installed, eligible direct files can use it. Fragmented, cookie and proxy requests stay native. An invalid or failed configured proxy does not retry over a direct network route.
 - Try `/play <song>`, `/vplay <short public HD video>`, and `/playlist <public YouTube playlist URL>` with the assistant online. The first 15 playlist entries are read. Private/restricted media, live streams and algorithmic Mixes are not supported. Without an API URL, lyrics are unavailable. Use content you have permission to play.
 

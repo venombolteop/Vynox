@@ -36,7 +36,7 @@ export function config(env = process.env) {
   let localYoutube;
   if (wantsLocal) {
     const settingsPath = join(youtube, 'settings.json');
-    let settings: { maxHeight?: unknown; fragments?: unknown; aria2c?: unknown } = {};
+    let settings: { maxHeight?: unknown; fragments?: unknown; aria2c?: unknown; wpc?: unknown; playerClients?: unknown } = {};
     try {
       if (existsSync(settingsPath)) {
         const file = lstatSync(settingsPath);
@@ -55,9 +55,19 @@ export function config(env = process.env) {
       throw new Error('YouTube fragments must be an integer from 1 to 6.');
     if (settings.aria2c !== undefined && typeof settings.aria2c !== 'boolean')
       throw new Error('YouTube aria2c setting must be true or false.');
+    if (settings.wpc !== undefined && typeof settings.wpc !== 'boolean')
+      throw new Error('YouTube wpc setting must be true or false.');
+    const playerClients = settings.playerClients ?? ['default', 'tv', 'tv_samsung', 'web', 'mweb'];
+    const allowed = ['default', 'tv', 'tv_samsung', 'web', 'mweb', 'web_safari', 'web_music'];
+    if (!Array.isArray(playerClients) || !playerClients.length || playerClients.length > 5 ||
+      !playerClients.every(x => typeof x === 'string' && allowed.includes(x)))
+      throw new Error('Invalid YouTube playerClients in settings.json.');
+    const runtimes = { deno: join(youtube, 'bin', 'deno'), quickjs: join(youtube, 'bin', 'qjs'), bun: join(youtube, 'bin', 'bun') };
+    const wpc = settings.wpc === true ? { bin: join(youtube, 'wpc', 'venv', 'bin', 'yt-dlp'),
+      browser: join(youtube, 'wpc', 'browser'), plugins: join(youtube, 'wpc', 'plugins'), display: '/usr/bin/xvfb-run' } : undefined;
     // Never silently switch a migrated proxy/cookie setup to a direct request.
     const migrateCredentials = Boolean(env.VM_YTDLP_COOKIES?.trim() || env.VM_YTDLP_PROXY?.trim());
-    localYoutube = { bin, ffmpeg, fragments, maxHeight, aria2c: settings.aria2c === false ? undefined : '/usr/bin/aria2c',
+    localYoutube = { bin, ffmpeg, fragments, maxHeight, playerClients: [...new Set<string>(playerClients)], runtimes, wpc, aria2c: settings.aria2c === false ? undefined : '/usr/bin/aria2c',
       cookieFile: join(youtube, 'cookies', 'cookies.txt'), proxyFile: join(youtube, 'proxy', 'proxy.txt'), migrateCredentials };
   }
   return { apiId, apiHash, ownerId, welcome: welcomeLinks(env, ownerId), enableUpdates, autoUpdate, scope, ffmpeg, sample, emoji, emojiFile: env.VM_SMART_EMOJI_FILE?.trim(), mediaBase, localYoutube, mediaKey: env.VM_MEDIA_KEY?.trim(),

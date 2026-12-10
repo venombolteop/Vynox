@@ -1,4 +1,4 @@
-import { clean, record, type CatalogAdapter } from './catalog-metadata.js';
+import { clean, record, trackSeconds, type CatalogAdapter } from './catalog-metadata.js';
 
 export const appleMusicTrack: CatalogAdapter = async (canonical, get, sourceQuery) => {
   const match = /^\/([a-z]{2})\/(song|album)\/(?:[^/]+\/)?(\d{6,16})\/?$/i.exec(canonical.pathname);
@@ -8,6 +8,6 @@ export const appleMusicTrack: CatalogAdapter = async (canonical, get, sourceQuer
   endpoint.searchParams.set('country', match[1]!);
   endpoint.searchParams.set('id', id);
   const results = record(JSON.parse(await get(endpoint, 'application/json'))).results;
-  const data = Array.isArray(results) ? record(results.find(x => String(record(x).trackId) === id)) : {};
-  return { title: clean(data.trackName), artist: clean(data.artistName) };
+  const data = Array.isArray(results) ? record(results.find(x => String(record(x).trackId) === id && (!record(x).kind || record(x).kind === 'song'))) : {};
+  return { title: clean(data.trackName), artist: clean(data.artistName), seconds: trackSeconds(data.trackTimeMillis, 'ms') };
 };

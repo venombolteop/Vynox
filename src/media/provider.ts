@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { LocalYoutube, type LocalYoutubeConfig } from './platforms/youtube.js';
 import { boundedJson } from './json-response.js';
-import { catalogTrack, type CatalogTrack } from './platforms/catalogs.js';
+import { catalogQueries, catalogTrack, rankCatalogTracks, type CatalogTrack } from './platforms/catalogs.js';
 import type { Track, VoiceClip } from '../playback/rooms.js';
 
 const exec = promisify(execFile);
@@ -71,9 +71,11 @@ export class Media {
   async candidates(query: string): Promise<{ tracks: Track[]; catalog?: CatalogTrack }> {
     const catalog = await catalogTrack(query, this.fetcher, this.shutdown);
     if (!catalog) return { tracks: await this.search(query) };
-    const words = catalog.artist && !catalog.title.toLowerCase().includes(catalog.artist.toLowerCase())
-      ? catalog.title + ' ' + catalog.artist : catalog.title;
-    return { catalog, tracks: await this.search(words.slice(0, 200)) };
+    for (const words of catalogQueries(catalog)) {
+      const matches = rankCatalogTracks(catalog, await this.search(words));
+      if (matches.length) return { catalog, tracks: matches };
+    }
+    return { catalog, tracks: [] };
   }
   async search(query: string, requestedLimit = 5): Promise<Track[]> {
     if (query === 'sample' && this.options.sample) return [{ source: 'sample', id: 'sample', title: 'Local test audio' }];
@@ -145,7 +147,7 @@ export class Media {
         input = await this.local.download(track.id, !!track.video, dir, !!clip, signal);
       } else {
         if (!videoId.test(track.id)) throw new Error('Invalid track ID.');
-        const response = await this.request('download', { url: 'https://www.youtube.com/watch?v=' + track.id, type: track.video ? 'video' : 'audio', ...(track.video ? { height: 360, convert: 'mp4' } : { convert: 'mp3' }) }, clip ? 24_000 : 90_000, signal);
+        const response = await this.request('download', { url: 'https://www.youtube.com/watch?v=' + track.id, type: track.video ? 'video' : 'audio', ...(track.video ? { height: 360, convert: 'mp4' } : {}) }, clip ? 24_000 : 90_000, signal);
         const size = Number(response.headers.get('content-length'));
         if (!response.ok || !response.body || size > sampleBytes) {
           await response.body?.cancel(); throw new Error('Media API did not return playable audio.');

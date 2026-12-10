@@ -11,6 +11,10 @@ test('Spotify metadata goes to the official oEmbed endpoint and matches go throu
       urls.push(url.href);
       assert.equal(options.redirect, 'error');
       if (url.hostname === 'open.spotify.com') {
+        if (url.pathname === '/track/abcdefghijklmnopqrstuv') {
+          assert.equal(options.headers['x-api-key'], undefined);
+          return new Response('<meta property="og:title" content="Example song">');
+        }
         assert.equal(url.pathname, '/oembed');
         assert.equal(options.headers['x-api-key'], undefined);
         assert.equal(url.searchParams.get('url'), 'https://open.spotify.com/track/abcdefghijklmnopqrstuv');
@@ -23,9 +27,9 @@ test('Spotify metadata goes to the official oEmbed endpoint and matches go throu
   const result = await media.candidates('https://open.spotify.com/intl-in/track/abcdefghijklmnopqrstuv?si=tracking');
   assert.equal(result.catalog.platform, 'Spotify');
   assert.equal(result.tracks[0].id, 'abcdefghijk');
-  assert.equal(urls.length, 2);
+  assert.equal(urls.length, 3);
   await assert.rejects(media.candidates('https://open.spotify.com.bad.example/track/abcdefghijklmnopqrstuv'), /YouTube track/);
-  assert.equal(urls.length, 2, 'lookalike host triggers no requests');
+  assert.equal(urls.length, 3, 'lookalike host triggers no requests');
 });
 test('Apple track ID, SoundCloud oEmbed and Saavn/Resso public metadata use declared hosts', async () => {
   const t = await catalogTrack('https://music.apple.com/in/album/example/1200000000?i=1300000000', async (url) => {
