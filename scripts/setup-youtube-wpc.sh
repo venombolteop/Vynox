@@ -14,7 +14,7 @@ for arg in "$@"; do
   esac
 done
 (( ! install_deps || playwright )) || die 'Use --deps with --playwright, or install system Chromium and Xvfb yourself.'
-for tool in node python3; do command -v "$tool" >/dev/null || die "Missing $tool (Node 24 and Python 3.11+ with venv are required)."; done
+for tool in node python3 timeout; do command -v "$tool" >/dev/null || die "Missing $tool (Node 24 and Python 3.11+ with venv are required)."; done
 python3 -c 'import sys; raise SystemExit(sys.version_info < (3,11))' || die 'Selected python3 is older than 3.11.'
 browser=''
 if (( ! playwright )); then
@@ -78,7 +78,12 @@ assert Path(getpot_wpc.__file__).resolve() == dest.resolve()
 print('Verified local WPC provider', d.version)
 PY
 "$root/venv/bin/yt-dlp" --ignore-config --no-plugin-dirs --plugin-dirs "$root/plugins" --version
-xvfb-run -a /bin/true || die 'Xvfb display check failed.'
+profile=$(mktemp -d)
+trap 'rm -rf -- "$profile"' EXIT
+# Verify Chromium can actually start with its sandbox under this runtime account.
+timeout 25s xvfb-run -a "$browser" --headless --no-first-run --disable-background-networking \
+  --user-data-dir="$profile" --dump-dom about:blank >/dev/null ||
+  die 'Sandboxed Chromium launch failed; WPC was not activated.'
 ln -snfT -- "$browser" "$root/browser"
 echo 'WPC installed. Set "wpc": true in state/youtube/settings.json, then restart the test bot.'
 echo 'This provider is used only for public direct requests without cookies or a proxy.'

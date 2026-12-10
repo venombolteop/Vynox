@@ -5,6 +5,7 @@ import { Dispatcher, filters, PropagationAction } from '@mtcute/dispatcher';
 import { TelegramClient, type Chat, type Message, type User } from '@mtcute/node';
 import { config } from '../config/env.js';
 import { inspectMediaTools } from '../config/media-status.js';
+import { provisionManagedMedia, type AutoMediaStage } from '../modules/update/media-setup.js';
 import { commandContext, isMusicGroup } from '../config/scope.js';
 import { bounded } from './time.js';
 import { ReplyAnchors, replyScope } from './reply-anchors.js';
@@ -52,7 +53,10 @@ const tg = client('bot');
 const shutdown = new AbortController();
 const covers = new TrackCovers(tg, fetch, Date.now, shutdown.signal);
 const commandArt = new CommandArt(tg, shutdown.signal);
-const media = new Media(cfg, fetch, track => downloadTelegram(tg, track, shutdown.signal), shutdown.signal);
+const createMedia = (options: typeof cfg) => new Media(options, fetch, track => downloadTelegram(tg, track, shutdown.signal), shutdown.signal);
+let media = createMedia(cfg);
+let localYoutube = cfg.localYoutube;
+let autoMediaStage: AutoMediaStage | undefined;
 const assistant = client('assistant');
 const boot = performance.now();
 const startedAt = new Date();
@@ -179,7 +183,7 @@ const mixtapes = (() => {
   try { return new Mixtapes(join(cfg.stateDir, 'mixtapes.sqlite')); }
   catch { console.warn('Mixtape storage unavailable; listening history and shared mixes will not survive restart.'); return new Mixtapes(); }
 })();
-const rooms = new Rooms(authorized ? new TelegramVoice(assistant, media, undefined, id => hints.get(id)) : unavailable,
+const rooms = new Rooms(authorized ? new TelegramVoice(assistant, { audio: (...args) => media.audio(...args) }, undefined, id => hints.get(id)) : unavailable,
   updatePanel, undefined, cfg.scope.max, event => {
     try { mixtapes.observe(event); }
     catch { console.warn('Mixtape could not store a playback event.'); }
@@ -190,8 +194,9 @@ const menus = new MenuSessions();
 const dmStarts = new DmStartLogger(tg, cfg.scope.logDmStarts ? cfg.scope.loggerId : undefined, emoji, shutdown.signal, emojiFor);
 const mediaStatus = () => ({
   mediaConfigured: !!cfg.mediaBase,
-  localYoutube: !!cfg.localYoutube,
-  mediaTools: inspectMediaTools(cfg.stateDir, cfg.ffmpeg, !!cfg.localYoutube?.wpc),
+  localYoutube: !!localYoutube,
+  mediaTools: inspectMediaTools(cfg.stateDir, cfg.ffmpeg, !!localYoutube?.wpc),
+  autoMediaStage,
 });
 function menuContext(chat: Chat | User, actor: User): MenuContext {
   const inGroup = group(chat);
@@ -806,6 +811,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
   finally { busy.delete(chat.id); }
 })().catch(() => console.warn('A playback button could not be processed.')); });
 dispatcher.onError(() => { console.error('A Telegram update could not be processed.'); return true; });
+let mediaSetupTimer: ReturnType<typeof setInterval> | undefined;
 if (revision && authorized) {
   // Acknowledge this exact process only after bot/assistant authorization
   // and handler installation. An old PID cannot satisfy host verification.
@@ -816,6 +822,39 @@ if (revision && authorized) {
   }
 }
 console.log(`VenomMusic Next bot ready. Assistant: ${authorized ? 'online' : 'offline'}. Premium catalogue entries: ${emojiCount}.`);
+// Both Telegram update paths reach this same managed startup. Provisioning is
+// independent of readiness and never replaces a functioning backend on failure.
+let mediaProvisionRunning = false;
+const managedSetup = revision && authorized && process.env.VM_AUTO_MEDIA_SETUP !== '0';
+const provisionMedia = async () => {
+  if (!managedSetup || mediaProvisionRunning || shutdown.signal.aborted || occupied()) return;
+  mediaProvisionRunning = true;
+  try {
+    if (!await updater.attached() || shutdown.signal.aborted || occupied()) return;
+    await provisionManagedMedia(cfg.stateDir, shutdown.signal, stage => {
+      autoMediaStage = stage;
+      if (stage === 'preparing') return;
+      try {
+        const refreshed = config().localYoutube;
+        if (refreshed && stage !== 'verified' && !localYoutube?.wpc && refreshed.wpc)
+          refreshed.wpc = undefined;
+        if ((refreshed || !localYoutube) && JSON.stringify(localYoutube) !== JSON.stringify(refreshed)) {
+          media = createMedia({ ...cfg, localYoutube: refreshed });
+          localYoutube = refreshed;
+        }
+      } catch { autoMediaStage = 'partial'; }
+    }, () => {
+      const tools = inspectMediaTools(cfg.stateDir, cfg.ffmpeg, false);
+      return tools.ytDlp && tools.ffmpeg && tools.aria2 && tools.runtimes.length === 4 && tools.wpc === 'detected';
+    });
+  } catch {
+    autoMediaStage = 'unavailable';
+    console.warn('Managed YouTube setup could not be verified.');
+  } finally { mediaProvisionRunning = false; }
+};
+mediaSetupTimer = managedSetup ? setInterval(() => { void provisionMedia(); }, 30 * 60_000) : undefined;
+mediaSetupTimer?.unref();
+void provisionMedia();
 void announce().catch(() => console.warn('The startup log was not delivered.'));
 async function close() {
   if (shutdown.signal.aborted) return;
@@ -823,6 +862,7 @@ async function close() {
   dispatcher.unbind();
   clearInterval(progress);
   clearInterval(autoUpdate);
+  clearInterval(mediaSetupTimer);
   await blindbeat.close();
   await rooms.close();
   mixtapes.close();

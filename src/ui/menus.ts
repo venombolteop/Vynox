@@ -1,3 +1,4 @@
+import type { AutoMediaStage } from '../modules/update/media-setup.js';
 import type { MediaToolsStatus } from '../config/media-status.js';
 import { buttonRow, escape, quote, table, title } from './layout.js';
 import { canonicalMusicCommand, musicAliases } from '../modules/music/access.js';
@@ -39,7 +40,7 @@ const pages = {
 type Topic = HelpTopic;
 export type MenuPage = Topic | DetailPage | 'home' | 'help' | 'status' | 'grouphelp';
 export type MenuContext = {
-  botUsername?: string; assistantOnline: boolean; mediaConfigured: boolean; localYoutube?: boolean; mediaTools?: MediaToolsStatus; owner: boolean; inGroup: boolean;
+  botUsername?: string; assistantOnline: boolean; mediaConfigured: boolean; localYoutube?: boolean; mediaTools?: MediaToolsStatus; autoMediaStage?: AutoMediaStage; owner: boolean; inGroup: boolean;
   welcome?: {
     actor: Pick<StartupIdentity, 'id' | 'displayName'>;
     bot: Pick<StartupIdentity, 'id' | 'displayName'>;
@@ -92,6 +93,10 @@ export function statusCard(ctx: MenuContext, ids: EmojiPalette, token?: string) 
     ['FFmpeg', detected(tools.ffmpeg), 'SETTINGS'],
     ['aria2c', detected(tools.aria2), 'SOURCE'],
     ['WPC', wpc, 'SOURCE'],
+    ...(ctx.autoMediaStage ? [['Auto setup', ({
+      preparing: 'Installing in background', verified: 'Verified on this host',
+      partial: 'Core ready · optional setup incomplete', unavailable: 'Setup not verified',
+    } as const)[ctx.autoMediaStage], 'SETTINGS'] as const] : []),
   ], ids) : '';
   return title('Music status', ids, 'STATUS') + quote('Bot and playback assistant', ids, 'BOT') +
     table([['Bot', 'Online', 'OK'], ['Assistant', ctx.assistantOnline ? 'Online' : 'Offline · local login required', ctx.assistantOnline ? 'OK' : 'WARN'],
