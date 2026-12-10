@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import { maintainPlayerReply } from '../dist/bot/player-reply.js';
 import { renderPlayerUi } from '../dist/ui/telegram-rich.js';
 import { ReplyAnchors } from '../dist/bot/reply-anchors.js';
+import { cleanHandledCommand } from '../dist/bot/command-cleanup.js';
+import { playerCard } from '../dist/ui/cards.js';
 
-test('a deleted reply target gets one new anchored player and never a standalone edit', async () => {
+test('an explicitly missing card gets a verified anchored replacement', async () => {
   const events = [];
   await maintainPlayerReply({
-    attached: false, canRecoverRich: true, stillCurrent: () => true,
-    edit: () => assert.fail('must not update an orphan'), needsRichRepair: () => false,
+    canRecoverRich: true, stillCurrent: () => true,
+    edit: async () => { throw { text: 'MESSAGE_ID_INVALID' }; }, needsRichRepair: () => false,
     findTargets: async () => [12, 15, 16],
     sendReply: async id => {
       events.push(id);
@@ -24,8 +26,8 @@ test('a deleted reply target gets one new anchored player and never a standalone
 test('an unconfirmed send never tries a second message', async () => {
   const events = [];
   await maintainPlayerReply({
-    attached: false, canRecoverRich: true, stillCurrent: () => true,
-    edit: () => assert.fail('orphan'), needsRichRepair: () => false,
+    canRecoverRich: true, stillCurrent: () => true,
+    edit: async () => { throw { text: 'MESSAGE_ID_INVALID' }; }, needsRichRepair: () => false,
     findTargets: async () => [12, 15],
     sendReply: async id => { events.push(id); throw new Error('transport timeout'); },
     uncertainty: () => events.push('stop'), replace: () => assert.fail('not confirmed'),
@@ -36,7 +38,7 @@ test('an unconfirmed send never tries a second message', async () => {
 test('normal rich edits stay in place; a confirmed visual downgrade can repair once', async () => {
   const events = [];
   const io = {
-    attached: true, canRecoverRich: true, stillCurrent: () => true,
+    canRecoverRich: true, stillCurrent: () => true,
     edit: async () => { events.push('edit'); return 3; }, needsRichRepair: () => true,
     findTargets: async () => [12],
     sendReply: async id => { events.push(id); return 99; },
@@ -66,4 +68,34 @@ test('recovery can use newer observed messages but never another forum topic', (
   registry.add(-11, 30, 280);
   assert.deepEqual(registry.recent(-10, 30, [250]), [260]);
   assert.deepEqual(registry.recent(-10, undefined), []);
+});
+
+test('command cleanup and later anchor deletion do not stop rich edits on the same card', async () => {
+  const command = 17, anchor = 16, card = 18;
+  const live = new Set([command, anchor, card]);
+  const trace = [];
+  // The initial rich reply uses a separate anchor before command cleanup.
+  trace.push(['reply', anchor, card]);
+  await cleanHandledCommand(command, card, async id => { assert.equal(id, command); live.delete(id); });
+  const input = { source: 'api', id: '7lCDEYXw3mM', title: 'Song', seconds: 200 };
+  for (const elapsed of [25, 40, 55]) {
+    if (elapsed === 40) live.delete(anchor);
+    const markup = playerCard({ current: input, elapsed, pending: [], run: '0123456789abcdef' }, { CLOCK: '123', MUSIC: '123' });
+    await maintainPlayerReply({
+      canRecoverRich: true, stillCurrent: () => true,
+      edit: () => renderPlayerUi(markup, async body => {
+        assert.equal(live.has(card), true);
+        assert.match(body.content, /0:(25|40|55)/);
+        assert.match(body.content, /tg-emoji|icon-emoji-id/);
+        trace.push(['edit', card, elapsed, live.has(anchor)]);
+        return { rich: true, replyTo: live.has(anchor) ? anchor : undefined };
+      }),
+      needsRichRepair: result => !result.rich,
+      findTargets: async () => assert.fail('no lookup needed for a successful edit'),
+      sendReply: async () => assert.fail('must edit the same card'),
+      uncertainty: () => assert.fail('unexpected uncertainty'),
+      replace: () => assert.fail('unexpected replacement'),
+    });
+  }
+  assert.deepEqual(trace, [['reply', 16, 18], ['edit', 18, 25, true], ['edit', 18, 40, false], ['edit', 18, 55, false]]);
 });

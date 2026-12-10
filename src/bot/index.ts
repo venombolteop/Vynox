@@ -172,33 +172,29 @@ function mountPanel(chat: Chat, message: Message | number, scope?: number) {
 }
 async function refreshReplyPanel(chatId: number, panel: Panel, markup: string, photo: TrackPhoto | undefined, stillCurrent: () => boolean) {
   if (panel.uncertain || !stillCurrent()) return;
-  const ids = [...new Set([panel.id, ...(panel.anchor ? [panel.anchor] : [])])];
-  const snapshots = await bounded(tg.getMessages(panel.peer, ids), 5000);
-  const current = snapshots.find(msg => msg?.id === panel.id && msg.chat.id === chatId);
-  panel.scope ??= current ? replyScope(current) : undefined;
-  const linked = sameReply(current);
-  const target = linked ? (ids.includes(linked) ? snapshots :
-    await bounded(tg.getMessages(panel.peer, [linked]), 5000))
-    .find(msg => msg?.id === linked && msg.chat.id === chatId) : undefined;
-  panel.anchor = linked ?? panel.anchor;
-  if (panel.scope === undefined || !stillCurrent()) return;
-  const attached = !!target && target.chat.id === chatId && replyScope(target) === panel.scope;
   await maintainPlayerReply({
-    attached,
     canRecoverRich: !panel.richRecoveryUsed,
     stillCurrent,
+    // Telegram edits the bot's message by ID, not the message it quotes.
+    // A removed reply header alone is not evidence that rich markup was lost.
     edit: () => editPanel(chatId, panel.peer, panel.id, markup, photo, true),
     needsRichRepair: sent => {
-      const issue = richReceiptIssue(sent, [...markup.matchAll(/<tg-emoji\b/g)].length, true);
-      return !sent.richMessage || issue === 'custom-emoji-count-reduced' || issue === 'reply-not-confirmed';
+      panel.scope ??= replyScope(sent);
+      panel.anchor = sameReply(sent) ?? panel.anchor;
+      const issue = richReceiptIssue(sent, [...markup.matchAll(/<tg-emoji\b/g)].length, false);
+      return !sent.richMessage || issue === 'custom-emoji-count-reduced';
     },
     findTargets: async () => {
-      const candidates = replyAnchors.recent(chatId, panel.scope, [panel.id, ...(panel.anchor ? [panel.anchor] : [])]);
-      if (!candidates.length) return attached && linked ? [linked] : [];
+      if (panel.scope === undefined) return [];
+      const candidates = [...new Set([
+        ...(panel.anchor && panel.anchor !== panel.id ? [panel.anchor] : []),
+        ...replyAnchors.recent(chatId, panel.scope, [panel.id, ...(panel.anchor ? [panel.anchor] : [])]),
+      ])].slice(0, 5);
+      if (!candidates.length) return [];
       const messages = await bounded(tg.getMessages(panel.peer, candidates), 5000);
-      const verified = candidates.filter(id => messages.some(msg =>
-        msg?.id === id && msg.chat.id === chatId && replyScope(msg) === panel.scope && !msg.isService && !msg.isOutgoing));
-      return attached && linked ? [linked, ...verified] : verified;
+      return candidates.filter(id => messages.some(msg =>
+        msg?.id === id && msg.chat.id === chatId && replyScope(msg) === panel.scope && !msg.isService &&
+        (id === panel.anchor || !msg.isOutgoing)));
     },
     sendReply: id => bounded(renderPlayerUi(markup, content => tg.sendRichMessage(panel.peer, {
       content, replyTo: id, mustReply: true, silent: true, threadId: panel.scope && panel.scope > 1 ? panel.scope : undefined,

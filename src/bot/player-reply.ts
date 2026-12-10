@@ -1,7 +1,6 @@
 import { missingReply } from '../ui/telegram-rich.js';
 
 type Refresh<T> = {
-  attached: boolean;
   canRecoverRich: boolean;
   stillCurrent(): boolean;
   edit(): Promise<T>;
@@ -12,18 +11,16 @@ type Refresh<T> = {
   replace(result: T, richRepair: boolean, expectedAnchor: number): void;
 };
 
-/** Verified lost anchors may be reattached once; ambiguous sends are never repeated. */
+/** The card ID outlives its quoted message. Repair only a missing card or lost rich markup. */
 export async function maintainPlayerReply<T>(io: Refresh<T>) {
   if (!io.stillCurrent()) return;
   let richRepair = false;
-  if (io.attached) {
-    try {
-      const edited = await io.edit();
-      if (!io.canRecoverRich || !io.needsRichRepair(edited)) return;
-      richRepair = true;
-    } catch (error) {
-      if (!missingReply(error)) return;
-    }
+  try {
+    const edited = await io.edit();
+    if (!io.canRecoverRich || !io.needsRichRepair(edited)) return;
+    richRepair = true;
+  } catch (error) {
+    if (!missingReply(error)) return;
   }
   if (!io.stillCurrent()) return;
   for (const id of (await io.findTargets()).slice(0, 5)) {
