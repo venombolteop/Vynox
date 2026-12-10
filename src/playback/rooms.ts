@@ -12,17 +12,20 @@ export type RoomEvent = {
   media?: MediaDiagnostic;
   previousPosition?: number; cleared?: number; votes?: number; loop?: Loop;
   cause?: 'slots-full' | 'start-failed' | 'voice-interrupted' | 'source-failed' |
-    'call-not-available' | 'call-connection-failed' | 'media-prepare-failed';
+    'call-not-available' | 'call-connection-failed' | 'call-join-unconfirmed' | 'call-answer-missing' |
+    'call-native-failed' | 'call-muted' | 'call-retry-exhausted' | 'media-prepare-failed';
 };
 type RoomObserver = (event: RoomEvent) => void;
+export class VoiceStartError extends Error {
+  constructor(readonly reason: Extract<NonNullable<RoomEvent['cause']>, `call-${string}`>, message: string) { super(message); }
+}
 function startFailure(error: unknown): NonNullable<RoomEvent['cause']> {
+  if (error instanceof VoiceStartError) return error.reason;
   if (mediaDiagnostic(error)) return 'media-prepare-failed';
   if (error instanceof Error) {
     switch (error.message) {
       case 'Open Voice Chat and add the playback assistant to this group. Its account must already know the group.':
         return 'call-not-available';
-      case 'Voice Chat connection failed. Check that the assistant can speak in this group.':
-        return 'call-connection-failed';
       case 'Audio could not be prepared. Check the source, media API and FFmpeg.':
       case 'Audio could not be prepared. Check local yt-dlp and FFmpeg.':
       case 'HD playback needs more temporary disk space or a shorter video.':
