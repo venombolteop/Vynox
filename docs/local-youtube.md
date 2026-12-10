@@ -19,7 +19,7 @@ The bot and installer use the same persistent `VM_STATE_DIR` (default: `./state`
 
 Cookies and proxy files must be owned by the runtime user or otherwise readable only by that user (mode 0600). They're read at request time and never written back or sent to Telegram or GitHub. Don't share them. If migrating from `VM_YTDLP_COOKIES` or `VM_YTDLP_PROXY`, populate the files before removing those old entries. Local requests refuse to proceed while the legacy credential entries are set, so a previously proxied host does not silently go direct.
 
-**API mode:** Keep `VM_MEDIA_MODE=auto` and `VM_MEDIA_URL` set if you're already using the Media API. Choose `VM_MEDIA_MODE=local` to use yt-dlp for YouTube; a configured API can still supply lyrics. If there's no API URL and the binary is installed, auto selects local. API playback settings and limits are unchanged.
+**API mode:** Keep `VM_MEDIA_MODE=auto` and `VM_MEDIA_URL` set if you're already using the Media API. Choose `VM_MEDIA_MODE=local` to use yt-dlp for YouTube; a configured API can still supply lyrics. If there's no API URL and the binary is installed, auto selects local. With both installed, auto tries the API first, then uses local yt-dlp for network errors, API timeouts or server errors. Normal empty results, authorization failures and other client rejections do not trigger fallback. Lyrics remain API-only. Set `VM_MEDIA_MODE=api` to opt out entirely.
 
 **Managed systemd:** Use the service's actual user and state directory. For the stock managed Next unit those are `venom-next` and `/var/lib/venommusic-next`. From a checkout containing the updated script, if the managed Node 24 runtime is in its standard migration location:
 
@@ -30,11 +30,11 @@ sudo -u venom-next env PATH=/opt/venommusic-next-node24/bin:/usr/bin:/bin \
 
 For other systemd hosts or containers, adapt the runtime user, Node path and persistent volume. Restart your test bot if you change the backend or `settings.json`. Cookie and proxy edits take effect on the next new request.
 
-After setup, the bot owner’s DM `/status` shows the selected YouTube source separately from the tools detected on the bot host. In `auto` mode a configured Media API still takes priority even if yt-dlp is installed. A detected tool is not a live YouTube or Telegram connectivity check.
+After setup, the bot owner’s DM `/status` shows the selected YouTube source separately from the tools detected on the bot host. In `auto` mode a configured Media API stays primary. The status card shows when the local fallback is configured. A detected tool is not a live YouTube or Telegram connectivity check.
 
 ## Managed bot updates
 
-On the managed systemd updater, both a Telegram `/update` that installs a new release and an automatic release update start the same provisioner after Telegram readiness. It runs as the bot user, verifies tools in the service's persistent state directory, and refreshes local playback configuration in the running bot. The Media API remains the active YouTube source in `auto` mode if configured. Cookies, proxy and existing settings are retained.
+On the managed systemd updater, both a Telegram `/update` that installs a new release and an automatic release update start the same provisioner after Telegram readiness. It runs as the bot user, verifies tools in the service's persistent state directory, and refreshes local playback configuration in the running bot. The Media API remains the primary YouTube source in `auto` mode if configured. A verified local install can become available as its fallback without another restart. Cookies, proxy and existing settings are retained.
 
 The updater does not run sudo or install system packages from Telegram. If a host lacks unzip, Python 3.11+, Xvfb, xauth or Chromium libraries, or cannot download Chromium, the owner’s DM `/status` shows the incomplete setup while existing playback remains available. Install missing OS prerequisites once on the VPS. Partial setups are throttled and checked again after the cooldown while idle. `VM_AUTO_MEDIA_SETUP=0` opts out. An already-current `/update` does not restage the bot; a running managed bot still checks incomplete provisioning periodically.
 

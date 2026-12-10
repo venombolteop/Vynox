@@ -41,7 +41,7 @@ const pages = {
 type Topic = HelpTopic;
 export type MenuPage = Topic | DetailPage | 'home' | 'help' | 'status' | 'grouphelp';
 export type MenuContext = {
-  botUsername?: string; assistantOnline: boolean; mediaConfigured: boolean; localYoutube?: boolean; mediaTools?: MediaToolsStatus; autoMediaStage?: AutoMediaStage; owner: boolean; inGroup: boolean; privateStatus?: boolean;
+  botUsername?: string; assistantOnline: boolean; mediaConfigured: boolean; localYoutube?: boolean; fallbackYoutube?: boolean; mediaTools?: MediaToolsStatus; autoMediaStage?: AutoMediaStage; owner: boolean; inGroup: boolean; privateStatus?: boolean;
   welcome?: {
     actor: Pick<StartupIdentity, 'id' | 'displayName'>;
     bot: Pick<StartupIdentity, 'id' | 'displayName'>;
@@ -86,7 +86,7 @@ export function statusCard(ctx: MenuContext, ids: EmojiPalette, token?: string) 
     ['Up next', String(ctx.queue.upcoming), 'QUEUE'],
   ] as const : [];
   const backend = ctx.localYoutube ? 'Local yt-dlp' :
-    ctx.mediaConfigured ? 'Venom Media API' : 'Local files and Telegram audio only';
+    ctx.mediaConfigured ? (ctx.fallbackYoutube ? 'Venom Media API · local yt-dlp fallback ready' : 'Venom Media API') : 'Local files and Telegram audio only';
   const api = ctx.mediaConfigured ? (ctx.localYoutube ? 'Configured · lyrics' : 'Configured · playback and lyrics') : 'Not configured';
   const tools = ctx.mediaTools;
   const detected = (ready: boolean) => ready ? 'Detected' : 'Not detected';

@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
+import type { LocalYoutubeConfig } from '../media/platforms/youtube.js';
 import { welcomeLinks } from './welcome-links.js';
 import { chatConfig } from './scope.js';
 import { selectYoutubeBinary, youtubeToolPaths } from './media-status.js';
@@ -33,8 +34,8 @@ export function config(env = process.env) {
   const executable = selectYoutubeBinary(tools);
   const bin = executable.path;
   const wantsLocal = mediaMode === 'local' || (mediaMode === 'auto' && !mediaBase && executable.installed);
-  let localYoutube;
-  if (wantsLocal) {
+  const wantsFallback = mediaMode === 'auto' && !!mediaBase && executable.installed;
+  const readLocalYoutube = (): LocalYoutubeConfig => {
     const settingsPath = join(youtube, 'settings.json');
     let settings: { maxHeight?: unknown; fragments?: unknown; aria2c?: unknown; wpc?: unknown; playerClients?: unknown } = {};
     try {
@@ -67,9 +68,15 @@ export function config(env = process.env) {
       browser: tools.browser, plugins: join(youtube, 'wpc', 'plugins'), display: '/usr/bin/xvfb-run' } : undefined;
     // Never silently switch a migrated proxy/cookie setup to a direct request.
     const migrateCredentials = Boolean(env.VM_YTDLP_COOKIES?.trim() || env.VM_YTDLP_PROXY?.trim());
-    localYoutube = { bin, ffmpeg, fragments, maxHeight, playerClients: [...new Set<string>(playerClients)], runtimes, wpc, aria2c: settings.aria2c === false ? undefined : '/usr/bin/aria2c',
+    return { bin, ffmpeg, fragments, maxHeight, playerClients: [...new Set<string>(playerClients)], runtimes, wpc, aria2c: settings.aria2c === false ? undefined : '/usr/bin/aria2c',
       cookieFile: join(youtube, 'cookies', 'cookies.txt'), proxyFile: join(youtube, 'proxy', 'proxy.txt'), migrateCredentials };
+  };
+  const localYoutube = wantsLocal ? readLocalYoutube() : undefined;
+  let fallbackYoutube: LocalYoutubeConfig | undefined;
+  if (wantsFallback) {
+    // Invalid optional local settings must not prevent the primary API from starting.
+    try { fallbackYoutube = readLocalYoutube(); } catch { /* keep the API available */ }
   }
-  return { apiId, apiHash, ownerId, welcome: welcomeLinks(env, ownerId), enableUpdates, autoUpdate, scope, ffmpeg, sample, emoji, emojiFile: env.VM_SMART_EMOJI_FILE?.trim(), mediaBase, localYoutube, mediaKey: env.VM_MEDIA_KEY?.trim(),
+  return { apiId, apiHash, ownerId, welcome: welcomeLinks(env, ownerId), enableUpdates, autoUpdate, scope, ffmpeg, sample, emoji, emojiFile: env.VM_SMART_EMOJI_FILE?.trim(), mediaBase, localYoutube, fallbackYoutube, mediaKey: env.VM_MEDIA_KEY?.trim(),
     botToken: env.VM_BOT_TOKEN?.trim(), stateDir };
 }

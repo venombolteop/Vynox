@@ -193,3 +193,10 @@ test('status button, help, commands and old callbacks require the exact owner DM
     }
   }
 });
+
+test('status identifies the local fallback while the configured API remains primary', () => {
+  const card = menuCard('status', { ...ctx, owner: true, privateStatus: true, mediaConfigured: true,
+    fallbackYoutube: true }, ids, token);
+  assert.match(card, /Venom Media API · local yt-dlp fallback ready/);
+  assert.match(card, /Configured · playback and lyrics/);
+});

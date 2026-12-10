@@ -53,7 +53,7 @@ See [`.env.example`](.env.example) for the full template. Keep tokens, login cod
 | Setting | When to use it |
 | --- | --- |
 | `VM_API_ID`, `VM_API_HASH`, `VM_BOT_TOKEN` | Required for the Next bot and assistant setup. |
-| `VM_MEDIA_MODE` | `auto` (configured API first, otherwise installed yt-dlp), `api` or `local`. See [standalone YouTube setup](docs/local-youtube.md). |
+| `VM_MEDIA_MODE` | `auto` (configured API first, installed yt-dlp on outages or when no API is configured), `api` (API only), or `local` (yt-dlp first). See [standalone YouTube setup](docs/local-youtube.md). |
 | `VM_MEDIA_URL`, `VM_MEDIA_KEY` | Optional [Venom media API](https://github.com/venombolteop/venom-media-api) for search, playback, playlists and lyrics. HTTP is loopback-only; other hosts require HTTPS. |
 | `VM_STATE_DIR` | Persistent state directory. Standalone YouTube tools, quality settings and optional credentials live in its private `youtube/` subdirectory. |
 | `VM_TEST_AUDIO`, `VM_FFMPEG` | Local smoke-test file and FFmpeg executable path. |

@@ -56,7 +56,7 @@ const covers = new TrackCovers(tg, fetch, Date.now, shutdown.signal);
 const commandArt = new CommandArt(tg, shutdown.signal);
 const createMedia = (options: typeof cfg) => new Media(options, fetch, track => downloadTelegram(tg, track, shutdown.signal), shutdown.signal);
 let media = createMedia(cfg);
-let localYoutube = cfg.localYoutube;
+let { localYoutube, fallbackYoutube } = cfg;
 let autoMediaStage: AutoMediaStage | undefined;
 const assistant = client('assistant');
 const boot = performance.now();
@@ -261,7 +261,8 @@ const dmStarts = new DmStartLogger(tg, cfg.scope.logDmStarts ? cfg.scope.loggerI
 const mediaStatus = () => ({
   mediaConfigured: !!cfg.mediaBase,
   localYoutube: !!localYoutube,
-  mediaTools: inspectMediaTools(cfg.stateDir, cfg.ffmpeg, !!localYoutube?.wpc),
+  fallbackYoutube: !!fallbackYoutube,
+  mediaTools: inspectMediaTools(cfg.stateDir, cfg.ffmpeg, !!(localYoutube ?? fallbackYoutube)?.wpc),
   autoMediaStage,
 });
 function menuContext(chat: Chat | User, actor: User): MenuContext {
@@ -902,12 +903,15 @@ const provisionMedia = async () => {
       autoMediaStage = stage;
       if (stage === 'preparing') return;
       try {
-        const refreshed = config().localYoutube;
-        if (refreshed && stage !== 'verified' && !localYoutube?.wpc && refreshed.wpc)
-          refreshed.wpc = undefined;
-        if ((refreshed || !localYoutube) && JSON.stringify(localYoutube) !== JSON.stringify(refreshed)) {
-          media = createMedia({ ...cfg, localYoutube: refreshed });
-          localYoutube = refreshed;
+        const refreshed = config();
+        const local = refreshed.localYoutube ?? localYoutube;
+        const fallback = refreshed.fallbackYoutube ?? fallbackYoutube;
+        if (local && stage !== 'verified' && !localYoutube?.wpc && local.wpc) local.wpc = undefined;
+        if (fallback && stage !== 'verified' && !fallbackYoutube?.wpc && fallback.wpc) fallback.wpc = undefined;
+        if (JSON.stringify([localYoutube, fallbackYoutube]) !== JSON.stringify([local, fallback])) {
+          media = createMedia({ ...cfg, localYoutube: local, fallbackYoutube: fallback });
+          localYoutube = local;
+          fallbackYoutube = fallback;
         }
       } catch { autoMediaStage = 'partial'; }
     }, () => {

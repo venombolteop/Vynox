@@ -19,7 +19,11 @@ test('local mode finds installer files automatically; existing API retains prior
   const bin = join(state, 'youtube', 'bin', 'yt-dlp');
   await mkdir(join(bin, '..'), { recursive: true });
   await writeFile(bin, '', { mode: 0o700 });
-  assert.equal(config({ ...localEnv, VM_MEDIA_URL: 'https://example.com' }).localYoutube, undefined);
+  const withApi = { ...localEnv, VM_MEDIA_URL: 'https://example.com' };
+  assert.equal(config(withApi).localYoutube, undefined);
+  assert.equal(config(withApi).fallbackYoutube.bin, bin);
+  assert.equal(config({ ...withApi, VM_MEDIA_MODE: 'api' }).fallbackYoutube, undefined);
+  assert.equal(config({ ...withApi, VM_MEDIA_MODE: 'local' }).localYoutube.bin, bin);
   assert.equal(config(localEnv).localYoutube.bin, bin);
   assert.equal(config(localEnv).localYoutube.maxHeight, 2160);
   assert.equal(config(localEnv).localYoutube.cookieFile, join(state, 'youtube', 'cookies', 'cookies.txt'));
@@ -31,6 +35,7 @@ test('local mode finds installer files automatically; existing API retains prior
   assert.equal(config(localEnv).localYoutube.aria2c, undefined);
   await writeFile(settings, '{"maxHeight":360}');
   assert.throws(() => config(localEnv), /maxHeight/);
+  assert.equal(config(withApi).fallbackYoutube, undefined);
 });
 
 async function fixture(t, mediaFile, solver = "normal") {
@@ -169,4 +174,76 @@ test('WPC browser starts only for an explicitly configured public, direct watch 
     assert.equal(a.includes('--plugin-dirs'), expected);
     assert.equal(a.includes('youtubepot-wpc:browser_path=' + wpc.browser), expected);
   }
+});
+
+test('auto keeps API first, falls back once per lookup, and returns to the API after cooldown', async t => {
+  const { bin, capture } = await fixture(t);
+  const seen = [];
+  let failed = false;
+  const row = { id, title: 'From API', duration: 1 };
+  const media = new Media({ ffmpeg, mediaBase: 'https://example.com', fallbackYoutube: { bin, ffmpeg } },
+    async url => {
+      seen.push(url.pathname);
+      if (failed) return new Response('offline', { status: 503 });
+      return Response.json({ results: [row] });
+    });
+  assert.equal((await media.search('healthy'))[0].title, 'From API');
+  await assert.rejects(stat(capture), { code: 'ENOENT' });
+  failed = true;
+  const [result] = await media.search('outage');
+  assert.equal(result.title, 'The Song');
+  assert.equal(result.youtubeBackend, 'local');
+  assert.equal((await media.search('different request'))[0].title, 'The Song');
+  assert.equal(seen.filter(x => x === '/v1/search').length, 2);
+  assert.equal((await media.search('https://youtu.be/' + id))[0].id, id);
+  assert.equal((await media.playlist('PlaylistTestID')).length, 1);
+  await assert.rejects(media.lyrics(result), /Media API could not answer/);
+  assert.deepEqual(seen.slice(-3), ['/v1/resolve', '/v1/playlist/info', '/v1/lyrics']);
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 16_000);
+  failed = false;
+  assert.equal((await media.search('outage'))[0].title, 'From API');
+});
+
+test('no fallback on explicit API refusals, normal empty responses or cancelled jobs', async t => {
+  const { bin, capture } = await fixture(t);
+  const options = { ffmpeg, mediaBase: 'https://example.com', fallbackYoutube: { bin, ffmpeg } };
+  const track = { source: 'api', id, title: 'Fixture', seconds: 1 };
+  for (const status of [400, 401, 403, 429]) {
+    const media = new Media(options, async () => new Response('denied', { status }));
+    await assert.rejects(media.search('subject'), /Media API rejected/);
+    await assert.rejects(media.audio(track), /Audio could not be prepared/);
+  }
+  const empty = new Media(options, async () => Response.json({ results: [] }));
+  assert.deepEqual(await empty.search('no matches'), []);
+  const notFound = new Media(options, async () => new Response(null, { status: 404 }));
+  assert.deepEqual(await notFound.search('https://youtu.be/' + id), []);
+  const stop = new AbortController();
+  const cancelled = new Media(options, async () => {
+    stop.abort(new Error('cancelled on purpose'));
+    throw new Error('network unavailable');
+  }, undefined, stop.signal);
+  await assert.rejects(cancelled.search('cancelled'), /cancelled on purpose/);
+  await assert.rejects(stat(capture), { code: 'ENOENT' });
+});
+
+test('fallback decodes local audio after API download failure and does not re-request a locally resolved track', async t => {
+  const scratch = await mkdtemp(join(tmpdir(), 'vn-fallback-test-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const input = join(scratch, 'audio.wav');
+  execFileSync(ffmpeg, ['-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=duration=1', input]);
+  const { bin, capture } = await fixture(t, input);
+  const called = [];
+  const media = new Media({ ffmpeg, mediaBase: 'https://example.com', fallbackYoutube: { bin, ffmpeg } },
+    async url => { called.push(url.pathname); throw new DOMException('timed out', 'TimeoutError'); });
+  const known = { source: 'api', id, title: 'Fixture', seconds: 1 };
+  const audio = await media.audio(known);
+  try { assert.equal((await stat(audio.path)).size, 192_000); }
+  finally { await audio.dispose(); }
+  const [track] = await media.search('local fallback');
+  const local = await media.audio(track);
+  try { assert.equal(local.seconds, 1); }
+  finally { await local.dispose(); }
+  assert.equal(JSON.parse(await readFile(capture, 'utf8')).a.at(-1), 'https://www.youtube.com/watch?v=' + id);
+  assert.deepEqual(called, ['/v1/download', '/v1/search']);
 });
