@@ -161,7 +161,7 @@ export class LocalYoutube {
           if (monitor) clearInterval(monitor);
           if (failure || code !== 0) {
             const solverOnly = /(?:signature|(?:n|javascript|js) challenge) solving failed|no supported javascript runtime/i.test(diagnostics) &&
-              !/sign in|\(403\)|HTTP Error 403|private video|age.restricted/i.test(diagnostics);
+              !/sign in|log ?in|\((?:401|403|429)\)|HTTP Error (?:401|403|429)|too many requests|forbidden|private video|age.restricted/i.test(diagnostics);
             reject(failure ?? (solverOnly ? new SolverFailure() : error('source unavailable. Check yt-dlp, cookies or proxy.')));
           }
           else resolve(Buffer.concat(chunks).toString('utf8'));

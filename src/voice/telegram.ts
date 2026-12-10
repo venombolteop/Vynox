@@ -36,24 +36,26 @@ export class TelegramVoice implements VoicePort {
     }
     return null;
   }
-  async start(chat: number, track: Track, finish: (failed: boolean) => void, offset = 0, clip?: VoiceClip) {
+  async start(chat: number, track: Track, finish: (failed: boolean) => void, offset = 0, clip?: VoiceClip, playbackSignal?: AbortSignal) {
+    const preparation = clip?.signal ?? playbackSignal;
     if (this.calls.has(chat)) throw new Error('Close the current stream before opening another.');
-    clip?.signal.throwIfAborted();
+    preparation?.throwIfAborted();
     const target = await bounded(this.findGroup(chat), 12000).catch(() => null);
+    preparation?.throwIfAborted();
     const full = target?.full;
     if (!target || target.id !== chat || (target.raw && 'left' in target.raw && target.raw.left) || !full || !('call' in full) || !full.call) {
       if (clip) throw new PreviewStartError('no-call');
       throw new Error('Open Voice Chat and add the playback assistant to this group. Its account must already know the group.');
     }
-    clip?.signal.throwIfAborted();
+    preparation?.throwIfAborted();
     const call = full.call;
-    const audio = await this.media.audio(track, offset, clip).catch((error: unknown) => {
+    const audio = await this.media.audio(track, offset, clip, playbackSignal).catch((error: unknown) => {
       throw clip ? new PreviewStartError('media') : error;
     });
     const key = BigInt(chat);
     let active: Active | undefined;
     try {
-      clip?.signal.throwIfAborted();
+      preparation?.throwIfAborted();
       const engine = this.openEngine(chat);
       const opened = Promise.withResolvers<boolean>();
       let running = false;
@@ -84,13 +86,13 @@ export class TelegramVoice implements VoicePort {
           fps: audio.video.fps, input: audio.video.path, keepOpen: false } } : {}),
       });
       // Joining does not create or end the group's Voice Chat.
-      clip?.signal.throwIfAborted();
+      preparation?.throwIfAborted();
       active.joinAttempted = true;
       const result = await this.assistant.call({
         _: 'phone.joinGroupCall', call, joinAs: { _: 'inputPeerSelf' },
         params: { _: 'dataJSON', data: payload }, muted: false, videoStopped: !audio.video,
-      }, clip ? { ...rpc, abortSignal: clip.signal } : rpc);
-      clip?.signal.throwIfAborted();
+      }, preparation ? { ...rpc, abortSignal: preparation } : rpc);
+      preparation?.throwIfAborted();
       const updates = result._ === 'updates' || result._ === 'updatesCombined' ? result.updates :
         result._ === 'updateShort' ? [result.update] : [];
       const connection = updates.find(u => u._ === 'updateGroupCallConnection' && !u.presentation);
@@ -113,15 +115,18 @@ export class TelegramVoice implements VoicePort {
       if (selfMuted) throw new Error('The assistant is muted by the group.');
       if (connection?._ !== 'updateGroupCallConnection') throw new Error('No audio connection returned.');
       await engine.connect(key, connection.params.data, false);
-      clip?.signal.throwIfAborted();
-      const signal = clip ? AbortSignal.any([clip.signal, AbortSignal.timeout(12_000)]) : AbortSignal.timeout(12_000);
+      preparation?.throwIfAborted();
+      const deadline = AbortSignal.timeout(12_000);
+      const signal = preparation ? AbortSignal.any([preparation, deadline]) : deadline;
       const connected = await Promise.race([opened.promise, new Promise<boolean>(resolve =>
         signal.addEventListener('abort', () => resolve(false), { once: true }))]);
+      preparation?.throwIfAborted();
       if (!connected) throw new Error('Voice Chat connection did not become ready.');
       return audio.seconds;
     } catch (error) {
       if (active) await this.stop(chat);
       else await audio.dispose().catch(() => {});
+      preparation?.throwIfAborted();
       if (clip) throw error instanceof PreviewStartError ? error : new PreviewStartError('join');
       throw new Error('Voice Chat connection failed. Check that the assistant can speak in this group.');
     }

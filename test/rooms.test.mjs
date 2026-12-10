@@ -234,3 +234,31 @@ test('playback lifecycle reports verified activity and startup latency without b
   assert.equal(events[0].added,1);
   assert.equal(events.at(-1).track.id,'b');
 });
+
+test('leaving while media is preparing cancels the start and suppresses its queued successor without affecting other groups', async () => {
+  const entering = Promise.withResolvers();
+  const events = [];
+  const starts = [];
+  const rooms = new Rooms({
+    async start(chat, track, _finish, _offset, _clip, signal) {
+      starts.push([chat, track.id]);
+      if (chat !== -1) return 10;
+      entering.resolve();
+      await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    },
+    async stop() {}, async pause() { return true; }, async resume() { return true; },
+  }, undefined, undefined, 2, event => events.push(event));
+  await rooms.enqueue(-2, track('other'));
+  const first = assert.rejects(rooms.enqueue(-1, track('first')), /cancelled/);
+  await entering.promise;
+  const second = assert.rejects(rooms.enqueue(-1, track('second')), /leaving/);
+  const departure = rooms.leave(-1);
+  assert.equal(rooms.leave(-1), departure);
+  await Promise.all([first, second, departure]);
+  assert.deepEqual(starts, [[-2, 'other'], [-1, 'first']]);
+  assert.equal(rooms.view(-1).pending.length, 0);
+  assert.equal(rooms.view(-1).interrupted, undefined);
+  assert.equal(rooms.view(-2).current.id, 'other');
+  assert.equal(events.some(event => event.chatId === -1 && ['started', 'failed'].includes(event.phase)), false);
+  await rooms.close();
+});

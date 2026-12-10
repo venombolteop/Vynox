@@ -137,3 +137,10 @@ test('welcome links accept public overrides and never include private invites or
   assert.equal(links.group, 'https://t.me/DevGroup');
   assert.equal(welcomeLinks({ VM_OWNER_PROFILE: 'https://t.me.evil.example/Owner' }, 55).owner, 'tg://user?id=55');
 });
+
+test('status shows standalone YouTube even when the Media API is not configured', () => {
+  const card = menuCard('status', { ...ctx, localYoutube: true, mediaConfigured: false }, ids, token);
+  assert.match(card, /Local yt-dlp/);
+  assert.doesNotMatch(card, /Local files and Telegram audio only/);
+  assert.match(menuCard('status', { ...ctx, localYoutube: true, mediaConfigured: true }, ids, token), /Media API lyrics/);
+});

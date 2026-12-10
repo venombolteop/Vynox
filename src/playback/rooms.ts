@@ -20,6 +20,8 @@ function startFailure(error: unknown): NonNullable<RoomEvent['cause']> {
       case 'Voice Chat connection failed. Check that the assistant can speak in this group.':
         return 'call-connection-failed';
       case 'Audio could not be prepared. Check the source, media API and FFmpeg.':
+      case 'Audio could not be prepared. Check local yt-dlp and FFmpeg.':
+      case 'HD playback needs more temporary disk space or a shorter video.':
         return 'media-prepare-failed';
     }
   }
@@ -33,7 +35,7 @@ export class PreviewStartError extends Error {
 type Preview = { abort: AbortController; settle: (outcome: PreviewOutcome) => void;
   timer?: ReturnType<typeof setTimeout>; detach?: () => void };
 export interface VoicePort {
-  start(chat: number, track: Track, finish: (failed: boolean) => void, offset?: number, clip?: VoiceClip): Promise<number | void>;
+  start(chat: number, track: Track, finish: (failed: boolean) => void, offset?: number, clip?: VoiceClip, signal?: AbortSignal): Promise<number | void>;
   pause(chat: number): Promise<boolean>;
   resume(chat: number): Promise<boolean>;
   stop(chat: number): Promise<void>;
@@ -48,6 +50,8 @@ export class Rooms {
   private readonly work = new Map<number, Promise<unknown>>();
   private readonly slots = new Set<number>();
   private readonly previews = new Map<number, Preview>();
+  private readonly starting = new Map<number, AbortController>();
+  private readonly departing = new Map<number, Promise<void>>();
   private closing = false;
   constructor(private readonly voice: VoicePort, private readonly changed: (id: number, view: PlayView) => void = () => {},
     private readonly now = () => performance.now(), private readonly maxGroups: number = 16, private readonly onEvent: (event: RoomEvent) => void = () => {}) {}
@@ -82,6 +86,7 @@ export class Rooms {
   enqueueMany(id: number, tracks: readonly Request[]) {
     return this.serial(id, async () => {
       if (this.closing) throw new Error('Player is shutting down.');
+      if (this.departing.has(id)) throw new Error('The bot is leaving that group.');
       if (this.previews.has(id)) throw new Error('A Blindbeat clip is preparing or playing. Try again in a moment.');
       if (!this.rooms.has(id) && this.rooms.size >= 128) {
         for (const key of this.rooms.keys()) {
@@ -213,12 +218,13 @@ export class Rooms {
     await this.retire(id, r);
     r.interrupted = undefined;
     const track = fromLoop ?? r.pending.shift();
-    if (!track || this.closing) return;
+    if (!track || this.closing || this.departing.has(id)) return;
     try { await this.begin(id, r, track, 0, false); }
     catch (error) { if (initial) throw error; }
   }
   private async begin(id: number, r: Session, track: Request, offset: number, paused: boolean,
     phase: 'started' | 'seeked' | 'reconnected' = 'started', previousPosition?: number) {
+    if (this.closing || this.departing.has(id)) throw new Error('Playback preparation was cancelled.');
     const startedAt = this.now();
     if (!this.slots.has(id) && Number.isFinite(this.maxGroups) && this.slots.size >= this.maxGroups) {
       r.interrupted = { token: randomUUID(), track, offset, paused };
@@ -228,6 +234,8 @@ export class Rooms {
     this.slots.add(id);
     const key = randomUUID().replaceAll('-', '').slice(0, 16);
     r.run = key;
+    const controller = new AbortController();
+    this.starting.set(id, controller);
     try {
       const seconds = await this.voice.start(id, track, failed => {
         void this.serial(id, async () => {
@@ -246,22 +254,28 @@ export class Rooms {
           }
           this.emit(id);
         }).catch(() => {});
-      }, offset);
+      }, offset, undefined, controller.signal);
+      controller.signal.throwIfAborted();
       r.current = typeof seconds === 'number' && seconds > 0 ? { ...track, seconds: offset + Math.ceil(seconds) } : track;
       r.since = this.now(); r.elapsed = offset * 1000; r.paused = false; r.failed = false; r.interrupted = undefined;
       if (paused && await this.voice.pause(id)) r.paused = true;
+      controller.signal.throwIfAborted();
       this.event(id, { phase, track: r.current, elapsed: offset, queue: r.pending.length, startedMs: this.now() - startedAt, loop: r.loop, previousPosition });
     } catch (error) {
-      this.event(id, { phase: 'failed', track, elapsed: offset, queue: r.pending.length, startedMs: this.now() - startedAt, cause: startFailure(error) });
       r.run = undefined; r.current = undefined; r.paused = false;
-      r.interrupted = { token: randomUUID(), track, offset, paused }; r.failed = true;
+      if (!controller.signal.aborted) {
+        this.event(id, { phase: 'failed', track, elapsed: offset, queue: r.pending.length, startedMs: this.now() - startedAt, cause: startFailure(error) });
+        r.interrupted = { token: randomUUID(), track, offset, paused }; r.failed = true;
+      }
       try { await this.voice.stop(id); } finally { this.slots.delete(id); }
       throw error;
+    } finally {
+      if (this.starting.get(id) === controller) this.starting.delete(id);
     }
   }
   /** Blindbeat is not a queue item: nothing is visible via /now, track history, or the playback logger. */
   preview(id: number, track: Track, offset: number, signal?: AbortSignal): Promise<PreviewOutcome> {
-    if (this.closing || signal?.aborted) return Promise.resolve('cancelled');
+    if (this.closing || this.departing.has(id) || signal?.aborted) return Promise.resolve('cancelled');
     if (!Number.isSafeInteger(id) || id >= 0 || track.source !== 'api' || track.video ||
         !Number.isInteger(offset) || offset < 0 || offset > 713) return Promise.resolve('media');
     const room = this.rooms.get(id);
@@ -319,8 +333,11 @@ export class Rooms {
   }
   /** Release just this chat when Telegram confirms bot membership was lost. */
   leave(id: number) {
+    const existing = this.departing.get(id);
+    if (existing) return existing;
     this.previews.get(id)?.abort.abort();
-    return this.serial(id, async () => {
+    this.starting.get(id)?.abort(new Error('Playback preparation was cancelled.'));
+    const departure = this.serial(id, async () => {
       const preview = this.previews.get(id);
       if (preview) await this.finishPreview(id, preview);
       const r = this.rooms.get(id);
@@ -328,10 +345,13 @@ export class Rooms {
       r.run = undefined;
       this.rooms.delete(id);
       try { await this.voice.stop(id); } finally { this.slots.delete(id); }
-    });
+    }).finally(() => this.departing.delete(id));
+    this.departing.set(id, departure);
+    return departure;
   }
   async close() {
     this.closing = true;
+    for (const controller of this.starting.values()) controller.abort(new Error('Player is shutting down.'));
     for (const preview of this.previews.values()) preview.abort.abort();
     const previews = [...this.previews].map(([id, preview]) => this.serial(id, () => this.finishPreview(id, preview)));
     await Promise.allSettled([...previews, ...[...this.rooms].map(([id, r]) => this.serial(id, async () => {

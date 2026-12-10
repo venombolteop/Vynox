@@ -51,7 +51,7 @@ writeFileSync(${JSON.stringify(capture)}, JSON.stringify({
 }));
 const mode = ${JSON.stringify(solver)};
 if (mode !== 'normal' && a.some(x => x.startsWith('deno:'))) {
-  console.error(mode === 'denied' ? 'HTTP Error 403: signature solving failed' : 'Signature solving failed');
+  console.error(mode === 'denied' ? 'HTTP Error 403: signature solving failed' : mode === 'ratelimit' ? 'HTTP Error 429: signature solving failed' : 'Signature solving failed');
   process.exit(1);
 }
 if (a.includes('--cookies')) writeFileSync(cookie, 'changed cookie copy');
@@ -77,7 +77,11 @@ test('search, canonical watch links and ordered filtered playlists work without 
   assert.equal(trace.secret, null);
   assert.equal(trace.cookie, cookieText);
   assert.equal(await readFile(cookies, 'utf8'), cookieText);
-  assert.equal((await media.search('https://youtu.be/' + id))[0].title, 'The Song');
+  for (const url of ['https://youtu.be/' + id, 'https://www.youtube.com/shorts/' + id,
+    'https://www.youtube.com/embed/' + id]) {
+    assert.equal((await media.search(url))[0].title, 'The Song');
+    assert.equal(JSON.parse(await readFile(capture, 'utf8')).a.at(-1), 'https://www.youtube.com/watch?v=' + id);
+  }
   assert.equal((await media.playlist('https://www.youtube.com/playlist?list=PL00000000')).length, 1);
   await assert.rejects(media.search('https://evil.example/' + id), /YouTube track link/);
   assert.equal(await media.lyrics((await media.search('The Song'))[0]), undefined);
@@ -138,18 +142,18 @@ test('local download routes audio and video into the existing FFmpeg playback ou
 });
 
 test('uses supported player clients and retries a signature failure with the next solver only', async t => {
-  for (const mode of ['solver', 'denied']) {
+  for (const mode of ['solver', 'denied', 'ratelimit']) {
     const { base, bin, capture } = await fixture(t, undefined, mode);
     const deno = join(base, 'deno');
     await writeFile(deno, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
     const media = new Media({ ffmpeg, localYoutube: { bin, ffmpeg, runtimes: { deno },
       playerClients: ['default', 'tv', 'tv_samsung', 'web', 'mweb'] } }, noApi);
-    if (mode === 'denied') await assert.rejects(media.search('https://youtu.be/' + id), /source unavailable/);
+    if (mode !== 'solver') await assert.rejects(media.search('https://youtu.be/' + id), /source unavailable/);
     else assert.equal((await media.search('https://youtu.be/' + id))[0].id, id);
     const { a } = JSON.parse(await readFile(capture, 'utf8'));
     assert.ok(a.includes('youtube:player_client=default,tv,tv_samsung,web,mweb'));
     assert.ok(a.some(x => x.startsWith('node:')));
-    assert.equal(a.some(x => x.startsWith('deno:')), mode === 'denied');
+    assert.equal(a.some(x => x.startsWith('deno:')), mode !== 'solver');
   }
 });
 

@@ -9,6 +9,14 @@ The review covered routing, playback and queue state, MTProto/NTgCalls boundarie
 - Commands that need the assistant return an offline status before preparing playback. Group tools explain when an update blocks a command. Owner diagnostics remain enabled independently.
 - Shutdown detaches update handlers and cleans up on readiness-file failure. Voice lookup prefers the exact known group ID over a possibly stale public handle.
 
+## Follow-up audit: standalone YouTube and playback lifecycle
+
+- Confirmed group departure and bot shutdown cancel in-progress media preparation. A late native result cannot start playback in an abandoned room, and the exact room's queue and slot are released without affecting others.
+- `/status` distinguishes active local yt-dlp from API-backed playback and Telegram/local-file-only mode. Public Shorts and embed links now resolve through canonical YouTube watch IDs.
+- The solver fallback is limited to diagnosed solver failures. It does not repeat a request after HTTP 401, 403 or 429, sign-in or restricted-media responses.
+- Background card or log failures are caught so they don't surface as an unhandled rejection after playback was already changed.
+- Checked dependency advisories for the Node production tree, Bash/JavaScript syntax, the full offline test suite and native 1080p preparation. The available test environment still cannot verify live YouTube WPC/Chromium or Telegram calls.
+
 ## Live checks before rollout
 
 In a private test group, check the new build using `/ping`, `/play sample`, the Queue and Now Playing buttons, and `/pause` / `/resume` / `/end`. Check `/grouphelp`, a harmless filter, and a consenting test account for moderation and Undo. On the isolated managed VPS, check `/updatestatus` in DM. Do not install this over the original VenomMusic or standalone PampaRobot service.

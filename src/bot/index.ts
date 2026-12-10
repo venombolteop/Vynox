@@ -163,7 +163,8 @@ function updatePanel(chatId: number, v: PlayView) {
     await editPanel(chatId, panel.peer, panel.id, playerCard(latest, emoji, panel.queue), photo).catch(() => {});
   });
   revisions.set(chatId, task);
-  void task.finally(() => { if (revisions.get(chatId) === task) revisions.delete(chatId); });
+  void task.catch(() => console.warn('A background player card could not be refreshed.'))
+    .finally(() => { if (revisions.get(chatId) === task) revisions.delete(chatId); });
 }
 const settings = new Settings(join(cfg.stateDir, 'groups.sqlite'));
 const playbackLogger = new PlaybackLogger({
@@ -181,7 +182,7 @@ const rooms = new Rooms(authorized ? new TelegramVoice(assistant, media, undefin
   updatePanel, undefined, cfg.scope.max, event => {
     try { mixtapes.observe(event); }
     catch { console.warn('Mixtape could not store a playback event.'); }
-    void playbackLogger.log(event);
+    void playbackLogger.log(event).catch(() => console.warn('A playback log was not delivered.'));
   });
 const blindbeat = new Blindbeat(rooms, emoji);
 const menus = new MenuSessions();
@@ -191,7 +192,7 @@ function menuContext(chat: Chat | User, actor: User): MenuContext {
   const view = inGroup ? rooms.view(chat.id) : undefined;
   return { inGroup, owner: actor.id === cfg.ownerId, botUsername: me.username ?? undefined, assistantOnline: !!authorized,
     welcome: { actor, bot: me, links: cfg.welcome },
-    mediaConfigured: !!cfg.mediaBase, queue: view ? { upcoming: view.pending.length, playing: !!view.current,
+    mediaConfigured: !!cfg.mediaBase, localYoutube: !!cfg.localYoutube, queue: view ? { upcoming: view.pending.length, playing: !!view.current,
       paused: view.paused, interrupted: !!view.interrupted } : undefined };
 }
 async function sendMenu(m: Message, actor: User, action: 'start' | 'help' | 'status', arg: string) {
@@ -273,7 +274,7 @@ function trackPresence(event: ChatPresence | undefined) {
     for (const [key, selection] of selections) if (selection.group === event.chat.id) selections.delete(key);
     void rooms.leave(event.chat.id).catch(() => console.warn('Could not release playback after the bot left a chat.'));
   }
-  void logPresence(event);
+  void logPresence(event).catch(() => console.warn('A group lifecycle log was not delivered.'));
 }
 dispatcher.onChatMemberUpdate(update => trackPresence(presenceFromMember(update, me.id)), -4);
 dispatcher.onNewMessage(message => {
@@ -574,7 +575,7 @@ dispatcher.onNewMessage(filters.command(['update', 'updatestatus']), m => {
 }, -2);
 dispatcher.onNewMessage(m => {
   if (m.chat.type === 'chat' && m.chat.id === cfg.scope.loggerId) {
-    void announce(m.chat.id);
+    void announce(m.chat.id).catch(() => console.warn('The startup log was not delivered.'));
   }
 }, -3);
 dispatcher.onNewMessage(filters.command(commandNames), m => {
@@ -587,7 +588,7 @@ dispatcher.onNewMessage(filters.command(commandNames), m => {
   if (!scope) return;
   const quiet = () => console.warn('A command response could not be delivered.');
   if (scope === 'channel') {
-    const ctx: MenuContext = { assistantOnline: !!authorized, mediaConfigured: !!cfg.mediaBase, owner: false, inGroup: false };
+    const ctx: MenuContext = { assistantOnline: !!authorized, mediaConfigured: !!cfg.mediaBase, localYoutube: !!cfg.localYoutube, owner: false, inGroup: false };
     if (parsed.name === 'help') void send(m, helpForInput(emoji, ctx, parsed.args)).catch(quiet);
     else if (parsed.name === 'status' || parsed.name === 'ping') void send(m, statusCard(ctx, emoji)).catch(quiet);
     else if (isPreview(parsed.name)) void browse(m, parsed.name, parsed.args).catch(quiet);
@@ -609,7 +610,7 @@ dispatcher.onNewMessage(filters.command(commandNames), m => {
     return;
   }
   if (parsed.name === 'start' || parsed.name === 'help' || parsed.name === 'status') {
-    void sendMenu(m, actor, parsed.name, parsed.args);
+    void sendMenu(m, actor, parsed.name, parsed.args).catch(quiet);
     return;
   }
   if (!group(chat)) {
@@ -647,7 +648,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
     const art = await commandArt.get(chat.id, chat.inputPeer);
     return bounded(render(content, richMessage => query.editMessage({ richMessage }), text => query.editMessage({ text }), art, emoji), 14000);
   };
-  const answer = (text?: string) => bounded(query.answer(text ? { text } : undefined), 4000).catch(() => {});
+  const answer = (text?: string) => bounded(Promise.resolve().then(() => query.answer(text ? { text } : undefined)), 4000).catch(() => {});
   if (data.startsWith('vmlog:')) {
     if (actor.id !== cfg.ownerId) { await answer('Owner only.'); return; }
     const result = await playbackLogger.callback({ chatId: chat.id, actorId: actor.id, messageId: query.messageId },
@@ -747,8 +748,8 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
     if (selections.get(pick[1]!) !== entry || entry.expires <= Date.now()) { await answer('This selection expired.'); return; }
     if (blocked(chat.id)) { await answer('Another request is loading.'); return; }
     busy.add(chat.id); selections.delete(pick[1]!);
-    await answer('Adding track…');
     try {
+      await answer('Adding track…');
       const before = rooms.view(chat.id);
       const v = await add(chat.id, actor, [track]);
       if (!before.current && !before.interrupted) {
@@ -809,7 +810,7 @@ if (revision && authorized) {
   }
 }
 console.log(`VenomMusic Next bot ready. Assistant: ${authorized ? 'online' : 'offline'}. Premium catalogue entries: ${emojiCount}.`);
-void announce();
+void announce().catch(() => console.warn('The startup log was not delivered.'));
 async function close() {
   if (shutdown.signal.aborted) return;
   shutdown.abort();

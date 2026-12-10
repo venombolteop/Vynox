@@ -82,9 +82,10 @@ export class Media {
     if (query.length < 2 || query.length > 200) throw new Error('Give a song name of 2–200 characters.');
     if (/^https?:\/\//i.test(query)) {
       const u = new URL(query);
-      const id = u.hostname === 'youtu.be' ? u.pathname.slice(1) :
-        ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'].includes(u.hostname) && u.pathname === '/watch'
-          ? u.searchParams.get('v') : null;
+      const youtubeHost = ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'].includes(u.hostname);
+      const id = u.hostname === 'youtu.be' ? u.pathname.slice(1) : !youtubeHost ? null :
+        u.pathname === '/watch' ? u.searchParams.get('v') :
+          /^\/(?:shorts|embed)\/([A-Za-z0-9_-]{11})$/.exec(u.pathname)?.[1];
       if (!id || !videoId.test(id) || u.username || u.password || u.port) throw new Error('Use a YouTube track link or a song name.');
       const track = this.local ? localTrackOf(await this.local.resolve(id)) :
         trackOf(await this.json('resolve', { url: 'https://www.youtube.com/watch?v=' + id }));
@@ -117,10 +118,12 @@ export class Media {
     }
     return text(result.syncedLyrics ?? result.synced_lyrics ?? result.plainLyrics ?? result.plain_lyrics ?? result.lyrics, 3200) || undefined;
   }
-  async audio(track: Track, offset = 0, clip?: VoiceClip): Promise<Audio> {
+  async audio(track: Track, offset = 0, clip?: VoiceClip, playbackSignal?: AbortSignal): Promise<Audio> {
     if (clip && (clip.seconds !== 7 || track.video || track.source !== 'api' || offset > limitSeconds - clip.seconds))
       throw new Error('Invalid audio preview.');
-    const signal = clip ? AbortSignal.any([clip.signal, AbortSignal.timeout(28_000), ...(this.shutdown ? [this.shutdown] : [])]) : this.shutdown;
+    const signals = [this.shutdown, playbackSignal, clip?.signal, clip && AbortSignal.timeout(28_000)]
+      .filter((value): value is AbortSignal => !!value);
+    const signal = signals.length ? AbortSignal.any(signals) : undefined;
     signal?.throwIfAborted();
     if (!Number.isInteger(offset) || offset < 0 || offset >= limitSeconds) throw new Error('Invalid playback position.');
     if (track.video && (track.source !== 'api' || !track.seconds || track.seconds > videoSeconds || offset >= track.seconds)) {
@@ -204,6 +207,7 @@ export class Media {
       return { path, seconds, video, dispose };
     } catch (error) {
       await dispose().catch(() => {});
+      signal?.throwIfAborted();
       if (error instanceof Error && error.message === 'HD playback needs more temporary disk space or a shorter video.') throw error;
       throw new Error(this.local && track.source === 'api' ?
         'Audio could not be prepared. Check local yt-dlp and FFmpeg.' :

@@ -38,7 +38,7 @@ const pages = {
 type Topic = HelpTopic;
 export type MenuPage = Topic | DetailPage | 'home' | 'help' | 'status' | 'grouphelp';
 export type MenuContext = {
-  botUsername?: string; assistantOnline: boolean; mediaConfigured: boolean; owner: boolean; inGroup: boolean;
+  botUsername?: string; assistantOnline: boolean; mediaConfigured: boolean; localYoutube?: boolean; owner: boolean; inGroup: boolean;
   welcome?: {
     actor: Pick<StartupIdentity, 'id' | 'displayName'>;
     bot: Pick<StartupIdentity, 'id' | 'displayName'>;
@@ -79,7 +79,8 @@ export function statusCard(ctx: MenuContext, ids: EmojiPalette, token?: string) 
   ] as const : [];
   return title('Music status', ids, 'STATUS') + quote('Bot and playback assistant', ids, 'BOT') +
     table([['Bot', 'Online', 'OK'], ['Assistant', ctx.assistantOnline ? 'Online' : 'Offline · local login required', ctx.assistantOnline ? 'OK' : 'WARN'],
-      ['Media sources', ctx.mediaConfigured ? 'Media API configured' : 'Local and Telegram audio only', 'SOURCE'], ...stats], ids) +
+      ['Media sources', ctx.localYoutube ? (ctx.mediaConfigured ? 'Local yt-dlp · Media API lyrics' : 'Local yt-dlp · Telegram audio') :
+        ctx.mediaConfigured ? 'Media API configured' : 'Local files and Telegram audio only', 'SOURCE'], ...stats], ids) +
     (token ? buttonRow([nav(token,'home','Home','HOME'), nav(token,'help','Help','HELP')], ids) : '');
 }
 export function homeCard(ctx: MenuContext, ids: EmojiPalette, token: string) {

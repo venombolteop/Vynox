@@ -60,3 +60,27 @@ test('ambiguous join failure only leaves the attempted source and releases the p
   assert.deepEqual(events.find(x => x?._ === 'phone.leaveGroupCall'), { _: 'phone.leaveGroupCall', call, source: 39 });
   assert.ok(events.includes('dispose'));
 });
+
+test('a confirmed departure aborts media preparation before native join and disposes late output', async () => {
+  const controller = new AbortController();
+  const late = Promise.withResolvers();
+  const preparing = Promise.withResolvers();
+  let disposed = false;
+  const bridge = new TelegramVoice({
+    getFullChat: async () => ({ id: chat, full: { call } }),
+    call: async () => assert.fail('must not attempt a Telegram join'),
+  }, {
+    async audio(_track, _offset, _clip, signal) {
+      assert.equal(signal, controller.signal);
+      preparing.resolve();
+      await late.promise;
+      return { path: '/tmp/late.pcm', seconds: 4, dispose: async () => { disposed = true; } };
+    },
+  }, () => assert.fail('must not create native engine'));
+  const outcome = assert.rejects(bridge.start(chat, track, () => {}, 0, undefined, controller.signal), /cancelled/);
+  await preparing.promise;
+  controller.abort(new Error('Playback preparation was cancelled.'));
+  late.resolve();
+  await outcome;
+  assert.ok(disposed);
+});
