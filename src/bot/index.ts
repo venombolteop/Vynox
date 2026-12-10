@@ -39,6 +39,7 @@ import { browseCard, info, playerCard as renderPlayerCard, playerTiming, searchC
 import { homeCard, helpForInput, menuCard, statusCard, type MenuContext } from '../ui/menus.js';
 import { MenuSessions } from '../modules/menu/sessions.js';
 
+import { reportPlaybackFailure } from '../modules/pampa/diagnostics/runtime-logs.js';
 import { installPampa, pampaCommands } from '../modules/pampa/install.js';
 
 process.umask(0o077);
@@ -241,6 +242,9 @@ const playbackLogger = new PlaybackLogger({
   tg, stateDir: cfg.stateDir, ownerId: cfg.ownerId, destination: cfg.scope.loggerId, emoji, signal: shutdown.signal, covers,
 });
 const logPlay: (event: RoomEvent) => void = event => {
+  if (event.phase === 'failed') reportPlaybackFailure({
+    cause: event.cause, media: event.media, reference: playbackLogger.reference(event.chatId),
+  });
   void playbackLogger.log(event).catch(() => console.warn('A /play log was not delivered.'));
 };
 const unavailable: VoicePort = {

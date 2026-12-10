@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
+import { mediaFailureRows, playbackFailureReasons, type MediaDiagnostic } from '../../../media/failure.js';
 import { formatIst } from '../../../ui/clock.js';
 import { DatabaseSync } from 'node:sqlite';
 import type { View } from '../ui/cards.js';
@@ -22,7 +23,8 @@ const labels = {
 } as const;
 type Event = keyof typeof labels;
 type RuntimeEntry = { time: number; event: Event };
-type Entry = { time: number; text: string };
+type PlaybackFailure = { cause?: keyof typeof playbackFailureReasons; media?: MediaDiagnostic; reference?: string };
+type Entry = { time: number; text: string; section?: 'playback' };
 const maxRows = 50;
 const maxAge = 7 * 86_400_000;
 const known = (name: string): name is Event => Object.hasOwn(labels, name);
@@ -34,6 +36,9 @@ export class RuntimeLogs {
     this.db = new DatabaseSync(filename);
     this.db.exec(`PRAGMA busy_timeout=1500; CREATE TABLE IF NOT EXISTS bot_diagnostics (
       seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, event TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS playback_diagnostics (
+      seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, detail TEXT NOT NULL
     ) STRICT;`);
   }
   close() { this.db.close(); }
@@ -49,6 +54,27 @@ export class RuntimeLogs {
         (SELECT seq FROM bot_diagnostics ORDER BY seq DESC LIMIT ?)`).run(now - maxAge, maxRows);
     } catch { /* Diagnostics must not break a bot feature. */ }
   }
+  writePlaybackFailure(failure: PlaybackFailure, now = Date.now()) {
+    if (!validTime(now)) return;
+    const reason = failure.cause && Object.hasOwn(playbackFailureReasons, failure.cause)
+      ? playbackFailureReasons[failure.cause] : 'Playback request failed';
+    const reference = failure.reference && /^VM-[A-F0-9]{10}$/.test(failure.reference) ? failure.reference : undefined;
+    const detail = ['Playback failed: ' + reason,
+      ...mediaFailureRows(failure.media).map(([label, value]) => label + ': ' + value),
+      ...(reference ? ['Ref: ' + reference] : []),
+    ].join(' · ');
+    try {
+      this.db.prepare('INSERT INTO playback_diagnostics(ts,detail) VALUES(?,?)').run(now, detail);
+      this.db.prepare(`DELETE FROM playback_diagnostics WHERE ts < ? OR seq NOT IN
+        (SELECT seq FROM playback_diagnostics ORDER BY seq DESC LIMIT ?)`).run(now - maxAge, maxRows);
+    } catch { /* Reporting is best effort and independent of Telegram delivery. */ }
+  }
+  retainedPlayback(now = Date.now()): Entry[] {
+    const rows = this.db.prepare('SELECT ts AS time,detail FROM playback_diagnostics WHERE ts >= ? ORDER BY seq DESC LIMIT ?')
+      .all(now - maxAge, maxRows) as { time: number; detail: string }[];
+    return rows.filter(row => validTime(row.time) && row.detail.length <= 800)
+      .map(row => ({ time: row.time, text: row.detail, section: 'playback' }));
+  }
   retained(now = Date.now()): Entry[] {
     const rows = this.db.prepare('SELECT ts AS time,event FROM bot_diagnostics WHERE ts >= ? ORDER BY seq DESC LIMIT ?')
       .all(now - maxAge, maxRows) as RuntimeEntry[];
@@ -60,6 +86,7 @@ export class RuntimeLogs {
 let sink: RuntimeLogs | undefined;
 export function setRuntimeLogSink(logs?: RuntimeLogs) { sink = logs; }
 export function reportDiagnostic(event: Event) { sink?.write(event); }
+export function reportPlaybackFailure(failure: PlaybackFailure) { sink?.writePlaybackFailure(failure); }
 
 export function diagnosticRequest(arg: string): 'file' | number | undefined {
   const input = arg.trim().toLowerCase();
@@ -67,8 +94,8 @@ export function diagnosticRequest(arg: string): 'file' | number | undefined {
   return /^(?:[1-9]|1[0-5])$/.test(input) ? Number(input) : undefined;
 }
 
-export function diagnosticEntries(runtime: Entry[], packs: readonly PackLog[]): Entry[] {
-  return [...runtime, ...packs.map(event => ({ time: event.time, text: 'Emoji pack: ' + describePackLog(event) }))]
+export function diagnosticEntries(runtime: Entry[], packs: readonly PackLog[], playback: Entry[] = []): Entry[] {
+  return [...runtime, ...playback, ...packs.map(event => ({ time: event.time, text: 'Emoji pack: ' + describePackLog(event) }))]
     .sort((a, b) => b.time - a.time);
 }
 
@@ -82,14 +109,19 @@ export function diagnosticsView(entries: readonly Entry[], status: 'ok' | 'usage
 }
 
 export function diagnosticsFile(entries: readonly Entry[], updaterStatus: string, now = Date.now()): Buffer {
+  const playback = entries.filter(entry => entry.section === 'playback');
+  const other = entries.filter(entry => entry.section !== 'playback');
+  const lines = (values: readonly Entry[]) => values.map(row => `${formatIst(row.time)}  ${row.text}`);
   return Buffer.from([
     'Bot diagnostic report',
     `Exported: ${formatIst(now)}`,
-    'Scope: retained bot events and emoji-pack diagnostics (up to 50 each, last 7 days).',
-    'No raw journal, message contents, IDs, paths, or credentials.',
+    'Scope: playback failures, bot events and emoji-pack diagnostics (up to 50 each, last 7 days).',
+    'No raw journal, message contents, Telegram IDs, paths, or credentials.',
     '', 'LATEST UPDATER STATUS', updaterStatus,
-    '', 'EVENTS (newest first, IST)',
-    ...(entries.length ? entries.map(row => `${formatIst(row.time)}  ${row.text}`) : ['No retained events.']),
+    '', 'PLAYBACK FAILURES (newest first, IST)',
+    ...(playback.length ? lines(playback) : ['No retained playback failures.']),
+    '', 'OTHER EVENTS (newest first, IST)',
+    ...(other.length ? lines(other) : ['No other retained events.']),
     '',
   ].join('\n'), 'utf8');
 }

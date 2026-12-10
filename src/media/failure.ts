@@ -39,3 +39,29 @@ export function classifyYoutubeFailure(stderr: string): LocalReason {
   if (/connection refused|failed to resolve|name or service not known|temporary failure in name resolution|network is unreachable|certificate verify failed|unable to download webpage/i.test(stderr)) return 'network';
   return 'unknown';
 }
+
+export const playbackFailureReasons = {
+  'source-failed': 'Media lookup or source validation failed',
+  'slots-full': 'All playback slots were busy',
+  'call-not-available': 'Voice chat was unavailable or the assistant could not access it',
+  'call-connection-failed': 'Voice chat connection failed; check assistant speaking rights',
+  'media-prepare-failed': 'Audio preparation failed; check the media source, media API and FFmpeg',
+  'start-failed': 'Could not start playback',
+  'voice-interrupted': 'Voice connection or stream was interrupted',
+} as const;
+
+type Detail = [label: string, value: string, role: 'SOURCE' | 'WARN' | 'CLOCK'];
+export function mediaFailureRows(media: MediaDiagnostic | undefined): Detail[] {
+  if (!media || !Object.hasOwn(mediaStages, media.stage)) return [];
+  const rows: Detail[] = [['Media step', mediaStages[media.stage], 'SOURCE']];
+  const api = media.api;
+  if (api && Object.hasOwn(apiReasons, api.reason)) {
+    const status = api.reason === 'http' && Number.isInteger(api.status) && api.status! >= 400 && api.status! <= 599 ? ' ' + api.status : '';
+    rows.push(['Media API', apiReasons[api.reason] + status + (api.backoff === true ? ' · using recent failure' : ''), 'WARN']);
+  }
+  if (media.local && Object.hasOwn(localReasons, media.local))
+    rows.push(['Local yt-dlp', localReasons[media.local], 'WARN']);
+  if (typeof media.elapsedMs === 'number' && Number.isFinite(media.elapsedMs) && media.elapsedMs >= 0 && media.elapsedMs <= 600_000)
+    rows.push(['Media attempts', (media.elapsedMs / 1_000).toFixed(2) + ' s', 'CLOCK']);
+  return rows;
+}

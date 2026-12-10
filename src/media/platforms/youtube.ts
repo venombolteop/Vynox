@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { access, mkdtemp, open, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { mediaTimeouts } from '../timeouts.js';
 import { classifyYoutubeFailure, LocalYoutubeError, type LocalReason } from '../failure.js';
 
 export type LocalYoutubeConfig = { bin: string; cookies?: string; proxy?: string; cookieFile?: string; proxyFile?: string;
@@ -78,7 +79,7 @@ export class LocalYoutube {
       scratch = await mkdtemp(join(tmpdir(), 'venommusic-ytdlp-'));
       const opts = ['--ignore-config', '--no-plugin-dirs', '--no-cache-dir', '--no-remote-components', '--no-js-runtimes',
         ...[...runtimes].flatMap(([name, path]) => ['--js-runtimes', name + ':' + path]),
-        '--socket-timeout', '8', '--retries', '1',
+        '--socket-timeout', String(mediaTimeouts.socketSeconds), '--retries', '1',
         '--extractor-retries', '1', '--fragment-retries', '1', '--no-progress', '--no-color',
         '--ffmpeg-location', this.config.ffmpeg, '--proxy', ''];
       if (this.config.migrateCredentials) throw error('move old cookie/proxy settings to their files and remove the old environment entries.', 'credentials');
@@ -184,17 +185,17 @@ export class LocalYoutube {
     if (query.length < 2 || query.length > 200 || !Number.isInteger(limit) || limit < 1 || limit > 25)
       throw error('invalid search.');
     return this.entries((await this.metadata(['--flat-playlist', '--playlist-end', String(limit)],
-      'ytsearch' + limit + ':' + query, 12_000)).entries).slice(0, limit);
+      'ytsearch' + limit + ':' + query, mediaTimeouts.localSearch)).entries).slice(0, limit);
   }
   async resolve(id: string) {
     if (!videoId.test(id)) throw error('invalid video ID.');
-    const result = await this.metadata(['--no-playlist'], watch(id), 12_000);
+    const result = await this.metadata(['--no-playlist'], watch(id), mediaTimeouts.localResolve);
     return result.id === id ? result : undefined;
   }
   async playlist(id: string) {
     if (!playlistId.test(id)) throw error('invalid playlist ID.');
     return this.entries((await this.metadata(['--yes-playlist', '--flat-playlist', '--playlist-end', '15', '--ignore-errors'],
-      'https://www.youtube.com/playlist?list=' + id, 16_000)).entries).slice(0, 15);
+      'https://www.youtube.com/playlist?list=' + id, mediaTimeouts.localPlaylist)).entries).slice(0, 15);
   }
   async download(id: string, video: boolean, dir: string, clip: boolean, signal?: AbortSignal) {
     if (!videoId.test(id)) throw error('invalid video ID.');
@@ -206,7 +207,7 @@ export class LocalYoutube {
       '--concurrent-fragments', String(this.config.fragments ?? 4), '--abort-on-unavailable-fragments',
       '--match-filters', 'duration <= ' + bound + ' & !is_live & !was_live & availability = public',
       '--format', format, '--format-sort', video ? 'res,abr,acodec,asr' : 'abr,acodec,asr', '--merge-output-format', 'mkv', '--no-mtime',
-      '--output', join(dir, 'source.%(ext)s')], watch(id), clip ? 24_000 : video ? 150_000 : 85_000, signal, dir, fileCap);
+      '--output', join(dir, 'source.%(ext)s')], watch(id), clip ? mediaTimeouts.localClip : video ? mediaTimeouts.localVideo : mediaTimeouts.localAudio, signal, dir, fileCap);
     const files = (await readdir(dir)).filter(name => /^source\.(?:mp4|webm|m4a|mkv|ogg|opus|aac|mp3|3gp|flac|wav)$/.test(name));
     const path = files.length === 1 ? join(dir, files[0]!) : undefined;
     const info = path ? await stat(path) : undefined;

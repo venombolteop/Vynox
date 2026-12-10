@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, stat, readFile, rm, writeFile, chmod } from 'node:fs/pr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Media } from '../dist/media/provider.js';
+import { mediaTimeouts } from '../dist/media/timeouts.js';
 import { mediaDiagnostic } from '../dist/media/failure.js';
 import { config } from '../dist/config/env.js';
 
@@ -280,4 +281,18 @@ test('local-only lookup failures identify missing downloader without exposing pa
     assert.doesNotMatch(JSON.stringify(error), /test-private-bin/);
     return true;
   });
+});
+
+test('auto search gives both providers the extended deadline without waiting on a successful lookup', async t => {
+  const { bin, capture } = await fixture(t);
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+  const delays = [];
+  t.mock.method(AbortSignal, 'timeout', ms => { delays.push(ms); return realTimeout(ms); });
+  const media = new Media({ ffmpeg, mediaBase: 'https://example.com', fallbackYoutube: { bin, ffmpeg } },
+    async () => new Response(null, { status: 503 }));
+  assert.equal((await media.search('ordinary fast fixture'))[0].title, 'The Song');
+  assert.deepEqual(delays, [mediaTimeouts.apiSearch, mediaTimeouts.localSearch]);
+  assert.deepEqual(delays, [12_000, 25_000]);
+  const { a } = JSON.parse(await readFile(capture, 'utf8'));
+  assert.equal(a[a.indexOf('--socket-timeout') + 1], '12');
 });

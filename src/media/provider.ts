@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 import { LocalYoutube, type LocalYoutubeConfig } from './platforms/youtube.js';
 import { LookupCache } from './lookup-cache.js';
 import { LocalYoutubeError, MediaFailure, type ApiIncident, type MediaStage } from './failure.js';
+import { mediaTimeouts } from './timeouts.js';
 import { boundedJson } from './json-response.js';
 import { catalogQueries, catalogTrack, rankCatalogTracks, type CatalogTrack } from './platforms/catalogs.js';
 import type { Track, VoiceClip } from '../playback/rooms.js';
@@ -133,10 +134,9 @@ export class Media {
     }
     return response;
   }
-  private async json(endpoint: 'search' | 'resolve' | 'lyrics' | 'playlist/info', body: object, timeout = 8_000) {
+  private async json(endpoint: 'search' | 'resolve' | 'lyrics' | 'playlist/info', body: object, timeout: number) {
     try {
-      const response = await this.request(endpoint, body,
-        this.fallback && endpoint !== 'lyrics' ? Math.min(timeout, 6_000) : timeout);
+      const response = await this.request(endpoint, body, timeout);
       if (response.status === 404) { await response.body?.cancel(); return; }
       if (!response.ok) {
         void response.body?.cancel().catch(() => {});
@@ -170,7 +170,7 @@ export class Media {
           /^\/(?:shorts|embed)\/([A-Za-z0-9_-]{11})$/.exec(u.pathname)?.[1];
       if (!id || !videoId.test(id) || u.username || u.password || u.port) throw new Error('Use a YouTube track link or a song name.');
       return this.lookupTracks('resolve', 'watch:' + id, async () => {
-        const track = trackOf(await this.json('resolve', { url: 'https://www.youtube.com/watch?v=' + id }));
+        const track = trackOf(await this.json('resolve', { url: 'https://www.youtube.com/watch?v=' + id }, mediaTimeouts.apiResolve));
         return track ? [track] : [];
       }, async provider => {
         const track = localTrackOf(await provider.resolve(id));
@@ -180,7 +180,7 @@ export class Media {
     const limit = Number.isInteger(requestedLimit) ? Math.max(1, Math.min(25, requestedLimit)) : 5;
     const key = 'search:' + limit + ':' + createHash('sha256').update(query).digest('hex');
     return this.lookupTracks('search', key, async () => {
-      const result = object(await this.json('search', { q: query, limit })).results;
+      const result = object(await this.json('search', { q: query, limit }, mediaTimeouts.apiSearch)).results;
       return Array.isArray(result) ? result.slice(0, limit).flatMap(item => trackOf(item) ?? []) : [];
     }, async provider => (await provider.search(query, limit)).flatMap(item => localTrackOf(item) ?? []));
   }
@@ -195,7 +195,7 @@ export class Media {
     if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) throw new Error('Use a YouTube playlist link or ID.');
     const key = id;
     return this.lookupTracks('playlist/info', 'playlist:' + id, async () => {
-      const response = object(await this.json('playlist/info', { id: key, limit: 15 }, 15_000));
+      const response = object(await this.json('playlist/info', { id: key, limit: 15 }, mediaTimeouts.apiPlaylist));
       const items = response.videos ?? response.items;
       return Array.isArray(items) ? items.slice(0, 15).flatMap(t => trackOf(t) ?? []) : [];
     }, async provider => (await provider.playlist(key)).flatMap(item => localTrackOf(item) ?? []));
@@ -204,7 +204,7 @@ export class Media {
     if (track.source !== 'api' || !this.base) return;
     const key = createHash('sha256').update(JSON.stringify([track.id, track.title, track.artist, track.seconds])).digest('hex');
     return this.lyricReads.get(key, 45_000, async () => {
-      const result = object(await this.json('lyrics', { title: track.title, artist: track.artist, duration: track.seconds }, 23_000));
+      const result = object(await this.json('lyrics', { title: track.title, artist: track.artist, duration: track.seconds }, mediaTimeouts.apiLyrics));
       if (Array.isArray(result.lines)) {
         return result.lines.slice(0, 150).map(line => text(object(line).text, 200)).filter(Boolean).join('\n').slice(0, 3200) || undefined;
       }
@@ -215,7 +215,8 @@ export class Media {
     if (!videoId.test(track.id)) throw new Error('Invalid track ID.');
     const response = await this.request('download', { url: 'https://www.youtube.com/watch?v=' + track.id,
       type: track.video ? 'video' : 'audio', ...(track.video ? { height: 360, convert: 'mp4' } : {}) },
-      this.fallback ? (clip ? 4_000 : 25_000) : (clip ? 24_000 : 90_000), signal);
+      this.fallback ? (clip ? mediaTimeouts.apiClipBeforeFallback : mediaTimeouts.apiDownloadBeforeFallback) :
+        (clip ? mediaTimeouts.apiClip : mediaTimeouts.apiDownload), signal);
     const size = Number(response.headers.get('content-length'));
     const type = response.headers.get('content-type') ?? '';
     if (!response.ok || size > sampleBytes || !response.body || /^(?:text\/|application\/(?:json|problem\+json)\b)/i.test(type)) {
@@ -244,7 +245,7 @@ export class Media {
   async audio(track: Track, offset = 0, clip?: VoiceClip, playbackSignal?: AbortSignal): Promise<Audio> {
     if (clip && (clip.seconds !== 7 || track.video || track.source !== 'api' || offset > limitSeconds - clip.seconds))
       throw new Error('Invalid audio preview.');
-    const signals = [this.shutdown, playbackSignal, clip?.signal, clip && AbortSignal.timeout(28_000)]
+    const signals = [this.shutdown, playbackSignal, clip?.signal, clip && AbortSignal.timeout(mediaTimeouts.clipPreparation)]
       .filter((value): value is AbortSignal => !!value);
     const signal = signals.length ? AbortSignal.any(signals) : undefined;
     signal?.throwIfAborted();

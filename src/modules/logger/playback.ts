@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, openSync, readSync, renameSync, unlink
 import { join } from 'node:path';
 import type { InputPeerLike, TelegramClient } from '@mtcute/node';
 import { bounded } from '../../bot/time.js';
-import { apiReasons, localReasons, mediaStages } from '../../media/failure.js';
+import { mediaFailureRows, playbackFailureReasons as failureNotes } from '../../media/failure.js';
 import type { RoomEvent } from '../../playback/rooms.js';
 import type { EmojiPalette, Icon } from '../../ui/emoji.js';
 import { buttonRow, escape, quote, table, timeQuote, title } from '../../ui/layout.js';
@@ -17,15 +17,6 @@ const phases = {
   failed: 'Playback failed', seeked: 'Playback position changed', reconnected: 'Playback reconnected',
 } as const;
 export type PlaybackEvent = RoomEvent & { at?: number };
-const failureNotes = {
-  'source-failed': 'Media lookup or source validation failed',
-  'slots-full': 'All playback slots were busy',
-  'call-not-available': 'Voice chat was unavailable or the assistant could not access it',
-  'call-connection-failed': 'Voice chat connection failed; check assistant speaking rights',
-  'media-prepare-failed': 'Audio preparation failed; check the media source, media API and FFmpeg',
-  'start-failed': 'Could not start playback',
-  'voice-interrupted': 'Voice connection or stream was interrupted',
-} as const;
 const loopLabels = { off: 'Off', track: 'Current track', queue: 'Entire queue' } as const;
 type Context = { chatId: number; actorId: number };
 type CallbackContext = Context & { messageId: number };
@@ -106,19 +97,7 @@ export function playbackLogCard(event: PlaybackEvent, palette: EmojiPalette, now
   if (event.loop && Object.hasOwn(loopLabels, event.loop)) timeline.push(['Loop', loopLabels[event.loop], 'UPDATE']);
   if ((event.phase === 'failed' || event.phase === 'interrupted') && event.cause && Object.hasOwn(failureNotes, event.cause))
     timeline.push(['Reason', escape(failureNotes[event.cause]), 'WARN']);
-  const media = event.phase === 'failed' ? event.media : undefined;
-  if (media && Object.hasOwn(mediaStages, media.stage)) {
-    timeline.push(['Media step', mediaStages[media.stage], 'SOURCE']);
-    const api = media.api;
-    if (api && Object.hasOwn(apiReasons, api.reason)) {
-      const status = api.reason === 'http' && Number.isInteger(api.status) && api.status! >= 400 && api.status! <= 599 ? ' ' + api.status : '';
-      timeline.push(['Media API', apiReasons[api.reason] + status + (api.backoff === true ? ' · using recent failure' : ''), 'WARN']);
-    }
-    if (media.local && Object.hasOwn(localReasons, media.local))
-      timeline.push(['Local yt-dlp', localReasons[media.local], 'WARN']);
-    if (finiteCount(media.elapsedMs, 600_000))
-      timeline.push(['Media attempts', (media.elapsedMs / 1_000).toFixed(2) + ' s', 'CLOCK']);
-  }
+  if (event.phase === 'failed') timeline.push(...mediaFailureRows(event.media));
   if (finiteCount(event.startedMs, 600_000)) timeline.push(['Startup time', (event.startedMs / 1_000).toFixed(2) + ' s', 'CLOCK']);
   return title(phases[event.phase], palette, icon) + quote('Playback logger', palette) +
     table(rows, palette, ['Track details', 'Value']) +

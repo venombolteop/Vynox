@@ -244,7 +244,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
           userId === owner)) return;
         const request = diagnosticRequest(arg);
         let entries;
-        try { entries = diagnosticEntries(runtimeLogs?.retained() ?? [], stickerPacks.logs.retained()); }
+        try { entries = diagnosticEntries(runtimeLogs?.retained() ?? [], stickerPacks.logs.retained(), runtimeLogs?.retainedPlayback() ?? []); }
         catch {
           await sendCard(chat.id, chat.inputPeer, diagnosticsView([], 'unavailable'), target);
           return;

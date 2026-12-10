@@ -32,6 +32,8 @@ For other systemd hosts or containers, adapt the runtime user, Node path and per
 
 After setup, the bot owner’s DM `/status` shows the selected YouTube source separately from the tools detected on the bot host. In `auto` mode a configured Media API stays primary. The status card shows when the local fallback is configured. A detected tool is not a live YouTube or Telegram connectivity check.
 
+In auto mode, search allows up to 12 seconds for the API and 25 seconds for local yt-dlp if needed. Link lookup uses 15/25 seconds and playlists 20/35 seconds. Downloads and clips have separate bounded deadlines. If both search providers time out, try a known public YouTube link to distinguish search from direct track lookup. Failed `/play` attempts are in the owner’s `/logs file` even when Telegram playback logging is disabled.
+
 ## Managed bot updates
 
 On the managed systemd updater, both a Telegram `/update` that installs a new release and an automatic release update start the same provisioner after Telegram readiness. It runs as the bot user, verifies tools in the service's persistent state directory, and refreshes local playback configuration in the running bot. The Media API remains the primary YouTube source in `auto` mode if configured. A verified local install can become available as its fallback without another restart. Cookies, proxy and existing settings are retained.
