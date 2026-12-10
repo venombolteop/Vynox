@@ -1,10 +1,10 @@
 import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
-import { mkdtemp, open, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, open, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-export type LocalYoutubeConfig = { bin: string; cookies?: string; proxy?: string; ffmpeg: string };
+export type LocalYoutubeConfig = { bin: string; cookies?: string; proxy?: string; ffmpeg: string; fragments?: number; aria2c?: string };
 const cap = 64 * 1024 * 1024;
 const playlistId = /^[A-Za-z0-9_-]{8,64}$/;
 const videoId = /^[A-Za-z0-9_-]{11}$/;
@@ -122,8 +122,18 @@ export class LocalYoutube {
   async download(id: string, video: boolean, dir: string, clip: boolean, signal?: AbortSignal) {
     if (!videoId.test(id)) throw error('invalid video ID.');
     const bound = video ? 180 : 720;
-    const format = video ? 'bv[height<=360]+ba/b[height<=360]' : 'ba/b';
+    // A single 360p download, when offered, avoids a second fetch and a merge.
+    const format = video ? 'b[height=360]/bv[height<=360]+ba/b[height<=360]' : 'ba/b';
+    const aria = this.config.aria2c;
+    // The native downloader is the only path for authenticated or explicitly proxied jobs.
+    const ariaReady = aria && !this.config.cookies && !this.config.proxy &&
+      await access(aria, constants.X_OK).then(() => true, () => false);
+    const acceleration = ariaReady ? [
+      '--downloader', aria, '--downloader', 'dash,m3u8:native',
+      '--downloader-args', 'aria2c:-x4 -j1 -s4 --min-split-size=1M --max-tries=2 --retry-wait=1 --connect-timeout=5 --timeout=8',
+    ] : [];
     await this.run(['--no-playlist', '--no-simulate', '--max-filesize', '64M',
+      '--concurrent-fragments', String(this.config.fragments ?? 4), '--abort-on-unavailable-fragments', ...acceleration,
       '--match-filters', 'duration <= ' + bound + ' & !is_live & !was_live & availability = public',
       '--format', format, '--merge-output-format', 'mkv', '--no-mtime',
       '--output', join(dir, 'source.%(ext)s')], watch(id), clip ? 24_000 : 85_000, signal, dir);

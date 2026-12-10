@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { basename, isAbsolute, join, resolve } from 'node:path';
 import { welcomeLinks } from './welcome-links.js';
 import { chatConfig } from './scope.js';
 
@@ -42,7 +42,12 @@ export function config(env = process.env) {
         !url.hostname || (url.pathname && url.pathname !== '/') || url.search || url.hash ||
         /[\s"'\\#]/u.test(proxy)) throw new Error('Invalid VM_YTDLP_PROXY.');
     }
-    localYoutube = { bin, cookies, proxy, ffmpeg };
+    const fragmentsRaw = env.VM_YTDLP_FRAGMENTS?.trim() || '4';
+    if (!/^[1-6]$/.test(fragmentsRaw)) throw new Error('VM_YTDLP_FRAGMENTS must be an integer from 1 to 6.');
+    const aria2c = env.VM_YTDLP_ARIA2C_BIN?.trim() || undefined;
+    if (aria2c && (!isAbsolute(aria2c) || basename(aria2c) !== 'aria2c' || /[:\r\n]/.test(aria2c)))
+      throw new Error('VM_YTDLP_ARIA2C_BIN must be an absolute path to aria2c.');
+    localYoutube = { bin, cookies, proxy, ffmpeg, fragments: Number(fragmentsRaw), aria2c };
   }
   return { apiId, apiHash, ownerId, welcome: welcomeLinks(env, ownerId), enableUpdates, autoUpdate, scope, ffmpeg, sample, emoji, emojiFile: env.VM_SMART_EMOJI_FILE?.trim(), mediaBase, localYoutube, mediaKey: env.VM_MEDIA_KEY?.trim(),
     botToken: env.VM_BOT_TOKEN?.trim(), stateDir: resolve(env.VM_STATE_DIR || 'state') };
