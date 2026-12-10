@@ -14,7 +14,8 @@
     "assistant:login": "node --env-file-if-exists=.env dist/tools/login.js",
     "smoke:native": "node scripts/smoke-native.mjs",
     "setup:youtube": "bash scripts/setup-youtube.sh",
-    "setup:youtube:wpc": "bash scripts/setup-youtube-wpc.sh"
+    "setup:youtube:wpc": "bash scripts/setup-youtube-wpc.sh",
+    "setup:youtube:full": "bash scripts/setup-youtube-full.sh"
   },
   "dependencies": {
     "@fontsource/noto-sans": "5.3.1",

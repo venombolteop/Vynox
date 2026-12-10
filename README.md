@@ -82,7 +82,7 @@ Start with `/help`, or open an exact guide such as `/help seek`. The bot works a
 
 **Sources:** YouTube playback uses either the configured media API or local yt-dlp; eligible Telegram audio is read from the original chat. Spotify, Apple Music, SoundCloud, JioSaavn and legacy Resso single-track links are resolved to **YouTube match choices**, not direct streams. The requester picks a match. Live broadcasts, private media and external catalogue playlists are not supported. Local mode supports public YouTube playlists; lyrics still need the media API.
 
-External catalog links are matched using available track title, artist and duration; alternate versions such as covers and remixes rank lower unless requested. This does not play Spotify, Apple Music, SoundCloud, JioSaavn or Resso directly. See the [local YouTube guide](docs/local-youtube.md) for runtime packages, player clients and optional WPC setup.
+External catalog links are matched using available track title, artist and duration; alternate versions such as covers and remixes rank lower unless requested. This does not play Spotify, Apple Music, SoundCloud, JioSaavn or Resso directly. Run `npm run setup:youtube:full` for the full local stack. See the [local YouTube guide](docs/local-youtube.md) for prerequisites and component-only setup.
 
 ### Mixtape and Blindbeat
 

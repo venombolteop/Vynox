@@ -30,6 +30,18 @@ sudo -u venom-next env PATH=/opt/venommusic-next-node24/bin:/usr/bin:/bin \
 
 For other systemd hosts or containers, adapt the runtime user, Node path and persistent volume. Restart your test bot if you change the backend or `settings.json`. Cookie and proxy edits take effect on the next new request.
 
+## Full one-command setup
+
+On a supported Debian/Ubuntu test VPS with Node 24, Python 3.11+ and sudo access, run as the non-root bot owner:
+
+```sh
+npm run setup:youtube:full
+```
+
+This installs the OS dependencies (including FFmpeg, aria2, Xvfb and xauth), verified yt-dlp and JS runtimes, then WPC with Playwright Chromium. It enables a previously unset WPC setting only after installation checks succeed, and preserves any explicit `"wpc": false`. If the browser install fails, the ordinary downloader and JS runtimes remain installed. The command does not change backend mode or restart the bot; restart the test service to pick up changes.
+
+For a managed service account without sudo, provision the OS packages and Chromium shared libraries first, then use `npm run setup:youtube:full -- --no-deps` as that account with its persistent `VM_STATE_DIR`. Basic and component-only commands are still available.
+
 ## JavaScript solvers and player clients
 
 Node 24 works out of the box. To install checksum-verified Deno, Bun and QuickJS-NG in the same persistent state directory, run:
