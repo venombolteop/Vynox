@@ -328,7 +328,7 @@ async function startBlindbeat(m: Message, chat: Chat, actor: User, args: string)
     blindbeatLookups++;
     let tracks;
     try { tracks = await findBlindbeatTracks(args, (query, limit) => media.search(query, limit), shutdown.signal); }
-    catch { await say('The media API did not answer the Blindbeat search. Try again shortly.'); return; }
+    catch { await say('The YouTube provider did not answer the Blindbeat search. Try again shortly.'); return; }
     finally { blindbeatLookups--; }
     if (shutdown.signal.aborted || absent.has(chat.id) || requestingUpdate || await updater.waiting() || requestingUpdate) return;
     if (!await isAdmin(tg, actor, chat) || absent.has(chat.id) || shutdown.signal.aborted || requestingUpdate) return;
@@ -339,7 +339,7 @@ async function startBlindbeat(m: Message, chat: Chat, actor: User, args: string)
     if (message) await say(message);
     await response.finish();
   } catch {
-    await say('Could not prepare a round. Check the media API and open a group Voice Chat.');
+    await say('Could not prepare a round. Check the YouTube provider and open a group Voice Chat.');
     await response.finish();
   } finally { busy.delete(chat.id); }
 }
@@ -355,7 +355,7 @@ async function browse(m: Message, name: 'play' | 'search' | 'playlist' | 'vplay'
       tracks = name === 'playlist' ? await media.playlist(args) : (await media.candidates(args)).tracks;
       if (name === 'vplay') tracks = tracks.filter(t => t.source === 'api' && !!t.seconds && t.seconds <= 180);
     } catch (error) {
-      const reason = error instanceof Error && /^(?:Give |Use |Media API|Spotify did not|Apple Music did not|SoundCloud did not|JioSaavn did not|Resso did not)/.test(error.message) ?
+      const reason = error instanceof Error && /^(?:Give |Use |Media API|Local YouTube:|Spotify did not|Apple Music did not|SoundCloud did not|JioSaavn did not|Resso did not)/.test(error.message) ?
         error.message : 'The source did not return usable tracks. Try another name or link.';
       await send(m, info('Preview unavailable', reason, emoji));
       return;
@@ -491,7 +491,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
         !args ? { tracks: [await telegramTrack(tg, m)] } : await media.candidates(args);
     } catch (error) {
       const problem = error instanceof Error ? error.message : '';
-      const detail = /^(?:Use |Give |Reply to |Protected audio|Media API|Spotify did not|Apple Music did not|SoundCloud did not|JioSaavn did not|Resso did not)/.test(problem)
+      const detail = /^(?:Use |Give |Reply to |Protected audio|Media API|Local YouTube:|Spotify did not|Apple Music did not|SoundCloud did not|JioSaavn did not|Resso did not)/.test(problem)
         ? problem : 'This source could not be read. Try a song name or a supported audio file.';
       if (name !== 'search') void playbackLogger.log({ chatId: chat.id, phase: 'failed', cause: 'source-failed' });
       await show(info('Source unavailable', name === 'search' ? detail :
@@ -759,7 +759,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
         await edit(playerCard(rooms.view(chat.id), emoji, true)).catch(() => {});
       }
     } catch {
-      await edit(info('Playback unavailable', 'Check /now, the media API and Voice Chat before retrying.', emoji)).catch(() => {});
+      await edit(info('Playback unavailable', 'Check /now, the YouTube provider and Voice Chat before retrying.', emoji)).catch(() => {});
     } finally { busy.delete(chat.id); }
     return;
   }

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
+import { LocalYoutube, type LocalYoutubeConfig } from './local-youtube.js';
 import { boundedJson } from './json-response.js';
 import { catalogTrack, type CatalogTrack } from './platforms/catalogs.js';
 import type { Track, VoiceClip } from '../playback/rooms.js';
@@ -27,12 +28,23 @@ const trackOf = (item: unknown): Track | undefined => {
   return { source: 'api', id: row.id, title: text(row.title, 160) || row.id, artist: text(row.channel ?? row.uploader, 100), seconds };
 };
 
+// Keep the existing YouTube track kind so cards, queues and games work with either backend.
+const localTrackOf = (value: unknown): Track | undefined => {
+  const row = object(value);
+  if (row.was_live === true || ['is_live', 'is_upcoming', 'post_live', 'was_live'].includes(String(row.live_status)) ||
+    (typeof row.availability === 'string' && row.availability !== 'public') ||
+    /^(?:\[?private video\]?|\[?deleted video\]?)$/i.test(String(row.title))) return;
+  return trackOf({ ...row, duration: typeof row.duration === 'number' ? Math.ceil(row.duration) : row.duration });
+};
+
 export type Audio = { path: string; seconds: number; video?: { path: string; width: number; height: number; fps: number };
   dispose(): Promise<void> };
 export class Media {
   private base?: URL;
-  constructor(private readonly options: { mediaBase?: string; mediaKey?: string; ffmpeg: string; sample?: string },
+  private local?: LocalYoutube;
+  constructor(private readonly options: { mediaBase?: string; mediaKey?: string; ffmpeg: string; sample?: string; localYoutube?: LocalYoutubeConfig },
     private readonly fetcher = fetch, private readonly telegram?: (track: Track) => AsyncIterable<Uint8Array>, private readonly shutdown?: AbortSignal) {
+    if (options.localYoutube) this.local = new LocalYoutube(options.localYoutube, shutdown);
     if (!options.mediaBase) return;
     const url = new URL(options.mediaBase);
     if (url.username || url.password || url.search || url.hash || url.pathname !== '/' ||
@@ -70,10 +82,12 @@ export class Media {
         ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'].includes(u.hostname) && u.pathname === '/watch'
           ? u.searchParams.get('v') : null;
       if (!id || !videoId.test(id) || u.username || u.password || u.port) throw new Error('Use a YouTube track link or a song name.');
-      const track = trackOf(await this.json('resolve', { url: 'https://www.youtube.com/watch?v=' + id }));
+      const track = this.local ? localTrackOf(await this.local.resolve(id)) :
+        trackOf(await this.json('resolve', { url: 'https://www.youtube.com/watch?v=' + id }));
       return track ? [track] : [];
     }
     const limit = Number.isInteger(requestedLimit) ? Math.max(1, Math.min(25, requestedLimit)) : 5;
+    if (this.local) return (await this.local.search(query, limit)).flatMap(item => localTrackOf(item) ?? []);
     const result = object(await this.json('search', { q: query, limit })).results;
     return Array.isArray(result) ? result.slice(0, limit).flatMap(item => trackOf(item) ?? []) : [];
   }
@@ -86,12 +100,13 @@ export class Media {
       id = url.searchParams.get('list') ?? '';
     }
     if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) throw new Error('Use a YouTube playlist link or ID.');
+    if (this.local) return (await this.local.playlist(id)).flatMap(item => localTrackOf(item) ?? []);
     const response = object(await this.json('playlist/info', { id, limit: 15 }, 15_000));
     const items = response.videos ?? response.items;
     return Array.isArray(items) ? items.slice(0, 15).flatMap(t => trackOf(t) ?? []) : [];
   }
   async lyrics(track: Track) {
-    if (track.source !== 'api') return;
+    if (track.source !== 'api' || (this.local && !this.base)) return;
     const result = object(await this.json('lyrics', { title: track.title, artist: track.artist, duration: track.seconds }, 23_000));
     if (Array.isArray(result.lines)) {
       return result.lines.slice(0, 150).map(line => text(object(line).text, 200)).filter(Boolean).join('\n').slice(0, 3200) || undefined;
@@ -120,6 +135,8 @@ export class Media {
         if (!this.telegram) throw new Error('Telegram audio is not configured.');
         input = join(dir, 'telegram-audio');
         await pipeline(this.telegram(track), createWriteStream(input, { mode: 0o600 }), { signal });
+      } else if (this.local) {
+        input = await this.local.download(track.id, !!track.video, dir, !!clip, signal);
       } else {
         if (!videoId.test(track.id)) throw new Error('Invalid track ID.');
         const response = await this.request('download', { url: 'https://www.youtube.com/watch?v=' + track.id, type: track.video ? 'video' : 'audio', ...(track.video ? { height: 360, convert: 'mp4' } : { convert: 'mp3' }) }, clip ? 24_000 : 90_000, signal);
@@ -159,7 +176,9 @@ export class Media {
       return { path, seconds, video, dispose };
     } catch {
       await dispose().catch(() => {});
-      throw new Error('Audio could not be prepared. Check the source, media API and FFmpeg.');
+      throw new Error(this.local && track.source === 'api' ?
+        'Audio could not be prepared. Check local yt-dlp and FFmpeg.' :
+        'Audio could not be prepared. Check the source, media API and FFmpeg.');
     }
   }
 }

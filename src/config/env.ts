@@ -1,4 +1,6 @@
-import { isAbsolute, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
 import { welcomeLinks } from './welcome-links.js';
 import { chatConfig } from './scope.js';
 
@@ -22,6 +24,26 @@ export function config(env = process.env) {
   const enableUpdates = autoUpdate || env.VM_ENABLE_UPDATES === '1';
   if (enableUpdates && (!ownerId || !Number.isSafeInteger(ownerId))) throw new Error('Set VM_OWNER_ID before enabling updates.');
   const mediaBase = env.VM_MEDIA_URL?.trim() || undefined;
-  return { apiId, apiHash, ownerId, welcome: welcomeLinks(env, ownerId), enableUpdates, autoUpdate, scope, ffmpeg, sample, emoji, emojiFile: env.VM_SMART_EMOJI_FILE?.trim(), mediaBase, mediaKey: env.VM_MEDIA_KEY?.trim(),
+  const mediaMode = env.VM_MEDIA_MODE?.trim() || 'auto';
+  if (!['auto', 'api', 'local'].includes(mediaMode)) throw new Error('VM_MEDIA_MODE must be auto, api or local.');
+  if (mediaMode === 'api' && !mediaBase) throw new Error('Set VM_MEDIA_URL in API mode.');
+  const explicitBin = env.VM_YTDLP_BIN?.trim();
+  const bin = explicitBin || join(homedir(), '.local', 'share', 'venommusic-next', 'youtube', 'bin', 'yt-dlp');
+  const wantsLocal = mediaMode === 'local' || (mediaMode === 'auto' && !mediaBase && (explicitBin || existsSync(bin)));
+  let localYoutube;
+  if (wantsLocal) {
+    const cookies = env.VM_YTDLP_COOKIES?.trim() || undefined;
+    const proxy = env.VM_YTDLP_PROXY?.trim() || undefined;
+    if (!isAbsolute(bin) || (cookies && !isAbsolute(cookies))) throw new Error('yt-dlp and cookie paths must be absolute.');
+    if (proxy) {
+      let url: URL;
+      try { url = new URL(proxy); } catch { throw new Error('Invalid VM_YTDLP_PROXY.'); }
+      if (!['http:', 'https:', 'socks4:', 'socks4a:', 'socks5:', 'socks5h:'].includes(url.protocol) ||
+        !url.hostname || (url.pathname && url.pathname !== '/') || url.search || url.hash ||
+        /[\s"'\\#]/u.test(proxy)) throw new Error('Invalid VM_YTDLP_PROXY.');
+    }
+    localYoutube = { bin, cookies, proxy, ffmpeg };
+  }
+  return { apiId, apiHash, ownerId, welcome: welcomeLinks(env, ownerId), enableUpdates, autoUpdate, scope, ffmpeg, sample, emoji, emojiFile: env.VM_SMART_EMOJI_FILE?.trim(), mediaBase, localYoutube, mediaKey: env.VM_MEDIA_KEY?.trim(),
     botToken: env.VM_BOT_TOKEN?.trim(), stateDir: resolve(env.VM_STATE_DIR || 'state') };
 }

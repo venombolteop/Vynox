@@ -12,7 +12,8 @@
     "test": "npm run build && node --test test/*.test.mjs test/pampa/*.test.mjs",
     "start": "node --env-file-if-exists=.env dist/bot/index.js",
     "assistant:login": "node --env-file-if-exists=.env dist/tools/login.js",
-    "smoke:native": "node scripts/smoke-native.mjs"
+    "smoke:native": "node scripts/smoke-native.mjs",
+    "setup:youtube": "bash scripts/setup-youtube.sh"
   },
   "dependencies": {
     "@fontsource/noto-sans": "5.3.1",

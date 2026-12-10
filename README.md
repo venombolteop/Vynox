@@ -53,7 +53,9 @@ See [`.env.example`](.env.example) for the full template. Keep tokens, login cod
 | Setting | When to use it |
 | --- | --- |
 | `VM_API_ID`, `VM_API_HASH`, `VM_BOT_TOKEN` | Required for the Next bot and assistant setup. |
-| `VM_MEDIA_URL`, `VM_MEDIA_KEY` | Connect an existing [Venom media API](https://github.com/venombolteop/venom-media-api) for search, YouTube playback, playlists and lyrics. HTTP is loopback-only; other hosts require HTTPS. The service is not bundled here. |
+| `VM_MEDIA_MODE` | `auto` (configured API first, otherwise installed yt-dlp), `api` or `local`. See [standalone YouTube setup](docs/local-youtube.md). |
+| `VM_MEDIA_URL`, `VM_MEDIA_KEY` | Optional [Venom media API](https://github.com/venombolteop/venom-media-api) for search, playback, playlists and lyrics. HTTP is loopback-only; other hosts require HTTPS. |
+| `VM_YTDLP_BIN`, `VM_YTDLP_COOKIES`, `VM_YTDLP_PROXY` | Optional local executable override, private cookies file and HTTP/SOCKS proxy. |
 | `VM_TEST_AUDIO`, `VM_FFMPEG` | Local smoke-test file and FFmpeg executable path. |
 | `VM_STATE_DIR`, `VM_MAX_ACTIVE_GROUPS` | Dedicated persistent state; the default simultaneous Voice Chat cap is four. `0` removes the configurable cap. |
 | `VM_SMART_EMOJI_FILE`, `VM_CLEAN_COMMANDS` | Local PampaRobot-format emoji catalogue; set cleanup to `0` to keep every command message. |
@@ -78,7 +80,7 @@ Start with `/help`, or open an exact guide such as `/help seek`. The bot works a
 | Resume an interrupted track | `/reconnect`; Next retains the interrupted track and its position in memory rather than repeatedly rejoining. |
 | Look up lyrics or restrict requests | `/lyrics` (`/lyricsget`), `/settings`, `/playmode open` or `/playmode admins`. |
 
-**Sources:** YouTube playback uses media prepared through the configured media API; eligible Telegram audio is read from the original chat. Spotify, Apple Music, SoundCloud, JioSaavn and legacy Resso single-track links are resolved to **YouTube match choices**, not direct streams. The requester picks a match. Live broadcasts, private media and external catalogue playlists are not supported.
+**Sources:** YouTube playback uses either the configured media API or local yt-dlp; eligible Telegram audio is read from the original chat. Spotify, Apple Music, SoundCloud, JioSaavn and legacy Resso single-track links are resolved to **YouTube match choices**, not direct streams. The requester picks a match. Live broadcasts, private media and external catalogue playlists are not supported. Local mode supports public YouTube playlists; lyrics still need the media API.
 
 ### Mixtape and Blindbeat
 
