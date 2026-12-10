@@ -3,6 +3,7 @@
 
 import { randomBytes } from 'node:crypto';
 import type { Chat, ChatMember, TelegramClient, User } from '@mtcute/node';
+import { mayReplaceEdit } from '../ui/anchored-card.js';
 import { profileMention } from '../ui/cards.js';
 import type { View } from '../ui/cards.js';
 import type { GroupState } from '../community/group-state.js';
@@ -57,7 +58,7 @@ export async function publishUndoResult(result: UndoResult, callbacks: {
   try {
     if (!result.view) return;
     try { await callbacks.edit(result.view); }
-    catch { await callbacks.reply(result.view); }
+    catch (error) { if (mayReplaceEdit(error)) await callbacks.reply(result.view); else throw error; }
   } finally {
     await acknowledgment;
   }

@@ -317,7 +317,7 @@ function withoutCustomEmoji(card: Card): Card {
 }
 
 /** Retry only definite Telegram rejections; never retry an ambiguous send. */
-export async function deliverView<T>(view: View, ids: Emblems, send: (card: Card) => Promise<T>, polished = false): Promise<T> {
+export async function deliverView<T>(view: View, ids: Emblems, send: (card: Card) => Promise<T>, polished = false, keepCustomEmoji = false): Promise<T> {
   let current = view;
   let plain = false;
   for (;;) {
@@ -331,7 +331,7 @@ export async function deliverView<T>(view: View, ids: Emblems, send: (card: Card
         current = { ...current, nativePhoto: undefined, img: '' };
         continue;
       }
-      if (!plain && /<tg-emoji|tg:\/\/emoji/.test(card.content) && isEmojiRejected(error)) {
+      if (!keepCustomEmoji && !plain && /<tg-emoji|tg:\/\/emoji/.test(card.content) && isEmojiRejected(error)) {
         plain = true;
         continue;
       }

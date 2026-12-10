@@ -18,6 +18,10 @@ export function isEmojiRejected(error: unknown): boolean {
   return /\b(CUSTOM_EMOJI_INVALID|CUSTOM_EMOJI_NOT_ALLOWED|DOCUMENT_INVALID|PREMIUM_ACCOUNT_REQUIRED|ENTITY_BOUNDS_INVALID)\b/.test(rpcText(error));
 }
 
+export function mayReplaceEdit(error: unknown) {
+  return isReplyMissing(error) || /\b(MESSAGE_EDIT_TIME_EXPIRED|MESSAGE_AUTHOR_REQUIRED)\b/.test(rpcText(error));
+}
+
 /** For a reply, try existing same-topic targets only. No direct-send fallback. */
 export async function deliverReply<T>(target: Target, send: (target: Target) => Promise<T>,
   alternatives: readonly number[] = []): Promise<T> {

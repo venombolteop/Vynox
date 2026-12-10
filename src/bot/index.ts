@@ -9,6 +9,7 @@ import { provisionManagedMedia, type AutoMediaStage } from '../modules/update/me
 import { commandContext, isMusicGroup } from '../config/scope.js';
 import { bounded } from './time.js';
 import { ReplyAnchors, replyScope } from './reply-anchors.js';
+import { maintainPlayerReply } from './player-reply.js';
 import { richReceiptIssue } from './rich-receipts.js';
 import { resolveMixtape } from './resolve-mixtape.js';
 import { Blindbeat, blindbeatCallback, blindbeatPlay } from '../modules/blindbeat/game.js';
@@ -27,7 +28,7 @@ import { DmStartLogger } from '../modules/logger/dm-start.js';
 import { PlaybackLogger } from '../modules/logger/playback.js';
 import { Settings } from '../modules/settings/store.js';
 import { currentLyrics } from '../modules/lyrics/view.js';
-import { ReplyTargetMissing, stableReply, renderUi as render } from '../ui/telegram-rich.js';
+import { ReplyTargetMissing, stableReply, renderPlayerUi, renderUi as render } from '../ui/telegram-rich.js';
 import { makePalette, readEmojiCatalog } from '../ui/emoji.js';
 import { currentPanel } from '../ui/player-panel.js';
 import { CommandArt } from '../ui/command-art.js';
@@ -89,7 +90,7 @@ function checkRichReceipt(sent: Message, markup: string, isGroup: boolean) {
     }
   } catch { /* diagnostics should not change a confirmed delivery */ }
 }
-const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, original?: number, quick = false) => {
+const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, original?: number, quick = false, strict = false) => {
   const peer = m.chat.inputPeer;
   const scope = replyScope(m);
   const threadId = scope && scope > 1 ? scope : undefined;
@@ -102,9 +103,13 @@ const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, ori
   // command. The live player's edit can attach the photo once it's ready.
   if (quick && !photo) void commandArt.get(m.chat.id, peer);
   const artwork = quick ? photo ?? commandArt.peek(m.chat.id) : await commandArt.get(m.chat.id, peer, photo);
-  const result = await stableReply(m.id, original, replyTo => bounded(render(markup,
-    content => tg.sendRichMessage(peer, { content, ...options(replyTo) }),
-    text => tg.sendText(peer, text, options(replyTo)), artwork, emoji), 18000), replyAnchors.before(m.chat.id, scope, m.id));
+  const result = await stableReply(m.id, original, replyTo => {
+    const emit = (content: Parameters<Parameters<typeof renderPlayerUi<Message>>[1]>[0]) =>
+      tg.sendRichMessage(peer, { content, ...options(replyTo) });
+    return bounded(strict || group(m.chat) ? renderPlayerUi(markup, emit, artwork, emoji) :
+      render(markup, emit, text => tg.sendText(peer, text, options(replyTo)), artwork, emoji), 18000);
+  }, group(m.chat) || strict ? replyAnchors.recent(m.chat.id, scope, [m.id, ...(original ? [original] : [])]) :
+    replyAnchors.before(m.chat.id, scope, m.id));
   replyAnchors.add(m.chat.id, scope, result.sent.id);
   checkRichReceipt(result.sent, markup, group(m.chat));
   return result;
@@ -115,10 +120,10 @@ const commandReply = (m: Message) => {
   let keepCommand = anchor.original === undefined;
   let confirmed: number | undefined;
   return {
-    reply: async (markup: string, cover?: TrackPhoto, quick = false) => {
+    reply: async (markup: string, cover?: TrackPhoto, quick = false, strict = false) => {
       // When cleanup is enabled, only erase the command if every outgoing card
       // retained an independent native reply target in this same chat.
-      const result = await sendCardReply(m, markup, cover, anchor.original, quick);
+      const result = await sendCardReply(m, markup, cover, anchor.original, quick, strict);
       const actualReply = result.sent.replyToMessage;
       if (result.replyTo !== anchor.original || actualReply?.origin !== 'same_chat' ||
           actualReply.id !== anchor.original) keepCommand = true;
@@ -130,10 +135,14 @@ const commandReply = (m: Message) => {
   };
 };
 type MusicReply = ReturnType<typeof commandReply>['reply'];
-const editPanel = (chatId: number, peer: Chat['inputPeer'], id: number, markup: string, photo?: TrackPhoto) => bounded(render(markup,
-  richMessage => tg.editMessage({ chatId: peer, message: id, richMessage }),
-  text => tg.editMessage({ chatId: peer, message: id, text }), photo ?? commandArt.peek(chatId), emoji), 14000)
-  .then(sent => { checkRichReceipt(sent, markup, sent.chat.type === 'chat' && isMusicGroup(sent.chat)); return sent; });
+const editPanel = (chatId: number, peer: Chat['inputPeer'], id: number, markup: string, photo?: TrackPhoto, strict = true) => {
+  const artwork = photo ?? commandArt.peek(chatId);
+  const emit = (richMessage: Parameters<Parameters<typeof renderPlayerUi<Message>>[1]>[0]) =>
+    tg.editMessage({ chatId: peer, message: id, richMessage });
+  return bounded(strict ? renderPlayerUi(markup, emit, artwork, emoji) :
+    render(markup, emit, text => tg.editMessage({ chatId: peer, message: id, text }), artwork, emoji), 14000)
+    .then(sent => { checkRichReceipt(sent, markup, sent.chat.type === 'chat' && isMusicGroup(sent.chat)); return sent; });
+};
 function keepRecent<K, V>(map: Map<K, V>, key: K, value: V, limit = 128) {
   map.delete(key);
   map.set(key, value);
@@ -149,9 +158,62 @@ const absent = new Map<number, number>();
 const announce = startupAnnouncer(tg, cfg.scope.loggerId, me, authorized, emoji, {
   ownerId: cfg.ownerId, emojiCount, emojiFor, revision, startedAt,
 });
-type Panel = { peer: Chat['inputPeer']; id: number; queue?: boolean };
+type Panel = { peer: Chat['inputPeer']; id: number; queue?: boolean; scope?: number; anchor?: number;
+  richRecoveryUsed?: boolean; uncertain?: boolean };
 const panels = new Map<number, Panel>();
 const revisions = new Map<number, Promise<unknown>>();
+const retiredPanels = new Map<string, true>();
+const sameReply = (m: Message | null | undefined) => m?.replyToMessage?.origin === 'same_chat' ? (m.replyToMessage.id ?? undefined) : undefined;
+function mountPanel(chat: Chat, message: Message | number, scope?: number) {
+  keepRecent(panels, chat.id, typeof message === 'number'
+    ? { peer: chat.inputPeer, id: message, scope: chat.isForum ? scope : 0 }
+    : { peer: chat.inputPeer, id: message.id, scope: scope ?? replyScope(message), anchor: sameReply(message) });
+}
+async function refreshReplyPanel(chatId: number, panel: Panel, markup: string, photo: TrackPhoto | undefined, stillCurrent: () => boolean) {
+  if (panel.uncertain || !stillCurrent()) return;
+  const ids = [...new Set([panel.id, ...(panel.anchor ? [panel.anchor] : [])])];
+  const snapshots = await bounded(tg.getMessages(panel.peer, ids), 5000);
+  const current = snapshots.find(msg => msg?.id === panel.id && msg.chat.id === chatId);
+  panel.scope ??= current ? replyScope(current) : undefined;
+  const linked = sameReply(current);
+  const target = linked ? (ids.includes(linked) ? snapshots :
+    await bounded(tg.getMessages(panel.peer, [linked]), 5000))
+    .find(msg => msg?.id === linked && msg.chat.id === chatId) : undefined;
+  panel.anchor = linked ?? panel.anchor;
+  if (panel.scope === undefined || !stillCurrent()) return;
+  const attached = !!target && target.chat.id === chatId && replyScope(target) === panel.scope;
+  await maintainPlayerReply({
+    attached,
+    canRecoverRich: !panel.richRecoveryUsed,
+    stillCurrent,
+    edit: () => editPanel(chatId, panel.peer, panel.id, markup, photo, true),
+    needsRichRepair: sent => {
+      const issue = richReceiptIssue(sent, [...markup.matchAll(/<tg-emoji\b/g)].length, true);
+      return !sent.richMessage || issue === 'custom-emoji-count-reduced' || issue === 'reply-not-confirmed';
+    },
+    findTargets: async () => {
+      const candidates = replyAnchors.recent(chatId, panel.scope, [panel.id, ...(panel.anchor ? [panel.anchor] : [])]);
+      if (!candidates.length) return attached && linked ? [linked] : [];
+      const messages = await bounded(tg.getMessages(panel.peer, candidates), 5000);
+      const verified = candidates.filter(id => messages.some(msg =>
+        msg?.id === id && msg.chat.id === chatId && replyScope(msg) === panel.scope && !msg.isService && !msg.isOutgoing));
+      return attached && linked ? [linked, ...verified] : verified;
+    },
+    sendReply: id => bounded(renderPlayerUi(markup, content => tg.sendRichMessage(panel.peer, {
+      content, replyTo: id, mustReply: true, silent: true, threadId: panel.scope && panel.scope > 1 ? panel.scope : undefined,
+      abortSignal: AbortSignal.timeout(8000),
+    }), photo, emoji), 14000),
+    uncertainty: () => { panel.uncertain = true; },
+    replace: (sent, richRepair, expectedAnchor) => {
+      const reply = sameReply(sent);
+      // Telegram accepted a send, so never resend if it didn't confirm the attachment.
+      if (reply !== expectedAnchor || sent.chat.id !== chatId || !stillCurrent()) { panel.uncertain = true; return; }
+      keepRecent(retiredPanels, chatId + ':' + panel.id, true, 512);
+      keepRecent(panels, chatId, { ...panel, id: sent.id, anchor: reply, richRecoveryUsed: panel.richRecoveryUsed || richRepair });
+      checkRichReceipt(sent, markup, true);
+    },
+  });
+}
 function updatePanel(chatId: number, v: PlayView) {
   const panel = panels.get(chatId);
   if (!panel) return;
@@ -165,7 +227,10 @@ function updatePanel(chatId: number, v: PlayView) {
     if (panels.get(chatId) !== panel) return;
     const latest = rooms.view(chatId);
     if (latest.run !== newest.run || latest.paused !== newest.paused) return;
-    await editPanel(chatId, panel.peer, panel.id, playerCard(latest, emoji, panel.queue), photo).catch(() => {});
+    const stillCurrent = () => panels.get(chatId) === panel && !absent.has(chatId) &&
+      rooms.view(chatId).run === latest.run && rooms.view(chatId).paused === latest.paused;
+    if (latest.current) await refreshReplyPanel(chatId, panel, playerCard(latest, emoji, panel.queue), photo, stillCurrent);
+    else await editPanel(chatId, panel.peer, panel.id, playerCard(latest, emoji, panel.queue), photo, true).catch(() => {});
   });
   revisions.set(chatId, task);
   void task.catch(() => console.warn('A background player card could not be refreshed.'))
@@ -240,7 +305,7 @@ let requestingUpdate = false;
 const pampa = await installPampa({
   tg, dispatcher, self: me, stateDir: cfg.stateDir, owner: cfg.ownerId,
   emojiCatalog, commandArt,
-  replyAlternates: (chatId, threadId, command) => replyAnchors.before(chatId, threadId ?? 0, command),
+  replyAlternates: (chatId, threadId, command) => replyAnchors.recent(chatId, threadId ?? 0, [command]),
   updating: async () => requestingUpdate || await updater.waiting() || requestingUpdate,
   updateStatus: async () => (await updater.status(cfg.ownerId
     ? { mode: 'dm', userId: cfg.ownerId } : undefined, revision)) ?? 'Updater status unavailable.',
@@ -409,9 +474,9 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     const before = rooms.view(chat.id);
     const cover = name === 'now' ? await covers.get(chat.id, chat.inputPeer, before.current) : undefined;
     const latest = rooms.view(chat.id);
-    const sent = await reply(playerCard(latest, emoji, name === 'queue'), latest.run === before.run ? cover : undefined);
+    const sent = await reply(playerCard(latest, emoji, name === 'queue'), latest.run === before.run ? cover : undefined, false, !!latest.current);
     if (name === 'now' && rooms.view(chat.id).current && rooms.view(chat.id).run === latest.run)
-      keepRecent(panels, chat.id, { peer: chat.inputPeer, id: sent.id });
+      mountPanel(chat, sent, replyScope(m));
     return;
   }
   if (name === 'voteskip') {
@@ -540,13 +605,13 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
       }
       const started = !before.current && !before.interrupted;
       if (started) {
-        keepRecent(panels, chat.id, { peer: chat.inputPeer, id: loading.id });
+        mountPanel(chat, loading, replyScope(m));
         updatePanel(chat.id, v);
       } else {
         updatePanel(chat.id, v);
         // Playback already changed; do not report it as failed or send a
         // duplicate card just because an acknowledgement edit was rejected.
-        await editPanel(chat.id, chat.inputPeer, loading.id, playerCard(rooms.view(chat.id), emoji, true)).catch(() => {});
+        await editPanel(chat.id, chat.inputPeer, loading.id, playerCard(rooms.view(chat.id), emoji, true), undefined, true).catch(() => {});
       }
     }
   } finally { busy.delete(chat.id); }
@@ -657,7 +722,9 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
   if (!human(actor) || (!dm && !group(chat))) return;
   const edit = async (content: string) => {
     const art = await commandArt.get(chat.id, chat.inputPeer);
-    return bounded(render(content, richMessage => query.editMessage({ richMessage }), text => query.editMessage({ text }), art, emoji), 14000);
+    const emit = (richMessage: Parameters<Parameters<typeof renderPlayerUi<Message>>[1]>[0]) => query.editMessage({ richMessage });
+    return bounded(group(chat) ? renderPlayerUi(content, emit, art, emoji) :
+      render(content, emit, text => query.editMessage({ text }), art, emoji), 14000);
   };
   const answer = (text?: string) => bounded(Promise.resolve().then(() => query.answer(text ? { text } : undefined)), 4000).catch(() => {});
   if (data.startsWith('vmlog:')) {
@@ -702,7 +769,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
       const before = rooms.view(chat.id);
       const next = await add(chat.id, actor, tracks);
       if (!before.current && !before.interrupted) {
-        keepRecent(panels, chat.id, { peer: chat.inputPeer, id: query.messageId });
+        mountPanel(chat, query.messageId);
         updatePanel(chat.id, next);
       } else {
         updatePanel(chat.id, next);
@@ -734,7 +801,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
       if (play && result.play && !absent.has(chat.id) && !shutdown.signal.aborted && !requestingUpdate) {
         const before = rooms.view(chat.id);
         const next = await add(chat.id, actor, [result.play]);
-        if (!before.current && !before.interrupted) keepRecent(panels, chat.id, { peer: chat.inputPeer, id: query.messageId });
+        if (!before.current && !before.interrupted) mountPanel(chat, query.messageId);
         updatePanel(chat.id, next);
         if (before.current || before.interrupted) await edit(info('Blindbeat track queued', 'The full track was added to this group’s queue.', emoji));
       }
@@ -764,7 +831,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
       const before = rooms.view(chat.id);
       const v = await add(chat.id, actor, [track]);
       if (!before.current && !before.interrupted) {
-        keepRecent(panels, chat.id, { peer: chat.inputPeer, id: query.messageId });
+        mountPanel(chat, query.messageId);
         updatePanel(chat.id, v);
       } else {
         updatePanel(chat.id, v);
@@ -777,7 +844,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
   }
   const match = /^vm:([a-f0-9]{16}):(progress|queue|now|pause|resume|skip|stop)$/.exec(data);
   const existing = rooms.view(chat.id);
-  if (!match || existing.run !== match[1] || !existing.current) { await answer('This player is no longer active.'); return; }
+  if (!match || retiredPanels.has(chat.id + ':' + query.messageId) || existing.run !== match[1] || !existing.current) { await answer('This player is no longer active.'); return; }
   const op = match[2]!;
   if (op === 'progress') { await answer(playerTiming(existing).notice); return; }
   if (!isControl(op)) {
@@ -792,7 +859,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
       const target = await currentPanel(latest, () => rooms.view(chat.id),
         track => covers.get(chat.id, chat.inputPeer, track), op === 'queue');
       if (target)
-        await editPanel(chat.id, chat.inputPeer, query.messageId, playerCard(target.view, emoji, op === 'queue'), target.photo).catch(() => {});
+        await editPanel(chat.id, chat.inputPeer, query.messageId, playerCard(target.view, emoji, op === 'queue'), target.photo, true).catch(() => {});
     }
     return;
   }
@@ -805,7 +872,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
       const target = await currentPanel(rooms.view(chat.id), () => rooms.view(chat.id),
         track => covers.get(chat.id, chat.inputPeer, track));
       if (target && panels.get(chat.id)?.id !== query.messageId)
-        await editPanel(chat.id, chat.inputPeer, query.messageId, playerCard(target.view, emoji), target.photo).catch(() => {});
+        await editPanel(chat.id, chat.inputPeer, query.messageId, playerCard(target.view, emoji), target.photo, true).catch(() => {});
     }
   } catch { await edit(info('Control not completed', 'Use /now to check the current stream.', emoji)).catch(() => {}); }
   finally { busy.delete(chat.id); }

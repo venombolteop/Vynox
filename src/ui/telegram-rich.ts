@@ -27,7 +27,7 @@ export function plainCard(content: string) {
 
 /** Fall back only after a definite rejection. Never resend an ambiguous mutation. */
 export async function render<T>(content: string, emit: (c: ReturnType<typeof rich>) => Promise<T>,
-  emitPlain?: (text: string) => Promise<T>, initialPhoto?: TrackPhoto): Promise<T> {
+  emitPlain?: (text: string) => Promise<T>, initialPhoto?: TrackPhoto, keepEmoji = false): Promise<T> {
   let photo = initialPhoto;
   let body = content;
   for (;;) {
@@ -36,7 +36,7 @@ export async function render<T>(content: string, emit: (c: ReturnType<typeof ric
       const code = rpcError(error);
       if (photo && imageRejected.test(code)) { photo = undefined; continue; }
       const normal = withoutEmoji(body);
-      if (normal !== body && rejected.test(code)) { body = normal; continue; }
+      if (!keepEmoji && normal !== body && rejected.test(code)) { body = normal; continue; }
       const fixedTime = withoutTime(body);
       if (fixedTime !== body && timeRejected.test(code)) { body = fixedTime; continue; }
       if (emitPlain && richRejected.test(code)) return emitPlain(plainCard(body));
@@ -65,4 +65,12 @@ export async function stableReply<T>(command: number, original: number | undefin
 export function renderUi<T>(content: string, emit: Parameters<typeof render<T>>[1],
   emitPlain?: Parameters<typeof render<T>>[2], photo?: Parameters<typeof render<T>>[3], palette?: EmojiPalette): Promise<T> {
   return render(styleRichUi(content, { styleReplyValues: true, icon: palette ? role => premiumIcon(role, palette) : undefined }), emit, emitPlain, photo);
+}
+
+
+/** A player update must not knowingly turn premium icons and controls into plaintext. */
+export function renderPlayerUi<T>(content: string, emit: Parameters<typeof render<T>>[1],
+  photo?: TrackPhoto, palette?: EmojiPalette): Promise<T> {
+  return render(styleRichUi(content, { styleReplyValues: true, icon: palette ? role => premiumIcon(role, palette) : undefined }),
+    emit, undefined, photo, true);
 }

@@ -290,7 +290,7 @@ test('the undo outcome edits in place, sends a reply only if the edit fails, and
     const recorded = [];
     const output = {
       answer: async (text) => { recorded.push(['answer', text]); },
-      edit: async (view) => { recorded.push(['edit', view.title]); if (reject) throw new Error('edit refused'); },
+      edit: async (view) => { recorded.push(['edit', view.title]); if (reject) throw Object.assign(new Error('edit refused'), { text: 'MESSAGE_ID_INVALID' }); },
       reply: async (view) => { recorded.push(['reply', view.title]); },
     };
     await publishUndoResult(await x.pressResult(callback, { type: 'user', id: 555 }), output);
@@ -312,4 +312,13 @@ test('moderation layout includes safe clickable mentions and a premium Undo icon
   assert.match(withPremium, /type="callback_data" style="success"[^>]*><tg-emoji emoji-id="5812345678901234567">↩️<\/tg-emoji> Undo/);
   const withoutPremium = renderView(view, {}).content;
   assert.match(withoutPremium, />↩️ Undo<\/tg-button>/);
+});
+
+test('ambiguous edit rejection does not publish a duplicate moderation receipt', async () => {
+  let replies = 0;
+  await assert.rejects(publishUndoResult({ text: 'Undo applied', view: { title: 'Warning removed' } }, {
+    answer: async () => {}, edit: async () => { throw new Error('transport timeout'); },
+    reply: async () => { replies++; },
+  }), /timeout/);
+  assert.equal(replies, 0);
 });

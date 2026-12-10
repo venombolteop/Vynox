@@ -398,3 +398,13 @@ test('native Telegram profile images render as reusable attachments and fail bac
   assert.equal(card.attachments, undefined);
   assert.match(card.content, /User ID/);
 });
+
+test('combined group tool delivery keeps custom emoji on strict edits and replies', async () => {
+  let attempts = 0;
+  await assert.rejects(deliverView(startView('PampaRobot', {}), marks, async card => {
+    attempts++;
+    assert.match(card.content, /tg:\/\/emoji|<tg-emoji/);
+    throw new Error('400: CUSTOM_EMOJI_INVALID');
+  }, true, true), /CUSTOM_EMOJI_INVALID/);
+  assert.equal(attempts, 1);
+});

@@ -9,12 +9,14 @@ import type { TelegramClient } from '@mtcute/node';
 import type { CallbackQuery, Chat, Message, User } from '@mtcute/node';
 import type { CommandArt } from '../../ui/command-art.js';
 import { styleRichUi } from '../../ui/small-caps.js';
+import { replyScope } from '../../bot/reply-anchors.js';
+import { bounded } from '../../bot/time.js';
 import { themedGroupReply } from './ui/replies.js';
 import { deliverView, rulesView } from './ui/cards.js';
 import type { Card, View } from './ui/cards.js';
-import { chatMode, commandTarget, TapGuard } from './ui/delivery.js';
+import { chatMode, commandTarget, explicitReply, TapGuard } from './ui/delivery.js';
 import type { Reply } from './ui/delivery.js';
-import { deliverReply, editInPlace } from './ui/anchored-card.js';
+import { deliverReply, editInPlace, mayReplaceEdit } from './ui/anchored-card.js';
 import { photoUploader, RichBanners } from './ui/banner.js';
 import { ImageDeadline, ImageTimeout } from './ui/image-deadline.js';
 import { canReadPackLogs } from './stickers/pack-logs.js';
@@ -130,11 +132,22 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
   const editCard = (query: CallbackQuery, view: View, deadline = new ImageDeadline()) => {
     const chat = query.chat;
     return editInPlace(async () => {
+      if (chat.type === 'chat' && !view.buttons?.length) {
+        const id = query.messageId;
+        const card = (await bounded(tg.getMessages(chat.inputPeer, [id]), 5000))
+          .find(message => message?.id === id && message.chat.id === chat.id);
+        const scope = card ? replyScope(card) : undefined;
+        const reply = card && explicitReply(card);
+        const anchor = reply?.origin === 'same_chat' ? reply.id : undefined;
+        const attached = scope !== undefined && anchor && (await bounded(tg.getMessages(chat.inputPeer, [anchor]), 5000))
+          .some(message => message?.id === anchor && message.chat.id === chat.id && replyScope(message) === scope);
+        if (!attached) throw Object.assign(new Error('The original card reply target is no longer available.'), { text: 'REPLY_MESSAGE_ID_INVALID' });
+      }
       const next = await prepareArt(view, deadline, chat.id, chat.inputPeer);
       return deliverView(themedGroupReply(next), emblems, async card => {
         const richMessage = await richContent(card, chat.inputPeer, deadline);
         return tg.editMessage({ chatId: chat.inputPeer, message: query.messageId, richMessage });
-      }, true);
+      }, true, true);
     });
   };
   const imageDrop = async (type: WaifuCommand, deadline: ImageDeadline): Promise<View> => {
@@ -147,25 +160,36 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
       return waifuView(type, null);
     }
   };
-  const sendRich = (peer: InputPeerLike, view: View, target: Partial<Reply>, deadline: ImageDeadline, silent?: boolean) =>
+  type ReplyTarget = Partial<Reply> & { anchorScope?: number };
+  const sendRich = (peer: InputPeerLike, view: View, target: Partial<Reply>, deadline: ImageDeadline, silent?: boolean, keepEmoji = true) =>
     deliverView(themedGroupReply(view), emblems, async (card) => tg.sendRichMessage(peer, {
       content: await richContent(card, peer, deadline), ...target, silent,
-    }), true);
-  const sendResult = async (chat: number, peer: InputPeerLike, view: View, target: Partial<Reply>) => {
-    const deadline = new ImageDeadline();
-    return sendRich(peer, await prepareArt(view, deadline, chat, peer), target, deadline, true);
+    }), true, keepEmoji);
+  const sendResult = async (chat: Chat | User, view: View, id: number) => {
+    const mode = chatMode(chat);
+    if (!mode) return;
+    const card = chat.type === 'chat' && chat.isForum
+      ? (await bounded(tg.getMessages(chat.inputPeer, [id]), 5000).catch(() => []))
+          .find(message => message?.id === id && message.chat.id === chat.id)
+      : undefined;
+    const scope = card ? replyScope(card) : chat.type === 'chat' && !chat.isForum ? 0 : undefined;
+    const target = commandTarget(mode, id, scope);
+    return sendCard(chat.id, chat.inputPeer, view, { ...target, anchorScope: scope }, { silent: true, inspectFallback: false });
   };
   // Protection notices are kept off the artwork path so enforcement never waits on the gallery.
   const publishProtection = (peer: InputPeerLike, view: View, threadId?: number) =>
     sendRich(peer, view, { threadId }, new ImageDeadline());
 
-  const sendCard = async (chatId: number, peer: InputPeerLike, view: View, target: Partial<Reply>,
-    options: { silent?: boolean; imageDeadline?: ImageDeadline; onPrepared?: (view: View) => void } = {}) => {
+  const sendCard = async (chatId: number, peer: InputPeerLike, view: View, target: ReplyTarget,
+    options: { inspectFallback?: boolean; silent?: boolean; imageDeadline?: ImageDeadline; onPrepared?: (view: View) => void } = {}) => {
     const deadline = options.imageDeadline ?? new ImageDeadline();
     const prepared = await prepareArt(view, deadline, chatId, peer);
     options.onPrepared?.(prepared);
-    const alternatives = target.replyTo === undefined ? [] : replyAlternates?.(chatId, target.threadId, target.replyTo);
-    return deliverReply(target, reply => sendRich(peer, prepared, reply, deadline, options.silent), alternatives);
+    const { anchorScope, ...telegramTarget } = target;
+    const scope = anchorScope ?? telegramTarget.threadId ?? (options.inspectFallback === false ? undefined : 0);
+    const alternatives = target.replyTo === undefined || scope === undefined ? [] :
+      replyAlternates?.(chatId, scope, target.replyTo);
+    return deliverReply(telegramTarget, reply => sendRich(peer, prepared, reply, deadline, options.silent), alternatives);
   };
 
   const sendGreeting = async (chat: Chat, kind: Greeting, date: Date, users: readonly User[],
@@ -203,7 +227,8 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
     if (!mode || message.isOutgoing || !supportsChat(chat) || (chat.type === 'user' &&
       (message.sender.type !== 'user' || message.sender.id !== chat.id))) return;
     const group = mode === 'group';
-    const target = commandTarget(mode, message.id, (chat.type === 'chat' && chat.isForum ? message.replyToMessage?.threadId : undefined) ?? undefined);
+    const anchorScope = replyScope(message);
+    const target = { ...commandTarget(mode, message.id, anchorScope), anchorScope };
     const arg = commandArgument(message.text);
 
     const cmd = message.command[0];
@@ -500,7 +525,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         await publishUndoResult(result, {
           answer,
           edit: view => editCard(query, view),
-          reply: (view) => sendResult(chat.id, chat.inputPeer, view, commandTarget('group', query.messageId)),
+          reply: (view) => sendResult(chat, view, query.messageId),
         });
         return;
       }
@@ -560,7 +585,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         if (!mode) { await answer(); return; }
         const result = await stickerToolkit.callback(tg, chat, query.user, query.messageId, data, self?.username ?? undefined);
         const editPack = (view: View) => editCard(query, view);
-        const replyPack = (view: View) => sendResult(chat.id, chat.inputPeer, view, commandTarget(mode, query.messageId));
+        const replyPack = (view: View) => sendResult(chat, view, query.messageId);
         if (result.run) {
           await answer(result.toast);
           const run = result.run;
@@ -571,7 +596,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
             const progress = new PackProgressEdits(editPack);
             const finished = await run(view => progress.push(view)).finally(() => progress.close());
             try { await editPack(finished.view); }
-            catch { await replyPack(finished.view); }
+            catch (error) { if (mayReplaceEdit(error)) await replyPack(finished.view); else throw error; }
           })().catch(() => { reportDiagnostic('pack-card'); console.warn('PampaRobot could not deliver the pack operation result.'); }).finally(() => { active--; });
         } else {
           await publishUndoResult({ text: result.toast, view: result.view }, { answer, edit: editPack, reply: replyPack });
@@ -588,7 +613,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
           edit: view => editCard(query, view),
           // If the edit is rejected, keep fallback in the original reply chain;
           // do not post to the General topic if the original card is missing.
-          reply: (view) => sendResult(chat.id, chat.inputPeer, view, commandTarget('group', query.messageId)),
+          reply: (view) => sendResult(chat, view, query.messageId),
         });
         return;
       }
@@ -683,7 +708,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
       const mode = chatMode(chat);
       if (!mode || !supportsChat(chat)) return;
       const threadId = chat.type === 'chat' && chat.isForum ? message.replyToMessage?.threadId ?? undefined : undefined;
-      return sendCard(chat.id, chat.inputPeer, helpQueryView(input), commandTarget(mode, message.id, threadId));
+      return sendCard(chat.id, chat.inputPeer, helpQueryView(input), { ...commandTarget(mode, message.id, threadId), anchorScope: replyScope(message) });
     },
     editHelp: (query: CallbackQuery, topic = '') => editCard(query, helpQueryView(topic)),
   };

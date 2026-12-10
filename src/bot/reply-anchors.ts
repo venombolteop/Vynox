@@ -43,6 +43,13 @@ export class ReplyAnchors {
     return [...list.filter(entry => entry.stable), ...list.filter(entry => !entry.stable)].slice(0, 3).map(entry => entry.id);
   }
 
+  recent(chatId: number, scope: number | undefined, excluded: readonly number[] = []) {
+    if (scope === undefined) return [];
+    const list = (this.entries.get(chatId + ':' + scope) ?? [])
+      .filter(entry => !excluded.includes(entry.id) && entry.expires > this.now());
+    return [...list.filter(entry => entry.stable), ...list.filter(entry => !entry.stable)].slice(0, 5).map(entry => entry.id);
+  }
+
   leave(chatId: number) {
     for (const key of this.entries.keys()) if (key.startsWith(chatId + ':')) this.entries.delete(key);
   }

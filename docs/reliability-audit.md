@@ -17,6 +17,12 @@ The review covered routing, playback and queue state, MTProto/NTgCalls boundarie
 - Background card or log failures are caught so they don't surface as an unhandled rejection after playback was already changed.
 - Checked dependency advisories for the Node production tree, Bash/JavaScript syntax, the full offline test suite and native 1080p preparation. The available test environment still cannot verify live YouTube WPC/Chromium or Telegram calls.
 
+## Reply anchoring and premium player updates
+
+- Music and group tools replies prefer an exact native reply; on definite target loss they may use another recently observed message in the same chat and forum topic, including a newer one.
+- The playing card verifies its current reply target. If the attachment is gone, it sends one newly anchored rich card and retires the old controls without deleting the previous card. Telegram edits cannot switch a message's reply target in place.
+- Music group and group-tools sends/edits no longer deliberately fall back to plain text or strip premium emoji on explicit rich-message rejection. An ambiguous replacement send is not repeated. If no eligible visible message is known, the bot does not post an unanchored replacement. Existing interactive group callback cards keep their message identity when required for their buttons; standalone logs and event notices are not command replies.
+
 ## Live checks before rollout
 
 In a private test group, check the new build using `/ping`, `/play sample`, the Queue and Now Playing buttons, and `/pause` / `/resume` / `/end`. Check `/grouphelp`, a harmless filter, and a consenting test account for moderation and Undo. On the isolated managed VPS, check `/updatestatus` in DM. Do not install this over the original VenomMusic or standalone PampaRobot service.
