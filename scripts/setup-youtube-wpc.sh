@@ -14,8 +14,10 @@ for arg in "$@"; do
   esac
 done
 (( ! install_deps || playwright )) || die 'Use --deps with --playwright, or install system Chromium and Xvfb yourself.'
-for tool in node python3 timeout; do command -v "$tool" >/dev/null || die "Missing $tool (Node 24 and Python 3.11+ with venv are required)."; done
-python3 -c 'import sys; raise SystemExit(sys.version_info < (3,11))' || die 'Selected python3 is older than 3.11.'
+for tool in node timeout; do command -v "$tool" >/dev/null || die "Missing $tool."; done
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+python_base=$(bash "$here/select-wpc-python.sh")
+echo "WPC interpreter: $("$python_base" --version)"
 browser=''
 if (( ! playwright )); then
   [[ -x /usr/bin/xvfb-run ]] && command -v Xvfb >/dev/null && command -v xauth >/dev/null ||
@@ -31,8 +33,18 @@ root="$state/youtube/wpc"
 mkdir -p -- "$root"
 chmod 0700 -- "$root"
 [[ ! -L $root/venv && ! -L $root/plugins ]] || die 'Unsafe symlink in WPC setup.'
-python3 -m venv "$root/venv"
 python="$root/venv/bin/python"
+if ! [[ -x $python ]] || ! "$python" -I -c 'import sys; raise SystemExit(not ((3, 11) <= sys.version_info[:2] <= (3, 14)))' ||
+    ! "$python" -I -m pip --version >/dev/null 2>&1; then
+  if [[ -e $root/venv ]]; then
+    die 'Existing WPC venv is incomplete or unsupported. Move only the WPC venv aside and rerun setup.'
+  fi
+  mkdir -- "$root/venv" || die 'Another setup may already be preparing the WPC virtual environment.'
+  if ! "$python_base" -I -m venv "$root/venv"; then
+    rm -rf -- "$root/venv"
+    die 'WPC virtual environment creation failed. Check venv support for the selected Python version.'
+  fi
+fi
 packages=('yt-dlp[default]==2026.12.6' 'yt-dlp-getpot-wpc==1.1.2')
 if (( playwright )); then packages+=('playwright==1.65.3'); fi
 "$python" -m pip --isolated --disable-pip-version-check install "${packages[@]}"

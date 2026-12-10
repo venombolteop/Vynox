@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 export type AutoMediaStage = 'preparing' | 'verified' | 'partial' | 'unavailable';
 const scripts = new URL('../../../scripts/', import.meta.url);
-const installerNames = ['setup-youtube-managed.sh', 'setup-youtube.sh', 'setup-youtube-full.sh', 'setup-youtube-wpc.sh'];
+const installerNames = ['setup-youtube-managed.sh', 'setup-youtube.sh', 'setup-youtube-full.sh', 'setup-youtube-wpc.sh', 'select-wpc-python.sh'];
 const maxDuration = 12 * 60_000;
 const retryAfter = 6 * 60 * 60_000;
 

@@ -16,10 +16,6 @@ esac
 [[ $# == 0 ]] || die 'Usage: npm run setup:youtube:full -- [--no-deps]'
 command -v node >/dev/null || die 'Install Node.js 24 first.'
 [[ $(node -p 'process.versions.node.split(".")[0]') == 24 ]] || die 'Node.js 24 is required.'
-command -v python3 >/dev/null || die 'Install Python 3.11+ first (with venv support).'
-python3 -c 'import sys; raise SystemExit(sys.version_info < (3,11))' ||
-  die 'Full WPC setup requires Python 3.11+ as python3. The slimmer npm run setup:youtube still works without it.'
-
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 if "$deps"; then
   command -v apt-get >/dev/null && command -v sudo >/dev/null ||

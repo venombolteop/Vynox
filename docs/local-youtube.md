@@ -64,7 +64,7 @@ YouTube watch requests try the upstream default clients plus TV, Samsung TV, Web
 
 ## Optional WPC PO Token provider
 
-WPC uses an experimental [upstream browser plugin](https://github.com/coletdjnz/yt-dlp-getpot-wpc) and is off by default. On Linux, use Python 3.11+ with venv. On supported Debian/Ubuntu hosts with sudo permission for OS packages, the setup can install Playwright-managed Chromium and its dependencies. Run as the non-root bot user with the same persistent state directory:
+WPC uses an experimental [upstream browser plugin](https://github.com/coletdjnz/yt-dlp-getpot-wpc) and is off by default. On Linux, install a Python 3.11–3.14 interpreter with venv and ensurepip. Setup prefers Python 3.12, then 3.11, 3.13 and 3.14. It checks the versioned binaries even if the default `python3` is still 3.10; it does not change system Python. On supported Debian/Ubuntu hosts with sudo permission for OS packages, the setup can install Playwright-managed Chromium and its dependencies. Run as the non-root bot user with the same persistent state directory:
 
 ```sh
 npm run setup:youtube:wpc -- --playwright --deps
