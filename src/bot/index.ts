@@ -736,7 +736,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
     const selected = menus.claim(data, { chat: chat.id, actor: actor.id, message: query.messageId, owner: ctx.owner, privateStatus: ctx.privateStatus });
     if (!selected) { await answer('This menu expired, is busy, or belongs to someone else. Open /help.'); return; }
     try {
-      await answer();
+      void answer();
       if (selected.page === 'grouphelp') await pampa.editHelp(query);
       else await edit(menuCard(selected.page, ctx, emoji, selected.token));
     }
@@ -755,7 +755,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
     if (!claim) { await answer('This preview expired, is busy, or belongs to another admin.'); return; }
     let applied = false;
     busy.add(chat.id);
-    await answer('Checking the mix…');
+    void answer('Checking the mix…');
     try {
       const tracks = await resolveMixtape(claim.mix.tracks.map(track => track.id), url => media.search(url), shutdown.signal);
       if (!tracks.length) { await edit(info('Mixtape unavailable', 'No tracks from this mix could be verified. Open the share code to try again.', emoji)); return; }
@@ -846,7 +846,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
   if (op === 'progress') { await answer(playerTiming(existing).notice); return; }
   if (!isControl(op)) {
     const panel = panels.get(chat.id);
-    await answer();
+    void answer();
     const latest = rooms.view(chat.id);
     if (latest.run !== match[1]) return;
     if (panel?.id === query.messageId) {
@@ -863,7 +863,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
   if (!await mayControl(tg, actor, chat, existing.current.requestedBy)) { await answer('Only admins or the requester can control this track.'); return; }
   if (blocked(chat.id)) { await answer('One music action at a time.'); return; }
   busy.add(chat.id);
-  await answer();
+  void answer();
   try {
     if (await rooms.control(chat.id, op, match[1]) && panels.get(chat.id)?.id !== query.messageId) {
       const target = await currentPanel(rooms.view(chat.id), () => rooms.view(chat.id),

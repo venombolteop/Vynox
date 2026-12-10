@@ -77,21 +77,18 @@ async function cpuDetails(logical: number): Promise<{ coresPhysical: number | nu
 export async function collectSystemInfo(stateDir = '.'): Promise<SystemInfo> {
   const cpus = os.cpus();
   const logical = os.availableParallelism() || cpus.length || 1;
-  const { coresPhysical, cpuGhz } = await cpuDetails(logical);
-  let diskTotal = 0;
-  let diskUsed = 0;
-  try {
-    const stats = await statfs(resolve(stateDir));
-    diskTotal = stats.blocks * stats.bsize;
-    diskUsed = (stats.blocks - stats.bfree) * stats.bsize;
-  } catch { /* leave zeros */ }
-  let mtCuteVersion = 'unknown';
-  try {
-    const pkg = JSON.parse(await readFile(resolve('node_modules/@mtcute/node/package.json'), 'utf8')) as { version?: string };
-    if (pkg.version) mtCuteVersion = pkg.version;
-  } catch { /* keep unknown */ }
+  const [{ coresPhysical, cpuGhz }, disk, mtCuteVersion, platform] = await Promise.all([
+    cpuDetails(logical), statfs(resolve(stateDir)).catch(() => null),
+    readFile(resolve('node_modules/@mtcute/node/package.json'), 'utf8').then(text => {
+      const pkg = JSON.parse(text) as { version?: string };
+      return pkg.version || 'unknown';
+    }).catch(() => 'unknown'),
+    prettyOs(),
+  ]);
+  const diskTotal = disk ? disk.blocks * disk.bsize : 0;
+  const diskUsed = disk ? (disk.blocks - disk.bfree) * disk.bsize : 0;
   return {
-    platform: await prettyOs(),
+    platform,
     kernel: `${os.type()} ${os.release()}`,
     arch: ARCH_NAMES[os.arch()] ?? os.arch(),
     ramUsedGiB: gib(os.totalmem() - os.freemem()),

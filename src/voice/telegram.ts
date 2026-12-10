@@ -20,12 +20,23 @@ export class TelegramVoice implements VoicePort {
     private readonly openEngine: (chat: number) => Engine = isolatedEngine, private readonly peerHint: (chat: number) => string | undefined = () => undefined) {}
   private async findGroup(chat: number) {
     const hint = this.peerHint(chat);
-    const cached = await bounded(this.assistant.getFullChat(chat), 3200).catch(() => null);
-    if (cached?.id === chat) return cached;
-    if (hint) {
-      const byName = await bounded(this.assistant.getFullChat(hint), 2700).catch(() => null);
-      if (byName?.id === chat) return byName;
-    }
+    const exact = async (peer: Parameters<Client['getFullChat']>[0], timeout: number) => {
+      const result = await bounded(this.assistant.getFullChat(peer), timeout);
+      const full = result?.full;
+      if (result?.id !== chat || (result.raw && 'left' in result.raw && result.raw.left) ||
+          !full || !('call' in full) || !full.call) throw new Error('Voice Chat lookup did not return the exact active group.');
+      return result;
+    };
+    const direct = exact(chat, 3200);
+    // A slow exact-ID lookup should not make a known public hint wait its full
+    // timeout. The hint is still only usable if Telegram returns the exact ID.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const delayed = hint ? new Promise<Awaited<typeof direct>>((resolve, reject) => {
+      timer = setTimeout(() => { void exact(hint, 2700).then(resolve, reject); }, 150);
+    }) : undefined;
+    try { return await (delayed ? Promise.any([direct, delayed]) : direct); }
+    catch { /* fall back to bounded dialog scan */ }
+    finally { clearTimeout(timer); }
     if (!this.assistant.iterDialogs) return null;
     // Only read enough dialog references to locate this exact group. Do not
     // auto-join any chat or use its username if it resolved to another ID.

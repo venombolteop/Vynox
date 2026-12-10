@@ -96,6 +96,11 @@ export async function moderate(tg: ModClient, state: GroupState, botId: number, 
     }
     if (cmd !== 'warns' && !mayAct(actorMember, right)) return noAccess();
     const needsTelegramRights = cmd !== 'warn' && cmd !== 'warns' && cmd !== 'resetwarn';
+    const replyInfo = explicitReply(message);
+    // Both calls are read-only. Start them together only after the requester
+    // passes the same live authorization check as before.
+    const replyRead = Promise.resolve().then(() => replyInfo?.origin === 'same_chat' && replyInfo.id && !replyInfo.isScheduled
+      ? tg.getReplyTo(message) : null).then(value => ({ value }), error => ({ error }));
     const botMember = needsTelegramRights ? await lookup('me') : null;
     if (deletesReply && (!mayAct(botMember, 'banUsers') || !mayAct(botMember, 'deleteMessages'))) {
       return alert('Bot permissions needed', 'Give the bot both Restrict Members and Delete Messages.');
@@ -104,9 +109,9 @@ export async function moderate(tg: ModClient, state: GroupState, botId: number, 
       return alert('Bot permission', 'Give PampaRobot the matching Telegram admin permission.');
     }
 
-    const replyInfo = explicitReply(message);
-    const replied = replyInfo?.origin === 'same_chat' && replyInfo.id && !replyInfo.isScheduled
-      ? await tg.getReplyTo(message) : null;
+    const result = await replyRead;
+    if ('error' in result) throw result.error;
+    const replied = result.value;
     const inGroup = replied?.chat.id === chat.id && replied.id === replyInfo?.id && !replied.isService ? replied : null;
     if (deletesReply) {
       if (argument.trim() || !inGroup || inGroup.sender.type !== 'user' ||

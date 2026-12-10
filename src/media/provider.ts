@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
 import { mkdtemp, rm, stat, statfs } from 'node:fs/promises';
@@ -7,6 +8,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { LocalYoutube, type LocalYoutubeConfig } from './platforms/youtube.js';
+import { LookupCache } from './lookup-cache.js';
 import { boundedJson } from './json-response.js';
 import { catalogQueries, catalogTrack, rankCatalogTracks, type CatalogTrack } from './platforms/catalogs.js';
 import type { Track, VoiceClip } from '../playback/rooms.js';
@@ -44,6 +46,14 @@ export class Media {
   private base?: URL;
   private local?: LocalYoutube;
   private hdReservation = 0;
+  private tracks = new LookupCache<Track[]>();
+  private lyricReads = new LookupCache<string | undefined>();
+  private async lookupTracks(key: string, load: () => Promise<Track[]>) {
+    // The local downloader may pick up newly edited cookies or proxy settings
+    // on every invocation, so only coalesce concurrent local reads.
+    const tracks = await this.tracks.get(key, this.local ? 0 : 30_000, load, values => values.length > 0);
+    return tracks.map(track => ({ ...track }));
+  }
   constructor(private readonly options: { mediaBase?: string; mediaKey?: string; ffmpeg: string; sample?: string; localYoutube?: LocalYoutubeConfig },
     private readonly fetcher = fetch, private readonly telegram?: (track: Track) => AsyncIterable<Uint8Array>, private readonly shutdown?: AbortSignal) {
     if (options.localYoutube) this.local = new LocalYoutube(options.localYoutube, shutdown);
@@ -87,14 +97,19 @@ export class Media {
         u.pathname === '/watch' ? u.searchParams.get('v') :
           /^\/(?:shorts|embed)\/([A-Za-z0-9_-]{11})$/.exec(u.pathname)?.[1];
       if (!id || !videoId.test(id) || u.username || u.password || u.port) throw new Error('Use a YouTube track link or a song name.');
-      const track = this.local ? localTrackOf(await this.local.resolve(id)) :
-        trackOf(await this.json('resolve', { url: 'https://www.youtube.com/watch?v=' + id }));
-      return track ? [track] : [];
+      return this.lookupTracks('watch:' + id, async () => {
+        const track = this.local ? localTrackOf(await this.local.resolve(id)) :
+          trackOf(await this.json('resolve', { url: 'https://www.youtube.com/watch?v=' + id }));
+        return track ? [track] : [];
+      });
     }
     const limit = Number.isInteger(requestedLimit) ? Math.max(1, Math.min(25, requestedLimit)) : 5;
-    if (this.local) return (await this.local.search(query, limit)).flatMap(item => localTrackOf(item) ?? []);
-    const result = object(await this.json('search', { q: query, limit })).results;
-    return Array.isArray(result) ? result.slice(0, limit).flatMap(item => trackOf(item) ?? []) : [];
+    const key = 'search:' + limit + ':' + createHash('sha256').update(query).digest('hex');
+    return this.lookupTracks(key, async () => {
+      if (this.local) return (await this.local.search(query, limit)).flatMap(item => localTrackOf(item) ?? []);
+      const result = object(await this.json('search', { q: query, limit })).results;
+      return Array.isArray(result) ? result.slice(0, limit).flatMap(item => trackOf(item) ?? []) : [];
+    });
   }
   async playlist(input: string): Promise<Track[]> {
     let id = input;
@@ -105,18 +120,24 @@ export class Media {
       id = url.searchParams.get('list') ?? '';
     }
     if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) throw new Error('Use a YouTube playlist link or ID.');
-    if (this.local) return (await this.local.playlist(id)).flatMap(item => localTrackOf(item) ?? []);
-    const response = object(await this.json('playlist/info', { id, limit: 15 }, 15_000));
-    const items = response.videos ?? response.items;
-    return Array.isArray(items) ? items.slice(0, 15).flatMap(t => trackOf(t) ?? []) : [];
+    const key = id;
+    return this.lookupTracks('playlist:' + id, async () => {
+      if (this.local) return (await this.local.playlist(key)).flatMap(item => localTrackOf(item) ?? []);
+      const response = object(await this.json('playlist/info', { id: key, limit: 15 }, 15_000));
+      const items = response.videos ?? response.items;
+      return Array.isArray(items) ? items.slice(0, 15).flatMap(t => trackOf(t) ?? []) : [];
+    });
   }
   async lyrics(track: Track) {
-    if (track.source !== 'api' || (this.local && !this.base)) return;
-    const result = object(await this.json('lyrics', { title: track.title, artist: track.artist, duration: track.seconds }, 23_000));
-    if (Array.isArray(result.lines)) {
-      return result.lines.slice(0, 150).map(line => text(object(line).text, 200)).filter(Boolean).join('\n').slice(0, 3200) || undefined;
-    }
-    return text(result.syncedLyrics ?? result.synced_lyrics ?? result.plainLyrics ?? result.plain_lyrics ?? result.lyrics, 3200) || undefined;
+    if (track.source !== 'api' || !this.base) return;
+    const key = createHash('sha256').update(JSON.stringify([track.id, track.title, track.artist, track.seconds])).digest('hex');
+    return this.lyricReads.get(key, 45_000, async () => {
+      const result = object(await this.json('lyrics', { title: track.title, artist: track.artist, duration: track.seconds }, 23_000));
+      if (Array.isArray(result.lines)) {
+        return result.lines.slice(0, 150).map(line => text(object(line).text, 200)).filter(Boolean).join('\n').slice(0, 3200) || undefined;
+      }
+      return text(result.syncedLyrics ?? result.synced_lyrics ?? result.plainLyrics ?? result.plain_lyrics ?? result.lyrics, 3200) || undefined;
+    }, Boolean);
   }
   async audio(track: Track, offset = 0, clip?: VoiceClip, playbackSignal?: AbortSignal): Promise<Audio> {
     if (clip && (clip.seconds !== 7 || track.video || track.source !== 'api' || offset > limitSeconds - clip.seconds))

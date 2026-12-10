@@ -23,6 +23,12 @@ The review covered routing, playback and queue state, MTProto/NTgCalls boundarie
 - The playing card verifies its current reply target. If the attachment is gone, it sends one newly anchored rich card and retires the old controls without deleting the previous card. Telegram edits cannot switch a message's reply target in place.
 - Music group and group-tools sends/edits no longer deliberately fall back to plain text or strip premium emoji on explicit rich-message rejection. An ambiguous replacement send is not repeated. If no eligible visible message is known, the bot does not post an unanchored replacement. Existing interactive group callback cards keep their message identity when required for their buttons; standalone logs and event notices are not command replies.
 
+## Latency improvements
+
+- Exact repeated Media API lookups reuse successful metadata for 30 seconds and lyrics for 45 seconds. Concurrent duplicate requests share one lookup. Local yt-dlp metadata is shared only while a request is in flight, so each later request still sees cookie or proxy edits.
+- A slow Voice Chat ID lookup can overlap with the known group handle lookup, but only the exact active group ID is accepted. Moderator permissions are checked live; independent reads and system diagnostics run concurrently.
+- Music button actions no longer wait for Telegram's acknowledgment RPC before applying the action or editing the card. This does not reduce download or video encoding time on the VPS.
+
 ## Live checks before rollout
 
 In a private test group, check the new build using `/ping`, `/play sample`, the Queue and Now Playing buttons, and `/pause` / `/resume` / `/end`. Check `/grouphelp`, a harmless filter, and a consenting test account for moderation and Undo. On the isolated managed VPS, check `/updatestatus` in DM. Do not install this over the original VenomMusic or standalone PampaRobot service.
