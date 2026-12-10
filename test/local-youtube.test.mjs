@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, stat, readFile, rm, writeFile, chmod } from 'node:fs/pr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Media } from '../dist/media/provider.js';
+import { mediaDiagnostic } from '../dist/media/failure.js';
 import { config } from '../dist/config/env.js';
 
 const id = 'abcdefghijk';
@@ -246,4 +247,37 @@ test('fallback decodes local audio after API download failure and does not re-re
   finally { await local.dispose(); }
   assert.equal(JSON.parse(await readFile(capture, 'utf8')).a.at(-1), 'https://www.youtube.com/watch?v=' + id);
   assert.deepEqual(called, ['/v1/download', '/v1/search']);
+});
+
+test('failed auto fallback preserves sanitized API and downloader reasons, including API cooldown', async t => {
+  const { bin } = await fixture(t);
+  await writeFile(bin, '#!/bin/sh\necho "ERROR: HTTP Error 429 https://user:SECRET@proxy.invalid/" >&2\nexit 1\n');
+  let calls = 0;
+  const media = new Media({ ffmpeg, mediaBase: 'https://example.com', fallbackYoutube: { bin, ffmpeg } },
+    async () => { calls++; return new Response('PRIVATE BODY', { status: 503 }); });
+  const check = backoff => error => {
+    assert.match(error.message, /Media API unavailable and local yt-dlp/);
+    const diag = mediaDiagnostic(error);
+    assert.deepEqual(diag.api, { stage: 'search', reason: 'http', status: 503, ...(backoff ? { backoff: true } : {}) });
+    assert.equal(diag.local, 'rate');
+    assert.equal(diag.stage, 'search');
+    assert.ok(diag.elapsedMs >= 0);
+    assert.doesNotMatch(JSON.stringify(error), /SECRET|PRIVATE BODY|proxy\.invalid/);
+    return true;
+  };
+  await assert.rejects(media.search('a failed query'), check(false));
+  await assert.rejects(media.search('a fresh failed query'), check(true));
+  assert.equal(calls, 1);
+});
+
+test('local-only lookup failures identify missing downloader without exposing paths', async () => {
+  const media = new Media({ ffmpeg, localYoutube: { bin: '/absent/test-private-bin', ffmpeg } }, noApi);
+  await assert.rejects(media.search('query'), error => {
+    const diag = mediaDiagnostic(error);
+    assert.equal(diag.stage, 'search');
+    assert.equal(diag.local, 'runtime');
+    assert.equal(diag.api, undefined);
+    assert.doesNotMatch(JSON.stringify(error), /test-private-bin/);
+    return true;
+  });
 });

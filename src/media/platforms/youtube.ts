@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { access, mkdtemp, open, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { classifyYoutubeFailure, LocalYoutubeError, type LocalReason } from '../failure.js';
 
 export type LocalYoutubeConfig = { bin: string; cookies?: string; proxy?: string; cookieFile?: string; proxyFile?: string;
   migrateCredentials?: boolean; ffmpeg: string; fragments?: number; aria2c?: string; maxHeight?: number;
@@ -12,23 +13,23 @@ const cap = 64 * 1024 * 1024;
 const playlistId = /^[A-Za-z0-9_-]{8,64}$/;
 const videoId = /^[A-Za-z0-9_-]{11}$/;
 const watch = (id: string) => 'https://www.youtube.com/watch?v=' + id;
-const error = (reason: string) => new Error('Local YouTube: ' + reason);
+const error = (message: string, reason: LocalReason = 'unknown') => new LocalYoutubeError(message, reason);
 const executable = (file: string) => access(file, constants.X_OK).then(() => true, () => false);
 class SolverFailure extends Error {}
 
 async function privateText(path: string, max: number, label: string, optional: boolean) {
   const fd = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((e: NodeJS.ErrnoException) => {
     if (optional && e.code === 'ENOENT') return undefined;
-    throw error(label + ' cannot be opened.');
+    throw error(label + ' cannot be opened.', 'credentials');
   });
   if (!fd) return '';
   try {
     const info = await fd.stat();
     if (!info.isFile() || info.size > max || (info.mode & 0o077))
-      throw error(label + ' must be a private regular file (chmod 600).');
+      throw error(label + ' must be a private regular file (chmod 600).', 'credentials');
     const buffer = Buffer.alloc(info.size + 1);
     const { bytesRead } = await fd.read(buffer, 0, buffer.length, 0);
-    if (bytesRead !== info.size) throw error(label + ' changed during read. Try again.');
+    if (bytesRead !== info.size) throw error(label + ' changed during read. Try again.', 'credentials');
     return buffer.subarray(0, bytesRead).toString('utf8');
   } finally { await fd.close(); }
 }
@@ -36,10 +37,10 @@ async function privateText(path: string, max: number, label: string, optional: b
 function validateProxy(value: string) {
   if (!value) return;
   let url: URL;
-  try { url = new URL(value); } catch { throw error('invalid proxy.txt URL.'); }
+  try { url = new URL(value); } catch { throw error('invalid proxy.txt URL.', 'credentials'); }
   if (!['http:', 'https:', 'socks4:', 'socks4a:', 'socks5:', 'socks5h:'].includes(url.protocol) ||
     !url.hostname || (url.pathname && url.pathname !== '/') || url.search || url.hash ||
-    /[\s"'\\#]/u.test(value)) throw error('invalid proxy.txt URL.');
+    /[\s"'\\#]/u.test(value)) throw error('invalid proxy.txt URL.', 'credentials');
 }
 
 export class LocalYoutube {
@@ -60,16 +61,16 @@ export class LocalYoutube {
       if (!(cause instanceof SolverFailure)) throw cause;
       const first = ['deno', 'node', 'quickjs', 'bun'].find(x => runtimes.has(x));
       if (!first || runtimes.size < 2 || signal.aborted || (outputDir && (await readdir(outputDir)).length))
-        throw error('signature solver failed. Check installed JavaScript runtimes.');
+        throw error('signature solver failed. Check installed JavaScript runtimes.', 'solver');
       runtimes.delete(first);
       try { return await this.attempt(args, input, signal, runtimes, outputDir, fileCap); }
-      catch (e) { if (e instanceof SolverFailure) throw error('signature solver failed on both attempts.'); throw e; }
+      catch (e) { if (e instanceof SolverFailure) throw error('signature solver failed on both attempts.', 'solver'); throw e; }
     }
   }
 
   private async attempt(args: string[], input: string, signal: AbortSignal, runtimes: ReadonlyMap<string, string>, outputDir?: string, fileCap = cap) {
     signal.throwIfAborted();
-    if (this.active >= 4) throw error('busy. Try again shortly.');
+    if (this.active >= 4) throw error('busy. Try again shortly.', 'busy');
     this.active++;
     let scratch: string | undefined;
     let claimedWpc = false;
@@ -80,7 +81,7 @@ export class LocalYoutube {
         '--socket-timeout', '8', '--retries', '1',
         '--extractor-retries', '1', '--fragment-retries', '1', '--no-progress', '--no-color',
         '--ffmpeg-location', this.config.ffmpeg, '--proxy', ''];
-      if (this.config.migrateCredentials) throw error('move old cookie/proxy settings to their files and remove the old environment entries.');
+      if (this.config.migrateCredentials) throw error('move old cookie/proxy settings to their files and remove the old environment entries.', 'credentials');
       const cookiePath = this.config.cookieFile ?? this.config.cookies;
       const cookie = cookiePath ? await privateText(cookiePath, 1024 * 1024, 'cookies.txt', !!this.config.cookieFile) : '';
       const proxy = this.config.proxyFile ? (await privateText(this.config.proxyFile, 4096, 'proxy.txt', true)).trim() : this.config.proxy;
@@ -92,7 +93,7 @@ export class LocalYoutube {
       }
       if (cookie.trim()) {
         if (!/^# (?:Netscape HTTP|HTTP) Cookie File\r?(?:\n|$)/.test(cookie))
-          throw error('invalid Netscape cookie file.');
+          throw error('invalid Netscape cookie file.', 'credentials');
         const file = join(scratch, 'cookies.txt');
         await writeFile(file, cookie, { mode: 0o600 });
         opts.push('--cookies', file);
@@ -104,11 +105,11 @@ export class LocalYoutube {
       let prefix: string[] = [];
       const wpc = this.config.wpc;
       if (isWatch && wpc && !cookie.trim() && !proxy) {
-        if (process.getuid?.() === 0) throw error('WPC must run as a non-root bot user.');
-        if (this.wpcActive) throw error('WPC is busy; try again shortly.');
+        if (process.getuid?.() === 0) throw error('WPC must run as a non-root bot user.', 'wpc');
+        if (this.wpcActive) throw error('WPC is busy; try again shortly.', 'wpc');
         if (!(await Promise.all([wpc.bin, wpc.display, wpc.browser].map(executable))).every(Boolean))
-          throw error('WPC setup is missing; run npm run setup:youtube:wpc.');
-        if (this.wpcActive) throw error('WPC is busy; try again shortly.');
+          throw error('WPC setup is missing; run npm run setup:youtube:wpc.', 'wpc');
+        if (this.wpcActive) throw error('WPC is busy; try again shortly.', 'wpc');
         this.wpcActive = claimedWpc = true;
         executablePath = wpc.display;
         prefix = ['-a', wpc.bin];
@@ -135,7 +136,7 @@ export class LocalYoutube {
             try { process.kill(-child.pid, 'SIGKILL'); } catch {}
           }
         };
-        const abort = () => stop(error('request timed out or was cancelled.'));
+        const abort = () => stop(error('request timed out or was cancelled.', 'timeout'));
         signal.addEventListener('abort', abort, { once: true });
         if (signal.aborted) abort();
         const monitor = outputDir && setInterval(() => {
@@ -145,7 +146,7 @@ export class LocalYoutube {
             let bytes = 0;
             for (const name of await readdir(outputDir))
               bytes += (await stat(join(outputDir, name)).catch(() => undefined))?.size ?? 0;
-            if (bytes > fileCap * 3) stop(error('download exceeded the temporary disk limit.'));
+            if (bytes > fileCap * 3) stop(error('download exceeded the temporary disk limit.', 'limits'));
           })().catch(() => {}).finally(() => { checking = false; });
         }, 250);
         child.stdout.on('data', (chunk: Buffer) => {
@@ -155,14 +156,14 @@ export class LocalYoutube {
           else chunks.push(chunk);
         });
         child.stdout.on('error', () => stop(error('could not read downloader output.')));
-        child.on('error', () => stop(error('yt-dlp is unavailable. Run npm run setup:youtube.')));
+        child.on('error', () => stop(error('yt-dlp is unavailable. Run npm run setup:youtube.', 'runtime')));
         child.once('close', code => {
           signal.removeEventListener('abort', abort);
           if (monitor) clearInterval(monitor);
           if (failure || code !== 0) {
             const solverOnly = /(?:signature|(?:n|javascript|js) challenge) solving failed|no supported javascript runtime/i.test(diagnostics) &&
               !/sign in|log ?in|\((?:401|403|429)\)|HTTP Error (?:401|403|429)|too many requests|forbidden|private video|age.restricted/i.test(diagnostics);
-            reject(failure ?? (solverOnly ? new SolverFailure() : error('source unavailable. Check yt-dlp, cookies or proxy.')));
+            reject(failure ?? (solverOnly ? new SolverFailure() : error('source unavailable. Check yt-dlp, cookies or proxy.', classifyYoutubeFailure(diagnostics))));
           }
           else resolve(Buffer.concat(chunks).toString('utf8'));
         });
@@ -176,7 +177,7 @@ export class LocalYoutube {
 
   private async metadata(args: string[], input: string, timeout: number): Promise<Record<string, unknown>> {
     const json = await this.run(['--skip-download', '--dump-single-json', ...args], input, timeout);
-    try { return JSON.parse(json) ?? {}; } catch { throw error('invalid metadata response.'); }
+    try { return JSON.parse(json) ?? {}; } catch { throw error('invalid metadata response.', 'data'); }
   }
   private entries(value: unknown): unknown[] { return Array.isArray(value) ? value : []; }
   async search(query: string, limit: number) {
@@ -210,7 +211,7 @@ export class LocalYoutube {
     const path = files.length === 1 ? join(dir, files[0]!) : undefined;
     const info = path ? await stat(path) : undefined;
     if (!path || !info?.isFile() || !info.size || info.size > fileCap)
-      throw error('no playable download within the duration or size limit.');
+      throw error('no playable download within the duration or size limit.', 'limits');
     return path;
   }
 }

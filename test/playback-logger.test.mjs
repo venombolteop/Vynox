@@ -230,3 +230,19 @@ test('logger delivery ignores all playback controls and background lifecycle eve
   await f.logger.log(event);
   assert.equal(f.messages.length, 1);
 });
+
+test('private play failure logs render stage, HTTP status, safe local reason and elapsed time', async t => {
+  const f = await fixture(t);
+  await f.logger.command(owner, 'enable', async () => 501);
+  await f.logger.log({ ...event, phase: 'failed', cause: 'source-failed', media: {
+    stage: 'search', api: { stage: 'search', reason: 'http', status: 503, backoff: true },
+    local: 'rate', elapsedMs: 1340, raw: 'SECRET_RAW_STDERR', query: 'SECRET_QUERY',
+  } });
+  assert.equal(f.messages.length, 1);
+  assert.match(f.messages[0], /ᴍᴇᴅɪᴀ ꜱᴛᴇᴘ.*Search/);
+  assert.match(f.messages[0], /HTTP rejection 503 · using recent failure/);
+  assert.match(f.messages[0], /YouTube rate limited the request/);
+  assert.match(f.messages[0], /1\.34 s/);
+  assert.match(f.messages[0], new RegExp(f.logger.reference(sourceId)));
+  assert.doesNotMatch(f.messages[0], /SECRET/);
+});

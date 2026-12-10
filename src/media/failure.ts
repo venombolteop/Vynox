@@ -1,0 +1,41 @@
+/** Only enumerated outcomes cross from a media process into a Telegram log. */
+export const mediaStages = {
+  search: 'Search', resolve: 'Track lookup', 'playlist/info': 'Playlist lookup', download: 'Download', lyrics: 'Lyrics',
+} as const;
+export type MediaStage = keyof typeof mediaStages;
+export const apiReasons = {
+  network: 'Connection failed', timeout: 'Request timed out', http: 'HTTP rejection', response: 'Invalid or missing media response',
+} as const;
+export type ApiIncident = { stage: MediaStage; reason: keyof typeof apiReasons; status?: number; backoff?: true };
+export const localReasons = {
+  timeout: 'Downloader timed out', network: 'DNS, TLS or network error', rate: 'YouTube rate limited the request',
+  denied: 'YouTube refused the request', auth: 'YouTube requires sign-in', private: 'Video is private or unavailable',
+  solver: 'JavaScript signature solver failed', runtime: 'Downloader executable or runtime unavailable',
+  credentials: 'Cookie or proxy configuration could not be used', wpc: 'Optional WPC setup unavailable or busy',
+  busy: 'Local downloader has no free slot', data: 'Invalid downloader response',
+  limits: 'No playable download within the size, duration or disk limits', unknown: 'Downloader exited without a recognized reason',
+} as const;
+export type LocalReason = keyof typeof localReasons;
+export type MediaDiagnostic = { stage: MediaStage; api?: ApiIncident; local?: LocalReason; elapsedMs?: number };
+
+export class LocalYoutubeError extends Error {
+  constructor(message: string, readonly reason: LocalReason) { super('Local YouTube: ' + message); }
+}
+export class MediaFailure extends Error {
+  constructor(message: string, readonly diagnostic: MediaDiagnostic) { super(message); }
+}
+export const mediaDiagnostic = (error: unknown) => error instanceof MediaFailure ? error.diagnostic : undefined;
+
+/** Inspect a bounded subprocess excerpt; never return the matched text. */
+export function classifyYoutubeFailure(stderr: string): LocalReason {
+  if (/HTTP Error 429|\(429\)|too many requests/i.test(stderr)) return 'rate';
+  if (/private video|video unavailable|video has been removed|not available in your country/i.test(stderr)) return 'private';
+  if (/sign in|log in|login required|authentication required|age.restricted/i.test(stderr)) return 'auth';
+  if (/HTTP Error (?:401|403)|\((?:401|403)\)|forbidden/i.test(stderr)) return 'denied';
+  if (/signature solving failed|challenge solving failed|no supported javascript runtime/i.test(stderr)) return 'solver';
+  if (/no module named|syntaxerror|requires python|unsupported python|exec format error/i.test(stderr)) return 'runtime';
+  if (/timed?\s*out|timeout/i.test(stderr)) return 'timeout';
+  if (/proxyerror|proxy authentication/i.test(stderr)) return 'credentials';
+  if (/connection refused|failed to resolve|name or service not known|temporary failure in name resolution|network is unreachable|certificate verify failed|unable to download webpage/i.test(stderr)) return 'network';
+  return 'unknown';
+}

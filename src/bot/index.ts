@@ -18,6 +18,7 @@ import { Mixtapes, mixCard, parseMixCode } from '../modules/mixtape/mixtape.js';
 import { commandReplyAnchor, cleanHandledCommand } from './command-cleanup.js';
 import { startupAnnouncer } from './startup.js';
 import { PresenceDedupe, presenceFromMember, presenceFromMessage, type ChatPresence } from './chat-lifecycle.js';
+import { mediaDiagnostic } from '../media/failure.js';
 import { Media } from '../media/provider.js';
 import { downloadTelegram, telegramTrack } from '../media/platforms/telegram.js';
 import { Rooms, type PlayView, type RoomEvent, type Track, type Operation, type VoicePort } from '../playback/rooms.js';
@@ -573,7 +574,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
       const problem = error instanceof Error ? error.message : '';
       const detail = /^(?:Use |Give |Reply to |Protected audio|Media API|Local YouTube:|Spotify did not|Apple Music did not|SoundCloud did not|JioSaavn did not|Resso did not)/.test(problem)
         ? problem : 'This source could not be read. Try a song name or a supported audio file.';
-      if (logThisPlay) logPlay({ chatId: chat.id, phase: 'failed', cause: 'source-failed' });
+      if (logThisPlay) logPlay({ chatId: chat.id, phase: 'failed', cause: 'source-failed', media: mediaDiagnostic(error) });
       await show(info('Source unavailable', name === 'search' ? detail :
         detail + ' · Ref: ' + playbackLogger.reference(chat.id), emoji)); return;
     }

@@ -1,4 +1,5 @@
 import { randomInt, randomUUID } from 'node:crypto';
+import { mediaDiagnostic, type MediaDiagnostic } from '../media/failure.js';
 
 export type Track = { source: 'sample' | 'api' | 'telegram'; id: string; title: string; artist?: string; seconds?: number; telegram?: { chat: number; message: number }; video?: true; youtubeBackend?: 'local' };
 type Request = Track & { requestedBy: number; label: string };
@@ -8,12 +9,14 @@ export type PlayView = { current?: Request; interrupted?: Request; interruption?
 export type RoomEvent = {
   phase: 'started' | 'queued' | 'paused' | 'resumed' | 'skipped' | 'ended' | 'finished' | 'interrupted' | 'failed' | 'seeked' | 'reconnected';
   chatId: number; track?: Request; queue?: number; elapsed?: number; startedMs?: number; added?: number;
+  media?: MediaDiagnostic;
   previousPosition?: number; cleared?: number; votes?: number; loop?: Loop;
   cause?: 'slots-full' | 'start-failed' | 'voice-interrupted' | 'source-failed' |
     'call-not-available' | 'call-connection-failed' | 'media-prepare-failed';
 };
 type RoomObserver = (event: RoomEvent) => void;
 function startFailure(error: unknown): NonNullable<RoomEvent['cause']> {
+  if (mediaDiagnostic(error)) return 'media-prepare-failed';
   if (error instanceof Error) {
     switch (error.message) {
       case 'Open Voice Chat and add the playback assistant to this group. Its account must already know the group.':
@@ -266,7 +269,7 @@ export class Rooms {
     } catch (error) {
       r.run = undefined; r.current = undefined; r.paused = false;
       if (!controller.signal.aborted) {
-        this.event(id, { phase: 'failed', track, elapsed: offset, queue: r.pending.length, startedMs: this.now() - startedAt, cause: startFailure(error) }, onRequest);
+        this.event(id, { phase: 'failed', track, elapsed: offset, queue: r.pending.length, startedMs: this.now() - startedAt, cause: startFailure(error), ...(mediaDiagnostic(error) ? { media: mediaDiagnostic(error) } : {}) }, onRequest);
         r.interrupted = { token: randomUUID(), track, offset, paused }; r.failed = true;
       }
       try { await this.voice.stop(id); } finally { this.slots.delete(id); }

@@ -9,6 +9,7 @@ import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { LocalYoutube, type LocalYoutubeConfig } from './platforms/youtube.js';
 import { LookupCache } from './lookup-cache.js';
+import { LocalYoutubeError, MediaFailure, type ApiIncident, type MediaStage } from './failure.js';
 import { boundedJson } from './json-response.js';
 import { catalogQueries, catalogTrack, rankCatalogTracks, type CatalogTrack } from './platforms/catalogs.js';
 import type { Track, VoiceClip } from '../playback/rooms.js';
@@ -40,9 +41,9 @@ const localTrackOf = (value: unknown): Track | undefined => {
   return trackOf({ ...row, duration: typeof row.duration === 'number' ? Math.ceil(row.duration) : row.duration });
 };
 
-type Endpoint = 'search' | 'download' | 'resolve' | 'lyrics' | 'playlist/info';
-class MediaApiUnavailable extends Error {
-  constructor() { super('Media API could not answer. Try again shortly.'); }
+type Endpoint = MediaStage;
+class MediaApiUnavailable extends MediaFailure {
+  constructor(readonly incident: ApiIncident) { super('Media API could not answer. Try again shortly.', { stage: incident.stage, api: incident }); }
 }
 const transientStatus = (status: number) => status === 408 || status >= 500 && status <= 599;
 
@@ -52,30 +53,44 @@ export class Media {
   private base?: URL;
   private local?: LocalYoutube;
   private fallback?: LocalYoutube;
-  private readonly apiUnavailableUntil = new Map<Endpoint, number>();
+  private readonly apiUnavailableUntil = new Map<Endpoint, { until: number; incident: ApiIncident }>();
   private hdReservation = 0;
   private tracks = new LookupCache<Track[]>();
   private lyricReads = new LookupCache<string | undefined>();
   private localTracks = new LookupCache<Track[]>();
-  private async lookupTracks(key: string, api: () => Promise<Track[]>, local: (provider: LocalYoutube) => Promise<Track[]>) {
+  private async lookupTracks(stage: MediaStage, key: string, api: () => Promise<Track[]>, local: (provider: LocalYoutube) => Promise<Track[]>) {
     // The local downloader may pick up newly edited cookies or proxy settings
     // on every invocation, so only coalesce concurrent local reads.
     const locally = (provider: LocalYoutube) => this.localTracks.get(key, 0, () => local(provider), () => false);
-    const tracks = this.local ? await locally(this.local) : await this.youtubeRoute(
+    const tracks = this.local ? await this.localWithDiagnostics(stage, () => locally(this.local!)) : await this.youtubeRoute(
       () => this.tracks.get(key, 30_000, api, values => values.length > 0), async provider => (await locally(provider)).map(track => ({ ...track, youtubeBackend: 'local' as const })));
     return tracks.map(track => ({ ...track }));
   }
+  private async localWithDiagnostics<T>(stage: MediaStage, local: () => Promise<T>) {
+    const start = performance.now();
+    try { return await local(); }
+    catch (error) {
+      this.shutdown?.throwIfAborted();
+      if (!(error instanceof LocalYoutubeError)) throw error;
+      throw new MediaFailure(error.message, { stage, local: error.reason, elapsedMs: performance.now() - start });
+    }
+  }
   private async youtubeRoute<T>(api: () => Promise<T>, local: (provider: LocalYoutube) => Promise<T>, signal?: AbortSignal) {
+    const start = performance.now();
     try { return await api(); }
     catch (error) {
       this.shutdown?.throwIfAborted();
       signal?.throwIfAborted();
       if (!(error instanceof MediaApiUnavailable) || !this.fallback) throw error;
       try { return await local(this.fallback); }
-      catch {
+      catch (localError) {
         this.shutdown?.throwIfAborted();
         signal?.throwIfAborted();
-        throw new Error('Media API unavailable and local yt-dlp could not read this source.');
+        throw new MediaFailure('Media API unavailable and local yt-dlp could not read this source.', {
+          stage: error.incident.stage, api: error.incident,
+          local: localError instanceof LocalYoutubeError ? localError.reason : 'unknown',
+          elapsedMs: performance.now() - start,
+        });
       }
     }
   }
@@ -94,23 +109,27 @@ export class Media {
   private async request(endpoint: Endpoint, body: object, timeout: number, cancelled?: AbortSignal) {
     if (!this.base) throw new Error('Media API is not configured. An operator can set VM_MEDIA_URL.');
     const canFallback = !!this.fallback && endpoint !== 'lyrics';
-    if (canFallback && (this.apiUnavailableUntil.get(endpoint) ?? 0) > Date.now()) throw new MediaApiUnavailable();
+    const backoff = canFallback ? this.apiUnavailableUntil.get(endpoint) : undefined;
+    if (backoff && backoff.until > Date.now()) throw new MediaApiUnavailable({ ...backoff.incident, backoff: true });
+    const fail = (incident: ApiIncident): never => {
+      if (canFallback) this.apiUnavailableUntil.set(endpoint, { until: Date.now() + 15_000, incident });
+      throw new MediaApiUnavailable(incident);
+    };
     const headers = { 'content-type': 'application/json', ...(this.options.mediaKey ? { 'x-api-key': this.options.mediaKey } : {}) };
+    const deadline = AbortSignal.timeout(timeout);
     let response: Response;
     try {
       response = await this.fetcher(new URL('/v1/' + endpoint, this.base), { method: 'POST', redirect: 'error',
-        signal: AbortSignal.any([AbortSignal.timeout(timeout), ...(this.shutdown ? [this.shutdown] : []), ...(cancelled ? [cancelled] : [])]),
+        signal: AbortSignal.any([deadline, ...(this.shutdown ? [this.shutdown] : []), ...(cancelled ? [cancelled] : [])]),
         headers, body: JSON.stringify(body) });
-    } catch {
+    } catch (error) {
       this.shutdown?.throwIfAborted();
       cancelled?.throwIfAborted();
-      if (canFallback) this.apiUnavailableUntil.set(endpoint, Date.now() + 15_000);
-      throw new MediaApiUnavailable();
+      return fail({ stage: endpoint, reason: deadline.aborted || (error instanceof Error && error.name === 'TimeoutError') ? 'timeout' : 'network' });
     }
     if (transientStatus(response.status)) {
       void response.body?.cancel().catch(() => {});
-      if (canFallback) this.apiUnavailableUntil.set(endpoint, Date.now() + 15_000);
-      throw new MediaApiUnavailable();
+      return fail({ stage: endpoint, reason: 'http', status: response.status });
     }
     return response;
   }
@@ -121,14 +140,14 @@ export class Media {
       if (response.status === 404) { await response.body?.cancel(); return; }
       if (!response.ok) {
         void response.body?.cancel().catch(() => {});
-        throw new Error('Media API rejected this request.');
+        throw new MediaFailure('Media API rejected this request.', { stage: endpoint, api: { stage: endpoint, reason: 'http', status: response.status } });
       }
       try { return await boundedJson(response); }
-      catch { throw new MediaApiUnavailable(); }
+      catch { throw new MediaApiUnavailable({ stage: endpoint, reason: 'response' }); }
     } catch (error) {
       this.shutdown?.throwIfAborted();
       if (error instanceof Error) throw error;
-      throw new MediaApiUnavailable();
+      throw new MediaApiUnavailable({ stage: endpoint, reason: 'response' });
     }
   }
   async candidates(query: string): Promise<{ tracks: Track[]; catalog?: CatalogTrack }> {
@@ -150,7 +169,7 @@ export class Media {
         u.pathname === '/watch' ? u.searchParams.get('v') :
           /^\/(?:shorts|embed)\/([A-Za-z0-9_-]{11})$/.exec(u.pathname)?.[1];
       if (!id || !videoId.test(id) || u.username || u.password || u.port) throw new Error('Use a YouTube track link or a song name.');
-      return this.lookupTracks('watch:' + id, async () => {
+      return this.lookupTracks('resolve', 'watch:' + id, async () => {
         const track = trackOf(await this.json('resolve', { url: 'https://www.youtube.com/watch?v=' + id }));
         return track ? [track] : [];
       }, async provider => {
@@ -160,7 +179,7 @@ export class Media {
     }
     const limit = Number.isInteger(requestedLimit) ? Math.max(1, Math.min(25, requestedLimit)) : 5;
     const key = 'search:' + limit + ':' + createHash('sha256').update(query).digest('hex');
-    return this.lookupTracks(key, async () => {
+    return this.lookupTracks('search', key, async () => {
       const result = object(await this.json('search', { q: query, limit })).results;
       return Array.isArray(result) ? result.slice(0, limit).flatMap(item => trackOf(item) ?? []) : [];
     }, async provider => (await provider.search(query, limit)).flatMap(item => localTrackOf(item) ?? []));
@@ -175,7 +194,7 @@ export class Media {
     }
     if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) throw new Error('Use a YouTube playlist link or ID.');
     const key = id;
-    return this.lookupTracks('playlist:' + id, async () => {
+    return this.lookupTracks('playlist/info', 'playlist:' + id, async () => {
       const response = object(await this.json('playlist/info', { id: key, limit: 15 }, 15_000));
       const items = response.videos ?? response.items;
       return Array.isArray(items) ? items.slice(0, 15).flatMap(t => trackOf(t) ?? []) : [];
@@ -201,8 +220,8 @@ export class Media {
     const type = response.headers.get('content-type') ?? '';
     if (!response.ok || size > sampleBytes || !response.body || /^(?:text\/|application\/(?:json|problem\+json)\b)/i.test(type)) {
       void response.body?.cancel().catch(() => {});
-      if (response.ok && size <= sampleBytes) throw new MediaApiUnavailable();
-      throw new Error('Media API did not return playable audio.');
+      if (response.ok && size <= sampleBytes) throw new MediaApiUnavailable({ stage: 'download', reason: 'response' });
+      throw new MediaFailure('Audio could not be prepared. Check the source, media API and FFmpeg.', { stage: 'download', api: { stage: 'download', reason: response.ok ? 'response' : 'http', ...(response.ok ? {} : { status: response.status }) } });
     }
     let received = 0;
     const cap = new Transform({ transform(chunk: Buffer, _encoding, next) {
@@ -216,10 +235,10 @@ export class Media {
       const code = (error as NodeJS.ErrnoException)?.code ?? '';
       if (error instanceof TypeError || error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name) ||
           code === 'ERR_STREAM_PREMATURE_CLOSE' || code.startsWith('UND_ERR_'))
-        throw new MediaApiUnavailable();
+        throw new MediaApiUnavailable({ stage: 'download', reason: 'network' });
       throw error;
     }
-    if (!received) throw new MediaApiUnavailable();
+    if (!received) throw new MediaApiUnavailable({ stage: 'download', reason: 'response' });
     return path;
   }
   async audio(track: Track, offset = 0, clip?: VoiceClip, playbackSignal?: AbortSignal): Promise<Audio> {
@@ -259,7 +278,7 @@ export class Media {
           return provider.download(track.id, !!track.video, dir, !!clip, signal);
         };
         const preferred = this.local ?? (track.youtubeBackend === 'local' ? this.fallback : undefined);
-        input = preferred ? await local(preferred) : await this.youtubeRoute(
+        input = preferred ? await this.localWithDiagnostics('download', () => local(preferred)) : await this.youtubeRoute(
           () => this.apiDownload(track, partial, !!clip, signal), local, signal);
       }
       const path = join(dir, 'audio.pcm');
@@ -307,8 +326,7 @@ export class Media {
     } catch (error) {
       await dispose().catch(() => {});
       signal?.throwIfAborted();
-      if (error instanceof Error && (error.message === 'HD playback needs more temporary disk space or a shorter video.' ||
-          error.message === 'Media API unavailable and local yt-dlp could not read this source.')) throw error;
+      if (error instanceof MediaFailure || error instanceof Error && error.message === 'HD playback needs more temporary disk space or a shorter video.') throw error;
       throw new Error(playedLocally && track.source === 'api' ?
         'Audio could not be prepared. Check local yt-dlp and FFmpeg.' :
         'Audio could not be prepared. Check the source, media API and FFmpeg.');
