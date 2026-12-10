@@ -128,4 +128,4 @@ export class Updater {
     return state + commit;
   }
 }
-export const updateCard = (state: Result, emoji?: EmojiPalette) => info('VenomMusic Next update', results[state], emoji);
+export const updateCard = (state: Result, emoji?: EmojiPalette) => info('Bot update', results[state], emoji);

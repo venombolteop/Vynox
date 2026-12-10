@@ -207,7 +207,7 @@ export class ModerationUndo {
       }
       const action = entry.action;
       if (action.kind !== 'warn' && !allowed(await tg.getChatMember({ chatId, userId: 'me' }))) {
-        return notice('PampaRobot needs permission to restrict members.');
+        return notice('The bot needs permission to restrict members.');
       }
       const member = await readTarget(tg, chat, entry.target, action.kind);
       if (this.entries.get(token) !== entry || entry.expiresAt <= this.now()) {

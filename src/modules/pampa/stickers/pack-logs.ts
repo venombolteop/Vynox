@@ -108,7 +108,7 @@ export class PackLogs {
     const detail = safe.item ? ` item=${safe.item}/${safe.total}` : ` items=${safe.total}`;
     const format = safe.format ? ` format=${safe.format}` : '';
     const code = safe.code ? ` (${safe.code})` : '';
-    if (!['complete', 'started', 'progress', 'publishing', 'publish-timeout', 'recovered'].includes(event.stage)) console.warn(`PampaRobot emoji-pack ${safe.stage}${detail}${format}${code}`);
+    if (!['complete', 'started', 'progress', 'publishing', 'publish-timeout', 'recovered'].includes(event.stage)) console.warn(`Group tools emoji-pack ${safe.stage}${detail}${format}${code}`);
     try {
       this.db.prepare('INSERT INTO sticker_pack_diagnostics(ts,stage,total,item,format,code) VALUES(?,?,?,?,?,?)')
         .run(safe.time, safe.stage, safe.total, safe.item ?? null, safe.format ?? null, safe.code ?? null);

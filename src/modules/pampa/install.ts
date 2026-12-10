@@ -98,7 +98,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
   try {
     runtimeLogs = new RuntimeLogs(resolve(rulesDir, 'bot-diagnostics.sqlite'));
     setRuntimeLogSink(runtimeLogs);
-  } catch { console.warn('PampaRobot runtime diagnostic storage unavailable.'); }
+  } catch { console.warn('Group tools runtime diagnostic storage unavailable.'); }
   const recordKarma: KarmaObserver = (chatId, voter, member, delta) => {
     rewind.record(chatId, { id: voter.id, displayName: voter.displayName },
       { id: member.id, displayName: member.displayName }, delta);
@@ -199,7 +199,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
       await sendCard(chat.id, chat.inputPeer, view, target, { silent: true });
     } catch (error) {
       reportDiagnostic('greeting-send');
-      console.warn(`PampaRobot ${kind} could not send (${source}):`,
+      console.warn(`Group tools ${kind} could not send (${source}):`,
         error instanceof Error ? error.message : 'unknown error');
     }
   };
@@ -252,7 +252,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         if (request === 'file') {
           const updater = await updateStatus()
             .catch(() => 'Could not read local updater status.');
-          const filename = 'venommusic-next-diagnostics.txt';
+          const filename = 'bot-diagnostics.txt';
           const file = diagnosticsFile(entries, updater);
           await deliverReply(target, reply => tg.sendMedia(chat.inputPeer, { type: 'document', file,
             fileName: filename, fileMime: 'text/plain' }, { ...reply, silent: true }));
@@ -373,13 +373,13 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
       switch (cmd) {
         case 'age': await send(ageView(await ageVerifier.status())); return;
         case 'signal':
-        case 'alive': await send({ title: 'VenomMusic Next is online', quote: 'Connected over MTProto.', icon: 'signal', iconEmoji: '⚡',
-          rows: [['Connection', 'MTProto'], ['This chat', group ? 'Group reply' : 'Direct message']] }); return;
+        case 'alive': await send({ title: 'Bot online', quote: 'Connected over MTProto.', icon: 'signal', iconEmoji: '⚡',
+          rows: [['Bot', { type: 'mention', userId: self.id, label: self.displayName }], ['Connection', 'MTProto'], ['This chat', group ? 'Group reply' : 'Direct message']] }); return;
         case 'stats': {
           const info = await collectSystemInfo(stateDir);
           await send(statsView(info, {
             ...state.stats(),
-            username: self?.username ?? undefined,
+            username: self.username ?? undefined, displayName: self.displayName,
             uptimeMs: Date.now() - startedAt,
             rssMb: Math.round(process.memoryUsage().rss / 1_048_576),
           }));
@@ -441,12 +441,12 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         if (guard && !guard.blocked && !guard.delete) {
           const vote = await applyKarma(tg, state, chat, message, recordKarma).catch(() => {
             reportDiagnostic('karma');
-            console.error('PampaRobot could not record a karma vote.');
+            console.error('Group tools could not record a karma vote.');
             return undefined;
           });
           if (vote) {
             await sendCard(chat.id, chat.inputPeer, vote, target, { silent: true })
-              .catch(() => { reportDiagnostic('karma-card'); console.error('PampaRobot recorded a karma vote but could not send its card.'); });
+              .catch(() => { reportDiagnostic('karma-card'); console.error('Group tools recorded a karma vote but could not send its card.'); });
           }
         }
         if (guard?.filterMedia) {
@@ -495,7 +495,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
       greetingTimers.delete(key);
       void sendGreeting(chat, kind, date, [user], {}, 'membership').catch(() => {
         reportDiagnostic('greeting');
-        console.warn('PampaRobot could not process a membership greeting');
+        console.warn('Group tools could not process a membership greeting');
       });
     }, 900);
     greetingTimers.set(key, timer);
@@ -529,7 +529,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         const result = await moments.resolve(tg, chat, query.user, query.messageId, data);
         const editMoment = (view: View) => editCard(query, view);
         const editNotice = (text: string) => editMoment(momentResult(text))
-          .catch(() => { reportDiagnostic('moment-card'); console.warn('PampaRobot could not edit a Moment approval card.'); });
+          .catch(() => { reportDiagnostic('moment-card'); console.warn('Group tools could not edit a Moment approval card.'); });
         if (result.status === 'palette') {
           const shown = await editMoment(result.view).then(() => true, () => false);
           if (!shown) moments.cancel(result.token);
@@ -565,7 +565,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
             await sendMomentSticker(tg, chat.inputPeer, art, result.threadId);
           } else {
             await tg.sendMedia(chat.inputPeer, { type: 'photo', file: art, spoiler: true,
-              fileName: result.format === 'remix' ? 'pampa-remix.png' : 'pampa-moment.png' },
+              fileName: result.format === 'remix' ? 'moment-remix.png' : 'moment-poster.png' },
             { threadId: result.threadId, silent: true });
           }
           await editNotice(`${momentThemes[result.theme].label} ${kind} posted without an author or group label.`);
@@ -592,7 +592,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
             const finished = await run(view => progress.push(view)).finally(() => progress.close());
             try { await editPack(finished.view); }
             catch (error) { if (mayReplaceEdit(error)) await replyPack(finished.view); else throw error; }
-          })().catch(() => { reportDiagnostic('pack-card'); console.warn('PampaRobot could not deliver the pack operation result.'); }).finally(() => { active--; });
+          })().catch(() => { reportDiagnostic('pack-card'); console.warn('Group tools could not deliver the pack operation result.'); }).finally(() => { active--; });
         } else {
           await publishUndoResult({ text: result.toast, view: result.view }, { answer, edit: editPack, reply: replyPack });
         }
@@ -643,7 +643,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         const info = await collectSystemInfo(stateDir);
         view = statsView(info, {
           ...state.stats(),
-          username: self?.username ?? undefined,
+          username: self.username ?? undefined, displayName: self.displayName,
           uptimeMs: Date.now() - startedAt,
           rssMb: Math.round(process.memoryUsage().rss / 1_048_576),
         });

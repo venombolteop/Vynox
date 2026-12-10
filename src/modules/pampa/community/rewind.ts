@@ -51,7 +51,7 @@ export class RewindStore {
     this.prune(utcDay(this.clock()));
     this.pruneTimer = setInterval(() => {
       try { this.prune(utcDay(this.clock())); }
-      catch { reportDiagnostic('rewind-cleanup'); console.warn('PampaRobot could not remove expired Rewind history; will retry.'); }
+      catch { reportDiagnostic('rewind-cleanup'); console.warn('Group tools could not remove expired Rewind history; will retry.'); }
     }, 60 * 60 * 1000);
     this.pruneTimer.unref();
   }
@@ -145,7 +145,7 @@ export class RewindStore {
 }
 
 type Client = Pick<TelegramClient, 'getChatMember'>;
-const notice = (summary: string): View => ({ title: 'Pampa Rewind', quote: 'Weekly group recap', featured: summary,
+const notice = (summary: string): View => ({ title: 'Rewind', quote: 'Weekly group recap', featured: summary,
   icon: 'guide', iconEmoji: '⏪' });
 
 export async function rewindCommand(tg: Client, store: RewindStore, chat: Chat, message: Message,
@@ -180,7 +180,7 @@ export async function rewindCommand(tg: Client, store: RewindStore, chat: Chat, 
 
   return {
     ...notice(boosts + dips === 0 ? 'No karma activity recorded in these seven UTC dates yet.' : `${boosts + dips} karma changes in this recap`),
-    title: share ? 'Pampa Rewind · Share' : 'Pampa Rewind',
+    title: share ? 'Rewind · Share' : 'Rewind',
     quote: period,
     columns: ['METRIC', '7-DAY TOTAL'],
     rows: [
@@ -195,7 +195,7 @@ export async function rewindCommand(tg: Client, store: RewindStore, chat: Chat, 
       ? ['No group or member names in this card. Telegram may still show its forwarding source.']
       : ['Use /rewind share for a card without group or member names.'],
     buttons: share && username && /^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(username)
-      ? [[{ label: 'Add PampaRobot', url: `https://t.me/${username}?startgroup=true`, icon: 'guide', iconEmoji: '➕', style: 'success' }]]
+      ? [[{ label: 'Add bot', url: `https://t.me/${username}?startgroup=true`, icon: 'guide', iconEmoji: '➕', style: 'success' }]]
       : undefined,
   };
 }

@@ -22,7 +22,7 @@ const pages = {
     commands: [['/pause · /resume', 'Pause or continue the track.'], ['/skip · /end', 'Skip one track or stop and clear the queue.'],
       ['/seek <m:ss>', 'Jump to a position, e.g. /seek 1:30.'], ['/voteskip', 'Three unique member votes skip the current track.'],
       ['/reconnect', 'Retry an interrupted track from its saved position.']] },
-  sources: { label: 'Sources & Lyrics', icon: 'LYRICS', description: 'What VenomMusic searches and plays.',
+  sources: { label: 'Sources & Lyrics', icon: 'LYRICS', description: 'What the bot searches and plays.',
     commands: [['/lyrics', 'Read available lyrics for the current track.'], ['YouTube', 'Play links or tracks found through your media API.'],
       ['Spotify · Apple Music · SoundCloud', 'Use track links to choose a matching YouTube result.'],
       ['JioSaavn · Resso', 'Use public metadata when available, then choose a matching result.'],
@@ -31,7 +31,7 @@ const pages = {
     commands: [['/ping', 'Check whether the bot and playback assistant are online.'],
       ['/settings', 'Show the group play mode.'], ['/playmode open | admins', 'Admins choose who can queue music.'],
       ['Voice Chat', 'Add the playback assistant to the group and let it speak.']] },
-  owner: { label: 'Owner Tools', icon: 'UPDATE', description: 'Maintains VenomMusic Next only.',
+  owner: { label: 'Owner Tools', icon: 'UPDATE', description: 'Maintains this bot only.',
     commands: [['/update', 'Queue an update when the player is idle.'],
       ['/updatestatus', 'Check the host updater and release status.'],
       ['/status', 'View detailed music and host diagnostics in the owner DM.'],
@@ -117,7 +117,7 @@ export function homeCard(ctx: MenuContext, ids: EmojiPalette, token: string) {
       '<aside><i>' + premiumIcon('MUSIC', ids) + ' I am ' + displayName(welcome.bot) +
       '. I play music in Telegram Voice Chats and help manage your groups.</i></aside>' +
       quote('Queue songs, find lyrics, moderate chats and make sticker packs.', ids, 'INFO')
-    : title('VenomMusic Next', ids, 'MUSIC') + quote('Voice Chat music · Group tools', ids);
+    : title('Music and group tools', ids, 'MUSIC') + quote('Voice Chat music · Group tools', ids);
   return introduction +
     table([
       ['Start', ctx.inGroup ? 'Open Voice Chat · ' + code('/play <song>') : 'Add the bot and assistant to your group.', 'PLAY'],

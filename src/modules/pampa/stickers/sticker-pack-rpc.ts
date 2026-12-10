@@ -174,7 +174,7 @@ async function materialize(tg: Client, peer: InputPeerLike, source: Sticker | St
       (type === 'emoji' && (w !== size || h !== size))) {
     throw new StickerPackError('The converted file does not match Telegram sticker limits.');
   }
-  const name = 'pampa-kang.' + (video ? 'webm' : 'webp');
+  const name = 'pack-item.' + (video ? 'webm' : 'webp');
   const uploaded = await tg.uploadFile({ file: data, fileName: name, fileMime: source.mime, abortSignal: AbortSignal.timeout(30_000) });
   const attributes: tl.TypeDocumentAttribute[] = [
     { _: 'documentAttributeFilename', fileName: name },
@@ -230,7 +230,7 @@ export class StickerPacks {
     const type = kind ?? inferred;
     if (!('data' in source) && type !== inferred) throw new StickerPackError('The replied sticker does not match this pack type.');
     const givenTitle = title && boundedTitle(title);
-    const display = givenTitle || boundedTitle(`${clean(owner.displayName) || 'My'} · Pampa ${type === 'emoji' ? 'Emoji' : 'Stickers'}`);
+    const display = givenTitle || boundedTitle(`${clean(owner.displayName) || 'My'} · ${type === 'emoji' ? 'Emoji' : 'Stickers'}`);
     const { slot, name } = ownerIdentity(owner, botUsername, JSON.stringify(['kang', type, givenTitle?.toLowerCase() || '']));
     return this.exclusive(slot, async () => {
       const saved = this.db.prepare('SELECT telegram_id,short_name FROM sticker_packs WHERE slot=?').get(slot) as Recorded | undefined;

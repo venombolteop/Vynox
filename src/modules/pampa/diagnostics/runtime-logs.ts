@@ -73,7 +73,7 @@ export function diagnosticEntries(runtime: Entry[], packs: readonly PackLog[]): 
 }
 
 export function diagnosticsView(entries: readonly Entry[], status: 'ok' | 'usage' | 'unavailable' = 'ok'): View {
-  const base: View = { title: 'PampaRobot logs', icon: 'guide', iconEmoji: '🧾', quote: 'Owner-only diagnostics · IST' };
+  const base: View = { title: 'Bot logs', icon: 'guide', iconEmoji: '🧾', quote: 'Owner-only diagnostics · IST' };
   if (status === 'usage') return { ...base, rows: [['Download report', '/logs file'], ['Latest events', '/logs 10 (1–15)']] };
   if (status === 'unavailable') return { ...base, featured: 'Could not read a diagnostic store.' };
   return { ...base, featured: entries.length ? undefined : 'No retained events yet.',
@@ -83,7 +83,7 @@ export function diagnosticsView(entries: readonly Entry[], status: 'ok' | 'usage
 
 export function diagnosticsFile(entries: readonly Entry[], updaterStatus: string, now = Date.now()): Buffer {
   return Buffer.from([
-    'VenomMusic Next diagnostic report',
+    'Bot diagnostic report',
     `Exported: ${formatIst(now)}`,
     'Scope: retained bot events and emoji-pack diagnostics (up to 50 each, last 7 days).',
     'No raw journal, message contents, IDs, paths, or credentials.',

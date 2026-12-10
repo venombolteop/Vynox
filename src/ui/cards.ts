@@ -1,7 +1,8 @@
 import type { Operation, PlayView } from '../playback/rooms.js';
-import { progressIcons, type EmojiPalette as Emoji, type Icon } from './emoji.js';
+import { progressIcons, type EmojiPalette as Emoji, type EmojiLookup, type Icon } from './emoji.js';
 import { escape, quote as cite, table, title, buttonRow } from './layout.js';
 
+import { displayName, type StartupIdentity } from './startup-card.js';
 import { linkedTrack, type TrackLabel } from './track-link.js';
 import { runtimeReply, timeLabel as format } from './replies.js';
 export function info(heading: string, description: string, ids: Emoji = {}) {
@@ -28,7 +29,8 @@ const buttons = (run: string, items: Button[], ids: Emoji) => buttonRow(items.ma
   text: item.text, icon: item.icon, style: item.style,
   symbol: { pause: 'Ⅱ', resume: '▶', skip: '»', stop: '■', queue: '≡', now: '♫' }[item.op], data: `vm:${run}:${item.op}`,
 })), ids);
-export function playerCard(v: PlayView, ids: Emoji = {}, queue = false) {
+export function playerCard(v: PlayView, ids: Emoji = {}, queue = false,
+  bot?: Pick<StartupIdentity, 'id' | 'displayName'>, emojiFor?: EmojiLookup) {
   const first = v.current;
   if (queue) {
     const active = first ?? v.interrupted;
@@ -52,7 +54,10 @@ export function playerCard(v: PlayView, ids: Emoji = {}, queue = false) {
   if (!first && !v.pending.length) return runtimeReply(ids, 'Voice Chat idle', 'Music · This group', 'MUSIC',
     [['Player', v.failed ? 'Stopped unexpectedly' : 'Not playing', 'STATUS'], ['Upcoming', '0', 'QUEUE']], 'Use /play to request a track.');
   if (!first) return playerCard(v, ids, true);
-  return title(v.paused ? 'Playback paused' : 'Now Playing', ids) + cite(first.video ? 'VenomMusic · Video Chat' : 'VenomMusic · Voice Chat', ids) +
+  const mode = first.video ? 'Video Chat' : 'Voice Chat';
+  const identity = bot ? '<aside><i>' + displayName(bot, emojiFor) + ' · ' + mode + '</i></aside>' :
+    cite('Music · ' + mode, ids);
+  return title(v.paused ? 'Playback paused' : 'Now Playing', ids) + identity +
     table([['Title', linkedTrack(first), 'MUSIC'], ...(first.artist ? [['Artist', escape(first.artist)] as [string, string]] : []),
       ['Requested by', `<a href="tg://user?id=${first.requestedBy}">${escape(first.label)}</a>`],
       ['Up next', v.pending[0] ? linkedTrack(v.pending[0]) : 'Queue is empty'], ...(v.loop !== 'off' ? [['Loop', escape(v.loop)] as [string, string]] : []),

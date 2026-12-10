@@ -216,8 +216,8 @@ test('startupView is a detailed boot report with a stable boot id', () => {
     },
   });
   const card = renderView(view, {});
-  assert.match(card.content, /ᴘᴀᴍᴘᴀʀᴏʙᴏᴛ ᴏɴʟɪɴᴇ/);
-  assert.match(card.content, /PMP-[A-Z0-9]{6}/);
+  assert.match(card.content, /ʙᴏᴛ ᴏɴʟɪɴᴇ/);
+  assert.match(card.content, /BOOT-[A-Z0-9]{6}/);
   assert.match(card.content, /2026-12-08 08:00 IST/);
   assert.match(card.content, /Telegram ping/);
   assert.match(card.content, /2 \/ 4 cores/);

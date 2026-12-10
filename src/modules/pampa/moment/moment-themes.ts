@@ -28,5 +28,5 @@ export const isMomentTheme = (key: string | undefined): key is MomentTheme =>
 
 export function momentWatermark(username?: string) {
   const handle = username?.replace(/^@/, '');
-  return handle && /^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(handle) ? '@' + handle : '@PampaRobot';
+  return handle && /^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(handle) ? '@' + handle : 'Moment';
 }

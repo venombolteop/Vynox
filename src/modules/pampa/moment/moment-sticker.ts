@@ -127,6 +127,6 @@ export async function sendMomentSticker(tg: Pick<TelegramClient, 'sendMedia'>, p
     throw new Error('Invalid Moment sticker payload.');
   }
   // mtcute normalizes this to documentAttributeSticker with inputStickerSetEmpty.
-  return tg.sendMedia(peer, { type: 'sticker', file: buffer, fileName: 'pampa-moment.webp',
+  return tg.sendMedia(peer, { type: 'sticker', file: buffer, fileName: 'moment.webp',
     fileMime: 'image/webp', alt: '💬' }, { threadId, silent: true });
 }

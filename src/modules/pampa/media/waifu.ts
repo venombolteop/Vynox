@@ -228,7 +228,7 @@ export class WaifuImArt {
         const response = await this.fetchImpl(waifuImGallery, {
           headers: {
             accept: 'application/json',
-            'user-agent': 'PampaRobot/0.1 (SFW image drop)',
+            'user-agent': 'VenomMusic-Next/0.1 (SFW image drop)',
           },
           signal: controller.signal,
         });
@@ -340,7 +340,7 @@ export async function fetchWaifu(type: WaifuCommand, fetchImpl: Fetcher = fetch,
       const response = await fetchImpl(endpoint, {
         headers: {
           accept: 'application/json',
-          'user-agent': 'PampaRobot/0.1 (SFW image drop)',
+          'user-agent': 'VenomMusic-Next/0.1 (SFW image drop)',
         },
         signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
       });

@@ -158,7 +158,7 @@ test('expired buttons, lost bot rights and uncertain RPCs do not repeat mutation
   advance(-300_001);
   const current = await card('mute');
   perms.set('me', regular);
-  assert.match(await press(current), /PampaRobot needs permission/);
+  assert.match(await press(current), /The bot needs permission/);
   perms.set('me', admin);
   tg.unrestrictChatMember = async () => { calls.push('unknown'); throw new Error('timeout'); };
   assert.match(await press(current), /could not be confirmed/);

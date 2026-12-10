@@ -55,7 +55,7 @@ export const helpExamples: ReadonlyMap<string, readonly [string, string]> = new 
   ['roll', ['/roll 20', 'Roll a 20-sided die.']],
   ['couple', ['/couple', 'See today’s pair in the group.']],
   ['shrug', ['/shrug', 'Send a quick text reaction.']],
-  ['hyperlink', ['/hyperlink Pampa https://t.me/PampaRobot', 'Create a button with that label and destination.']],
+  ['hyperlink', ['/hyperlink Example https://example.com', 'Create a button with that label and destination.']],
   ['kick', ['/kick', 'Reply to the target member. Unlike a ban, this allows them to rejoin.']],
   ['resetwarn', ['/resetwarn', 'Reply to a member whose warnings should be cleared.']],
   ['unpin', ['/unpin', 'Reply to the pinned message you want to unpin.']],

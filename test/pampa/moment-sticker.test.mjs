@@ -29,7 +29,7 @@ test('Moment sticker uses native mtcute media instead of a document or photo', a
   const tg = { sendMedia: async (...args) => args };
   const args = await sendMomentSticker(tg, peer, sticker, 84);
   assert.deepEqual(args, [peer,
-    { type: 'sticker', file: sticker, fileName: 'pampa-moment.webp', fileMime: 'image/webp', alt: '💬' },
+    { type: 'sticker', file: sticker, fileName: 'moment.webp', fileMime: 'image/webp', alt: '💬' },
     { threadId: 84, silent: true }]);
   await assert.rejects(sendMomentSticker(tg, peer, Buffer.from('invalid')), /Invalid Moment sticker/);
 });

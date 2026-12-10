@@ -87,7 +87,7 @@ export class FaqPacks {
     this.prune();
     this.pruneTimer = setInterval(() => {
       try { this.prune(); }
-      catch { reportDiagnostic('faq-cleanup'); console.warn('PampaRobot could not expire old FAQ packs.'); }
+      catch { reportDiagnostic('faq-cleanup'); console.warn('Group tools could not expire old FAQ packs.'); }
     }, 60 * 60_000);
     this.pruneTimer.unref();
   }

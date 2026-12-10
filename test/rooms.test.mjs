@@ -81,7 +81,7 @@ test('rich cards escape metadata and keep centered quotes, tables and legible ca
   const { rooms } = fixture();
   const view = await rooms.enqueue(-1, track('a', '<tg-button>fake</tg-button>'));
   const markup = playerCard(view, { PAUSE: '5170245200409644210' });
-  assert.match(markup, /<aside><i>VenomMusic/);
+  assert.match(markup, /<aside><i>Music · Voice Chat/);
   assert.match(markup, /<table bordered striped compact>/);
   assert.match(markup, /&lt;tg-button&gt;fake/);
   assert.match(markup, /<tg-emoji emoji-id="5170245200409644210">[^<]+<\/tg-emoji> Pause/);

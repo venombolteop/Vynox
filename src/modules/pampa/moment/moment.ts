@@ -61,7 +61,7 @@ function asQuote(chat: Chat, original: Message | null | undefined, id: number, l
 }
 
 const notice = (featured: string): View => ({
-  title: 'Pampa Moment', quote: 'Quote poster', iconEmoji: '💬', icon: 'guide', featured,
+  title: 'Moment', quote: 'Quote poster', iconEmoji: '💬', icon: 'guide', featured,
 });
 
 const topic = (message: Message) => message.replyToMessage?.threadId || 1;

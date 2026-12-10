@@ -47,7 +47,7 @@ function recordVote(state: GroupState, chat: Chat, voter: User, member: User, de
   if (score === previous) return;
   // Optional analytics must never prevent a karma change from being shown.
   try { record?.(chat.id, voter, member, delta); }
-  catch { reportDiagnostic('rewind-tally'); console.warn('PampaRobot could not record the Rewind tally.'); }
+  catch { reportDiagnostic('rewind-tally'); console.warn('Group tools could not record the Rewind tally.'); }
   const up = score > previous;
   return {
     titleHtml: `${pemoji(up ? '📈' : '📉')} ${up ? 'Karma increased' : 'Karma decreased'}`,

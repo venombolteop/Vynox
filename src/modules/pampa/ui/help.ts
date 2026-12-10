@@ -213,7 +213,7 @@ const helpPages: readonly { title: string; modules: readonly HelpModule[] }[] = 
     module('bot', 'Bot & status', '🤖',
       section('Getting started', '🤖', [
         ['/start · /grouphelp', 'Open the main menu or this guide.'],
-        ['/ping · /signal · /alive', 'Check if VenomMusic Next is online or measure Telegram latency.'],
+        ['/ping · /signal · /alive', 'Check whether the bot is online or measure Telegram latency.'],
         ['/stats', 'See server, version and storage information.'],
       ]),
       section('Deployment (owner only)', '🧰', [
@@ -402,6 +402,7 @@ export function startView(name: string, links: StartLinks, startImgUrl?: string)
 
 export type StartupSnapshot = Readonly<{
   username?: string;
+  displayName?: string;
   startedAt: Date;
   bootMs: number;
   pingMs?: number;
@@ -414,11 +415,11 @@ const bootTimestamp = (date: Date) => formatIst(date, 'minute');
 
 /** Detailed, unique card delivered to the logger group on every boot. */
 export function startupView(snapshot: StartupSnapshot): View {
-  const bootId = `PMP-${snapshot.startedAt.getTime().toString(36).slice(-6).toUpperCase()}`;
+  const bootId = `BOOT-${snapshot.startedAt.getTime().toString(36).slice(-6).toUpperCase()}`;
   const total = commandIndex.size;
   const sessionRows: [string, CardCell][] = [
     ['Status', '<b>● Online</b>'],
-    ['Bot', snapshot.username ? telegramUsername(snapshot.username) : 'PampaRobot'],
+    ['Bot', snapshot.username ? telegramUsername(snapshot.username) : escapeHtml(snapshot.displayName?.trim() || 'This bot')],
     ['Boot ID', bootId],
     ['Started', bootTimestamp(snapshot.startedAt)],
     ['Handshake', `${snapshot.bootMs} ms`],
@@ -438,7 +439,7 @@ export function startupView(snapshot: StartupSnapshot): View {
   return {
     img: snapshot.image,
     imgSpoiler: true,
-    titleHtml: smallCaps('PampaRobot online'),
+    titleHtml: smallCaps('Bot online'),
     iconEmoji: '⚡',
     quote: 'Connected to Telegram over MTProto.',
     sections: [
@@ -565,13 +566,13 @@ export function pingView(latencyMs: number, uptimeMs: number, rssMb: number): Vi
 export type BotStats = Readonly<{
   chats: number; notes: number; warnings: number; filters: number;
   approvals: number; karma: number; afk: number;
-  username?: string; uptimeMs: number; rssMb: number;
+  username?: string; displayName?: string; uptimeMs: number; rssMb: number;
 }>;
 
 /** VenomMusic-style stats: server, versions and bot overview sections. */
 export function statsView(info: SystemInfo, stats: BotStats): View {
   return {
-    titleHtml: `${pemoji('🖥')} ${smallCaps('Pampa stats')}`,
+    titleHtml: `${pemoji('🖥')} ${smallCaps('Bot stats')}`,
     quote: 'Live overview of the bot, database and server.',
     sections: [
       {
@@ -596,7 +597,8 @@ export function statsView(info: SystemInfo, stats: BotStats): View {
         rows: [
           [`${pemoji('🌐')} ${smallCaps('Node.js')}`, escapeHtml(info.nodeVersion)],
           [`${pemoji('📡')} ${smallCaps('mtcute')}`, escapeHtml(info.mtCuteVersion)],
-          [`${pemoji('🤖')} ${smallCaps('Bot')}`, stats.username ? telegramUsername(stats.username) : '—'],
+          ...(stats.displayName && stats.username ? [[`${pemoji('🔗')} ${smallCaps('Username')}`, telegramUsername(stats.username)] as [string, CardCell]] : []),
+          [`${pemoji('🤖')} ${smallCaps('Bot')}`, stats.displayName ? escapeHtml(stats.displayName) : stats.username ? telegramUsername(stats.username) : 'This bot'],
         ],
       },
       {

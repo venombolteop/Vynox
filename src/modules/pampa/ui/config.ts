@@ -73,7 +73,7 @@ export function loadConfig(env: Env) {
     ageVerify,
     supportUrl: link(['PAMPA_SUPPORT_URL']),
     channelUrl: link(['PAMPA_CHANNEL_URL']),
-    repoUrl: env.PAMPA_REPO_URL?.trim() || 'https://github.com/venombolteop/PampaRobot',
+    repoUrl: env.PAMPA_REPO_URL?.trim() || 'https://github.com/venombolteop/VenomMusic',
     ownerUrl: link(['PAMPA_OWNER_URL']),
     ...startImage,
   };

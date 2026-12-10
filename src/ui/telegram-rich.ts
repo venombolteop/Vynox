@@ -22,7 +22,7 @@ export function plainCard(content: string) {
     .replace(/<[^>]*>/g, '')
     .replace(/&(amp|quot|lt|gt|#39);/g, (_match, entity: string) =>
       ({ amp: '&', quot: '"', lt: '<', gt: '>', '#39': "'" })[entity] ?? '')
-    .trim().slice(0, 3500) || 'VenomMusic Next';
+    .trim().slice(0, 3500) || 'Bot response';
 }
 
 /** Fall back only after a definite rejection. Never resend an ambiguous mutation. */

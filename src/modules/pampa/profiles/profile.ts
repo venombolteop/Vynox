@@ -163,7 +163,7 @@ export function userProfileView(user: User, chatId: number, full?: FullUser, mem
   const native = picture?.inputPhoto;
   return {
     ...(native?._ === 'inputPhoto' ? { nativePhoto: native } : {}),
-    title: 'Telegram profile', titleLevel: 3, quote: 'Profile details visible to PampaRobot', iconEmoji: '⚡',
+    title: 'Telegram profile', titleLevel: 3, quote: 'Profile details visible to this bot', iconEmoji: '⚡',
     rows: [
       ['User ID', String(visible.id)],
       ['Profile link', { type: 'mention', userId: visible.id, label: 'Open profile' }],
@@ -185,7 +185,7 @@ export function userProfileView(user: User, chatId: number, full?: FullUser, mem
         ['Last seen', presence(visible)], ['Profile photo DC', dc],
       ] },
       ...userProfileExtras(visible, verifiedFull, member),
-      { title: 'PampaRobot moderation', iconEmoji: '📋', titleStyle: 'quote', rows: [
+      { title: 'Group moderation', iconEmoji: '📋', titleStyle: 'quote', rows: [
         ['Global ban', 'Not tracked'], ['Global ban reason', 'Not tracked'],
       ] },
     ],

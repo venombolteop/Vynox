@@ -665,7 +665,7 @@ export async function protectionCommand(tg: Client, state: GroupState, chat: Cha
       const trigger = (parts?.[2] ?? parts?.[3] ?? '').trim().toLowerCase();
       const explicit = parts?.[4]?.trim() ?? '';
       if (!trigger || trigger.length > 64 || /[\r\n]/.test(trigger)) {
-        return box('Filters', 'Save a reply that PampaRobot sends when someone uses a keyword.',
+        return box('Filters', 'Save a reply that the bot sends when someone uses a keyword.',
           [['Text', '/filter <keyword> <reply>'], ['Multiple words', '/filter "two words" <reply>'],
             ['From a reply', 'Reply to a message with /filter <keyword>.'],
             ['Media', 'Photo, video, GIF, video note, audio, voice, file, or sticker.'],
@@ -794,11 +794,11 @@ export async function protectionCommand(tg: Client, state: GroupState, chat: Cha
       }
       const botMember = await tg.getChatMember({ chatId: resolved.inputPeer, userId: 'me' }).catch(() => null);
       if (!botMember || !admin(botMember)) {
-        return box('Channel admin needed', `Add PampaRobot as an admin in @${resolved.username}.`);
+        return box('Channel admin needed', `Add the bot as an admin in @${resolved.username}.`);
       }
       const botGroupMember = await lookup(tg, chat, 'me');
       if (!hasRight(botGroupMember, 'deleteMessages')) {
-        return box('Delete messages permission needed', 'Give PampaRobot permission to delete messages in this group.');
+        return box('Delete messages permission needed', 'Give the bot permission to delete messages in this group.');
       }
       state.setSetting(chat.id, 'fsub.channel', resolved.username);
       clearSubCache(tg, chat.id);
@@ -865,7 +865,7 @@ export async function protectionCommand(tg: Client, state: GroupState, chat: Cha
       }
       if (!destination) {
         reportDiagnostic('report-link');
-        return box('Report log', 'Telegram did not verify that logger. Add PampaRobot there first and check the username or negative chat ID.');
+        return box('Report log', 'Telegram did not verify that logger. Add the bot there first and check the username or negative chat ID.');
       }
       if (destination.id === chat.id) {
         return box('Report log', 'Choose a separate group or channel for the log.');
@@ -882,8 +882,8 @@ export async function protectionCommand(tg: Client, state: GroupState, chat: Cha
       }
       const isChannel = destination.chatType === 'channel';
       if (!canLog(destination, botMember)) {
-        return box('Logger admin needed', isChannel ? 'Give PampaRobot permission to post in that channel.' :
-          'Add PampaRobot as an admin in the logger group first.');
+        return box('Logger admin needed', isChannel ? 'Give the bot permission to post in that channel.' :
+          'Add the bot as an admin in the logger group first.');
       }
       state.setSetting(chat.id, reportLogKey, String(destination.id));
       state.setSetting(chat.id, 'log.channel', null);
@@ -915,7 +915,7 @@ export async function protectionCommand(tg: Client, state: GroupState, chat: Cha
       if (!destination) return box('Report log', 'Logger access could not be verified. Check access or re-link with /setlog.');
       const bot = await loggerRole(tg, destination, 'me');
       return box('Report log', bot === undefined ? 'Logger role could not be verified. Try again shortly.' :
-        !canLog(destination, bot) ? 'The linked logger needs PampaRobot’s admin or posting permission.' :
+        !canLog(destination, bot) ? 'The linked logger needs the bot’s admin or posting permission.' :
         enabled ? 'Logger access verified; reports are on.' : 'Logger access verified. Send /reports on here to enable reports.',
       [['Destination type', destination.chatType === 'channel' ? 'Channel' : 'Group'], ['Member reports', enabled ? 'On' : 'Off']]);
     }

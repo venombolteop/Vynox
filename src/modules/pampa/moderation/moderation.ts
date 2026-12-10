@@ -106,7 +106,7 @@ export async function moderate(tg: ModClient, state: GroupState, botId: number, 
       return alert('Bot permissions needed', 'Give the bot both Restrict Members and Delete Messages.');
     }
     if (needsTelegramRights && !mayAct(botMember, right)) {
-      return alert('Bot permission', 'Give PampaRobot the matching Telegram admin permission.');
+      return alert('Bot permission', 'Give the bot the matching Telegram admin permission.');
     }
 
     const result = await replyRead;
@@ -187,14 +187,14 @@ export async function moderate(tg: ModClient, state: GroupState, botId: number, 
             (botMember?.status === 'creator' || botMember?.permissions?.[key])) rights[key] = true;
       }
       if (!Object.keys(rights).length) {
-        return alert('Bot permission', 'No Telegram admin rights can be granted by both you and PampaRobot.');
+        return alert('Bot permission', 'No Telegram admin rights can be granted by both you and the bot.');
       }
       undo?.invalidate(chat.id, target.id);
       await tg.editAdminRights({ chatId: chat.inputPeer, userId: target, rights });
       return alert('Member promoted',
         cmd === 'fullpromote'
-          ? 'Telegram granted the applicable rights both you and PampaRobot hold.'
-          : 'Standard admin rights were granted, capped by the rights both you and PampaRobot hold.', rows);
+          ? 'Telegram granted the applicable rights both you and the bot hold.'
+          : 'Standard admin rights were granted, capped by the rights both you and the bot hold.', rows);
     }
 
     if (cmd === 'invitelink') {

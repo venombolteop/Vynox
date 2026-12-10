@@ -21,7 +21,7 @@ const marks = { core: '9007199254740993', guide: '9007199254740997', signal: '90
 test('link and media settings validate strictly but stay optional', () => {
   const base = loadConfig(cfg);
   assert.equal(base.supportUrl, undefined);
-  assert.equal(base.repoUrl, 'https://github.com/venombolteop/PampaRobot');
+  assert.equal(base.repoUrl, 'https://github.com/venombolteop/VenomMusic');
   const full = loadConfig({
     ...cfg,
     PAMPA_SUPPORT_URL: 'https://t.me/pampasupport',

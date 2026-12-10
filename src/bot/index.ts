@@ -34,7 +34,7 @@ import { currentPanel } from '../ui/player-panel.js';
 import { CommandArt } from '../ui/command-art.js';
 import { TrackCovers, type TrackPhoto } from '../ui/track-cover.js';
 import { actionReceipt, botHealth, loopStatus, requestMode, voteReceipt } from '../ui/replies.js';
-import { browseCard, info, playerCard, playerTiming, searchCard } from '../ui/cards.js';
+import { browseCard, info, playerCard as renderPlayerCard, playerTiming, searchCard } from '../ui/cards.js';
 import { homeCard, helpForInput, menuCard, statusCard, type MenuContext } from '../ui/menus.js';
 import { MenuSessions } from '../modules/menu/sessions.js';
 
@@ -90,6 +90,7 @@ function checkRichReceipt(sent: Message, markup: string, isGroup: boolean) {
     }
   } catch { /* diagnostics should not change a confirmed delivery */ }
 }
+const playerCard = (view: PlayView, ids: typeof emoji, queue = false) => renderPlayerCard(view, ids, queue, me, emojiFor);
 const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, original?: number, _quick = false, strict = false) => {
   const peer = m.chat.inputPeer;
   const scope = replyScope(m);
@@ -635,7 +636,7 @@ dispatcher.onNewMessage(filters.command(['update', 'updatestatus']), m => {
   void (async () => {
     if (match[1]?.toLowerCase() === 'updatestatus') {
       const state = await updater.status(scope, revision, args);
-      if (state) await send(m, info('VenomMusic Next update', state, emoji));
+      if (state) await send(m, info('Bot update', state, emoji));
       return;
     }
     if (requestingUpdate) { await send(m, updateCard('busy', emoji)); return; }

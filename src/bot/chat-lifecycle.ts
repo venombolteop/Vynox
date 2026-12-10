@@ -56,11 +56,11 @@ export function presenceCard(event: ChatPresence, botUsername: string | undefine
   const type = ({ group: 'Group', supergroup: 'Supergroup', gigagroup: 'Gigagroup', community: 'Community', channel: 'Channel' } as Record<string, string>)[event.chat.chatType];
   // Never export private chat titles, IDs, member/actor identities or invite links.
   const name = user ? '<a href="https://t.me/' + user + '">' + escape(event.chat.title.trim().slice(0, 100) || '@' + user) + '</a>' : 'Private chat';
-  return title(label, palette, joined ? 'OK' : 'WARN') + quote('VenomMusic Next · Chat activity', palette) +
+  return title(label, palette, joined ? 'OK' : 'WARN') + quote('Bot · Chat activity', palette) +
     table([
       ['Chat', name, 'GROUP'],
       ['Type', type ?? 'Chat', 'INFO'],
-      ['Bot', bot ? '@' + bot : 'VenomMusic Next', 'BOT'],
+      ['Bot', bot ? '@' + bot : 'This bot', 'BOT'],
     ], palette) + timeQuote(event.at, palette) + (user ? buttonRow([{ text: 'Open chat', icon: 'GROUP', symbol: '↗', url: 'https://t.me/' + user }], palette) : '');
 }
 
