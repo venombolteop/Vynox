@@ -142,5 +142,15 @@ test('status shows standalone YouTube even when the Media API is not configured'
   const card = menuCard('status', { ...ctx, localYoutube: true, mediaConfigured: false }, ids, token);
   assert.match(card, /Local yt-dlp/);
   assert.doesNotMatch(card, /Local files and Telegram audio only/);
-  assert.match(menuCard('status', { ...ctx, localYoutube: true, mediaConfigured: true }, ids, token), /Media API lyrics/);
+  assert.match(menuCard('status', { ...ctx, localYoutube: true, mediaConfigured: true }, ids, token), /Configured · lyrics/);
+});
+
+test('status separates Media API selection from detected local tools without exposing paths', () => {
+  const card = menuCard('status', { ...ctx, mediaConfigured: true, localYoutube: false,
+    mediaTools: { ytDlp: true, runtimes: ['Node', 'Deno'], ffmpeg: true, aria2: false, wpc: 'detected' } }, ids, token);
+  assert.match(card, /YouTube source/);
+  assert.match(card, /Venom Media API/);
+  assert.match(card, /yt-dlp/);
+  assert.match(card, /Node · Deno/);
+  assert.match(card, /Detected · inactive/);
 });

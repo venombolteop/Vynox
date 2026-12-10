@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { Dispatcher, filters, PropagationAction } from '@mtcute/dispatcher';
 import { TelegramClient, type Chat, type Message, type User } from '@mtcute/node';
 import { config } from '../config/env.js';
+import { inspectMediaTools } from '../config/media-status.js';
 import { commandContext, isMusicGroup } from '../config/scope.js';
 import { bounded } from './time.js';
 import { ReplyAnchors, replyScope } from './reply-anchors.js';
@@ -187,12 +188,17 @@ const rooms = new Rooms(authorized ? new TelegramVoice(assistant, media, undefin
 const blindbeat = new Blindbeat(rooms, emoji);
 const menus = new MenuSessions();
 const dmStarts = new DmStartLogger(tg, cfg.scope.logDmStarts ? cfg.scope.loggerId : undefined, emoji, shutdown.signal, emojiFor);
+const mediaStatus = () => ({
+  mediaConfigured: !!cfg.mediaBase,
+  localYoutube: !!cfg.localYoutube,
+  mediaTools: inspectMediaTools(cfg.stateDir, cfg.ffmpeg, !!cfg.localYoutube?.wpc),
+});
 function menuContext(chat: Chat | User, actor: User): MenuContext {
   const inGroup = group(chat);
   const view = inGroup ? rooms.view(chat.id) : undefined;
   return { inGroup, owner: actor.id === cfg.ownerId, botUsername: me.username ?? undefined, assistantOnline: !!authorized,
     welcome: { actor, bot: me, links: cfg.welcome },
-    mediaConfigured: !!cfg.mediaBase, localYoutube: !!cfg.localYoutube, queue: view ? { upcoming: view.pending.length, playing: !!view.current,
+    ...mediaStatus(), queue: view ? { upcoming: view.pending.length, playing: !!view.current,
       paused: view.paused, interrupted: !!view.interrupted } : undefined };
 }
 async function sendMenu(m: Message, actor: User, action: 'start' | 'help' | 'status', arg: string) {
@@ -588,7 +594,7 @@ dispatcher.onNewMessage(filters.command(commandNames), m => {
   if (!scope) return;
   const quiet = () => console.warn('A command response could not be delivered.');
   if (scope === 'channel') {
-    const ctx: MenuContext = { assistantOnline: !!authorized, mediaConfigured: !!cfg.mediaBase, localYoutube: !!cfg.localYoutube, owner: false, inGroup: false };
+    const ctx: MenuContext = { assistantOnline: !!authorized, ...mediaStatus(), owner: false, inGroup: false };
     if (parsed.name === 'help') void send(m, helpForInput(emoji, ctx, parsed.args)).catch(quiet);
     else if (parsed.name === 'status' || parsed.name === 'ping') void send(m, statusCard(ctx, emoji)).catch(quiet);
     else if (isPreview(parsed.name)) void browse(m, parsed.name, parsed.args).catch(quiet);

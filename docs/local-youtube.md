@@ -30,6 +30,8 @@ sudo -u venom-next env PATH=/opt/venommusic-next-node24/bin:/usr/bin:/bin \
 
 For other systemd hosts or containers, adapt the runtime user, Node path and persistent volume. Restart your test bot if you change the backend or `settings.json`. Cookie and proxy edits take effect on the next new request.
 
+After setup, `/status` shows the selected YouTube source separately from the tools detected on the bot host. In `auto` mode a configured Media API still takes priority even if yt-dlp is installed. A detected tool is not a live YouTube or Telegram connectivity check.
+
 ## Full one-command setup
 
 On a supported Debian/Ubuntu test VPS with Node 24, Python 3.11+ and sudo access, run as the non-root bot owner:

@@ -1,3 +1,4 @@
+import type { MediaToolsStatus } from '../config/media-status.js';
 import { buttonRow, escape, quote, table, title } from './layout.js';
 import { canonicalMusicCommand, musicAliases } from '../modules/music/access.js';
 import { detailCommand, guides, isHelpCommand, requestedDetail, type DetailPage, type HelpTopic } from './music-help.js';
@@ -38,7 +39,7 @@ const pages = {
 type Topic = HelpTopic;
 export type MenuPage = Topic | DetailPage | 'home' | 'help' | 'status' | 'grouphelp';
 export type MenuContext = {
-  botUsername?: string; assistantOnline: boolean; mediaConfigured: boolean; localYoutube?: boolean; owner: boolean; inGroup: boolean;
+  botUsername?: string; assistantOnline: boolean; mediaConfigured: boolean; localYoutube?: boolean; mediaTools?: MediaToolsStatus; owner: boolean; inGroup: boolean;
   welcome?: {
     actor: Pick<StartupIdentity, 'id' | 'displayName'>;
     bot: Pick<StartupIdentity, 'id' | 'displayName'>;
@@ -77,10 +78,24 @@ export function statusCard(ctx: MenuContext, ids: EmojiPalette, token?: string) 
     ['Player', ctx.queue.playing ? (ctx.queue.paused ? 'Paused' : 'Playing') : ctx.queue.interrupted ? 'Interrupted' : 'Idle', 'PLAY'],
     ['Up next', String(ctx.queue.upcoming), 'QUEUE'],
   ] as const : [];
+  const backend = ctx.localYoutube ? 'Local yt-dlp' :
+    ctx.mediaConfigured ? 'Venom Media API' : 'Local files and Telegram audio only';
+  const api = ctx.mediaConfigured ? (ctx.localYoutube ? 'Configured · lyrics' : 'Configured · playback and lyrics') : 'Not configured';
+  const tools = ctx.mediaTools;
+  const detected = (ready: boolean) => ready ? 'Detected' : 'Not detected';
+  const wpc = tools?.wpc === 'enabled' ? 'Enabled · not live-tested' :
+    tools?.wpc === 'detected' ? 'Detected · inactive' :
+      tools?.wpc === 'setup incomplete' ? 'Enabled · setup incomplete' : 'Not detected';
+  const diagnostics = tools ? quote('Local media tools · host checks', ids, 'SOURCE') + table([
+    ['yt-dlp', detected(tools.ytDlp), 'SOURCE'],
+    ['JS runtimes', tools.runtimes.join(' · '), 'SETTINGS'],
+    ['FFmpeg', detected(tools.ffmpeg), 'SETTINGS'],
+    ['aria2c', detected(tools.aria2), 'SOURCE'],
+    ['WPC', wpc, 'SOURCE'],
+  ], ids) : '';
   return title('Music status', ids, 'STATUS') + quote('Bot and playback assistant', ids, 'BOT') +
     table([['Bot', 'Online', 'OK'], ['Assistant', ctx.assistantOnline ? 'Online' : 'Offline · local login required', ctx.assistantOnline ? 'OK' : 'WARN'],
-      ['Media sources', ctx.localYoutube ? (ctx.mediaConfigured ? 'Local yt-dlp · Media API lyrics' : 'Local yt-dlp · Telegram audio') :
-        ctx.mediaConfigured ? 'Media API configured' : 'Local files and Telegram audio only', 'SOURCE'], ...stats], ids) +
+      ['YouTube source', backend, 'SOURCE'], ['Media API', api, 'SOURCE'], ...stats], ids) + diagnostics +
     (token ? buttonRow([nav(token,'home','Home','HOME'), nav(token,'help','Help','HELP')], ids) : '');
 }
 export function homeCard(ctx: MenuContext, ids: EmojiPalette, token: string) {

@@ -1,8 +1,8 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { welcomeLinks } from './welcome-links.js';
 import { chatConfig } from './scope.js';
+import { selectYoutubeBinary, youtubeToolPaths } from './media-status.js';
 
 export function config(env = process.env) {
   const apiId = Number(env.VM_API_ID);
@@ -28,11 +28,11 @@ export function config(env = process.env) {
   if (!['auto', 'api', 'local'].includes(mediaMode)) throw new Error('VM_MEDIA_MODE must be auto, api or local.');
   if (mediaMode === 'api' && !mediaBase) throw new Error('Set VM_MEDIA_URL in API mode.');
   const stateDir = resolve(env.VM_STATE_DIR || 'state');
-  const youtube = join(stateDir, 'youtube');
-  const bundled = join(youtube, 'bin', 'yt-dlp');
-  const oldDefault = join(homedir(), '.local', 'share', 'venommusic-next', 'youtube', 'bin', 'yt-dlp');
-  const bin = existsSync(bundled) || !existsSync(oldDefault) ? bundled : oldDefault;
-  const wantsLocal = mediaMode === 'local' || (mediaMode === 'auto' && !mediaBase && existsSync(bin));
+  const tools = youtubeToolPaths(stateDir);
+  const youtube = tools.root;
+  const executable = selectYoutubeBinary(tools);
+  const bin = executable.path;
+  const wantsLocal = mediaMode === 'local' || (mediaMode === 'auto' && !mediaBase && executable.installed);
   let localYoutube;
   if (wantsLocal) {
     const settingsPath = join(youtube, 'settings.json');
@@ -62,9 +62,9 @@ export function config(env = process.env) {
     if (!Array.isArray(playerClients) || !playerClients.length || playerClients.length > 5 ||
       !playerClients.every(x => typeof x === 'string' && allowed.includes(x)))
       throw new Error('Invalid YouTube playerClients in settings.json.');
-    const runtimes = { deno: join(youtube, 'bin', 'deno'), quickjs: join(youtube, 'bin', 'qjs'), bun: join(youtube, 'bin', 'bun') };
-    const wpc = settings.wpc === true ? { bin: join(youtube, 'wpc', 'venv', 'bin', 'yt-dlp'),
-      browser: join(youtube, 'wpc', 'browser'), plugins: join(youtube, 'wpc', 'plugins'), display: '/usr/bin/xvfb-run' } : undefined;
+    const runtimes = { deno: tools.deno, quickjs: tools.quickjs, bun: tools.bun };
+    const wpc = settings.wpc === true ? { bin: tools.wpcBin,
+      browser: tools.browser, plugins: join(youtube, 'wpc', 'plugins'), display: '/usr/bin/xvfb-run' } : undefined;
     // Never silently switch a migrated proxy/cookie setup to a direct request.
     const migrateCredentials = Boolean(env.VM_YTDLP_COOKIES?.trim() || env.VM_YTDLP_PROXY?.trim());
     localYoutube = { bin, ffmpeg, fragments, maxHeight, playerClients: [...new Set<string>(playerClients)], runtimes, wpc, aria2c: settings.aria2c === false ? undefined : '/usr/bin/aria2c',
