@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile, chmod } from 'node:fs/promises';
+import { mkdtemp, mkdir, stat, readFile, rm, writeFile, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Media } from '../dist/media/provider.js';
@@ -12,16 +12,25 @@ const ffmpeg = '/usr/bin/ffmpeg';
 const env = { VM_API_ID: '1234', VM_API_HASH: 'a'.repeat(32) };
 const noApi = async () => { throw new Error('unexpected Media API call'); };
 
-test('local mode is optional; an existing configured API keeps priority in auto mode', () => {
-  assert.equal(config({ ...env, VM_MEDIA_URL: 'https://example.com', VM_YTDLP_BIN: '/opt/yt-dlp' }).localYoutube, undefined);
-  assert.equal(config({ ...env, VM_YTDLP_BIN: '/opt/yt-dlp' }).localYoutube.bin, '/opt/yt-dlp');
-  assert.equal(config({ ...env, VM_MEDIA_MODE: 'local', VM_MEDIA_URL: 'https://example.com', VM_YTDLP_BIN: '/opt/yt-dlp',
-    VM_YTDLP_PROXY: 'socks5h://localhost:1234' }).localYoutube.proxy, 'socks5h://localhost:1234');
-  assert.throws(() => config({ ...env, VM_MEDIA_MODE: 'api' }), /VM_MEDIA_URL/);
-  assert.throws(() => config({ ...env, VM_MEDIA_MODE: 'local', VM_YTDLP_PROXY: 'file:///secret' }), /Invalid VM_YTDLP_PROXY/);
-  assert.throws(() => config({ ...env, VM_MEDIA_MODE: 'local', VM_YTDLP_COOKIES: 'relative' }), /absolute/);
-  assert.throws(() => config({ ...env, VM_MEDIA_MODE: 'local', VM_YTDLP_FRAGMENTS: '16' }), /VM_YTDLP_FRAGMENTS/);
-  assert.throws(() => config({ ...env, VM_MEDIA_MODE: 'local', VM_YTDLP_ARIA2C_BIN: '/opt/not-aria2c' }), /aria2c/);
+test('local mode finds installer files automatically; existing API retains priority', async t => {
+  const state = await mkdtemp(join(tmpdir(), 'vn-youtube-config-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const localEnv = { ...env, VM_STATE_DIR: state };
+  const bin = join(state, 'youtube', 'bin', 'yt-dlp');
+  await mkdir(join(bin, '..'), { recursive: true });
+  await writeFile(bin, '', { mode: 0o700 });
+  assert.equal(config({ ...localEnv, VM_MEDIA_URL: 'https://example.com' }).localYoutube, undefined);
+  assert.equal(config(localEnv).localYoutube.bin, bin);
+  assert.equal(config(localEnv).localYoutube.maxHeight, 2160);
+  assert.equal(config(localEnv).localYoutube.cookieFile, join(state, 'youtube', 'cookies', 'cookies.txt'));
+  assert.equal(config({ ...localEnv, VM_YTDLP_PROXY: 'http://operator:secret@localhost' }).localYoutube.migrateCredentials, true);
+  assert.throws(() => config({ ...localEnv, VM_MEDIA_MODE: 'api' }), /VM_MEDIA_URL/);
+  const settings = join(state, 'youtube', 'settings.json');
+  await writeFile(settings, '{"maxHeight":4320,"aria2c":false,"fragments":2}');
+  assert.equal(config(localEnv).localYoutube.maxHeight, 4320);
+  assert.equal(config(localEnv).localYoutube.aria2c, undefined);
+  await writeFile(settings, '{"maxHeight":360}');
+  assert.throws(() => config(localEnv), /maxHeight/);
 });
 
 async function fixture(t, mediaFile) {
@@ -52,8 +61,9 @@ if (a.includes('--output')) {
 }
 test('search, canonical watch links and ordered filtered playlists work without an API', async t => {
   const { bin, cookies, capture, cookieText } = await fixture(t);
-  const proxy = 'socks5h://user:demo-secret@localhost:1234';
-  const media = new Media({ ffmpeg, localYoutube: { bin, cookies, proxy, ffmpeg } }, noApi);
+  const proxyFile = cookies + '.proxy';
+  await writeFile(proxyFile, 'socks5h://user:demo-secret@localhost:1234\n', { mode: 0o600 });
+  const media = new Media({ ffmpeg, localYoutube: { bin, cookieFile: cookies, proxyFile, ffmpeg } }, noApi);
   assert.equal((await media.candidates('music; not a shell')).tracks[0].id, id);
   const trace = JSON.parse(await readFile(capture, 'utf8'));
   assert.deepEqual(trace.a.slice(-2), ['--', 'ytsearch5:music; not a shell']);
@@ -66,8 +76,13 @@ test('search, canonical watch links and ordered filtered playlists work without 
   assert.equal((await media.playlist('https://www.youtube.com/playlist?list=PL00000000')).length, 1);
   await assert.rejects(media.search('https://evil.example/' + id), /YouTube track link/);
   assert.equal(await media.lyrics((await media.search('The Song'))[0]), undefined);
+  await writeFile(proxyFile, 'file:///not-allowed');
+  await assert.rejects(media.search('The Song'), /invalid proxy.txt URL/);
+  await writeFile(proxyFile, '');
+  await media.search('The Song');
+  assert.equal(JSON.parse(await readFile(capture, 'utf8')).proxy, null);
   await chmod(cookies, 0o644);
-  await assert.rejects(media.search('The Song'), /private regular Netscape/);
+  await assert.rejects(media.search('The Song'), /private regular file/);
 });
 
 test('local download routes audio and video into the existing FFmpeg playback output', async t => {
@@ -89,8 +104,12 @@ test('local download routes audio and video into the existing FFmpeg playback ou
     try {
       assert.ok(output.seconds >= 0.99);
       assert.equal(!!output.video, video);
+      if (output.video) {
+        assert.deepEqual([output.video.width, output.video.height], [1920, 1080]);
+        assert.equal((await stat(output.video.path)).size, 1920 * 1080 * 3 / 2 * 15);
+      }
       const { a } = JSON.parse(await readFile(capture, 'utf8'));
-      assert.equal(a[a.indexOf('--format') + 1], video ? 'b[height=360]/bv[height<=360]+ba/b[height<=360]' : 'ba/b');
+      assert.equal(a[a.indexOf('--format') + 1], video ? 'bv[height>=1080][height<=2160]+ba/b[height>=1080][height<=2160]' : 'ba/b');
       assert.equal(a[a.indexOf('--proxy') + 1], '');
       assert.equal(a[a.indexOf('--concurrent-fragments') + 1], '4');
       assert.equal(a.includes('--downloader'), false);

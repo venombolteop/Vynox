@@ -1,29 +1,40 @@
 # YouTube without the Venom Media API
 
-On a Linux x86-64 or ARM64 host, with Node.js 24, FFmpeg (including ffprobe), curl and sha256sum already installed:
+On Linux x86-64 or ARM64 with Node.js 24, run this as the same OS user that runs the bot:
 
 ```sh
 npm run setup:youtube
 ```
 
-The setup installs a checksum-pinned official yt-dlp binary (with the YouTube JS components), without sudo or a system Python install. The downloader uses the same Node.js executable as the bot. The setup is idempotent and does not edit .env or restart the service.
+If you still need FFmpeg, curl or aria2 on Debian/Ubuntu, run `npm run setup:youtube -- --deps` from a non-root account with sudo permission. Setup verifies Node, FFmpeg, ffprobe and the checksum and version of the official yt-dlp binary. It creates writable private config files without overwriting their contents. It does not edit .env, restart Telegram, or run on each bot update.
 
-- **Normal self-host:** if running and installing as the same OS user, leave `VM_MEDIA_URL` empty and `VM_MEDIA_MODE=auto`. The bot finds yt-dlp in that user's default install directory.
-- **Existing API setup:** leave the current environment alone and keep running through the API, or set `VM_MEDIA_MODE=local` to switch YouTube to yt-dlp. A configured API can still supply lyrics in local mode. An API outage doesn't silently switch network routes.
-- **Hardened systemd or a container:** use a stable absolute install path visible to the service (not under a blocked home directory or a replaceable release directory), or mount a verified binary into the container. Set `VM_YTDLP_INSTALL_DIR` during setup to install into that directory, and put the printed `VM_YTDLP_BIN` in the service environment. For example, provision a stable directory under `/opt`, install there, and make the binary readable/executable but not writable by the bot user. Restart only your test service after changing the environment.
+The bot and installer use the same persistent `VM_STATE_DIR` (default: `./state`), so you don't need to set binary, cookie, proxy, or aria2c paths in .env.
 
-## Faster downloads
-Native yt-dlp fetches up to four DASH/HLS fragments in parallel. Set `VM_YTDLP_FRAGMENTS=1` on a fragile connection or up to `6` on a host you can monitor. For video, a single 360p file is preferred when available, avoiding separate downloads and a merge.
+| Relative to `VM_STATE_DIR` | What to put there |
+| --- | --- |
+| `youtube/cookies/cookies.txt` | Optional YouTube-only Netscape cookie export. Leave blank if not needed. |
+| `youtube/proxy/proxy.txt` | Optional single HTTP(S) or SOCKS proxy URL. Percent-encode credentials. Leave blank for direct connections. |
+| `youtube/settings.json` | Default: `{"maxHeight":2160,"fragments":4,"aria2c":true}`. |
+| `youtube/bin/yt-dlp` | Installed and verified automatically. |
 
-Optional: install aria2 from your Linux package manager and set `VM_YTDLP_ARIA2C_BIN=/usr/bin/aria2c` in the bot environment. It can use up to four connections for an eligible direct HTTP(S) file. Fragmented streams, cookie/proxy downloads and hosts without an executable aria2c keep using native yt-dlp. No package or service is installed automatically for aria2c.
+Cookies and proxy files must be owned by the runtime user or otherwise readable only by that user (mode 0600). They're read at request time and never written back or sent to Telegram or GitHub. Don't share them. If migrating from `VM_YTDLP_COOKIES` or `VM_YTDLP_PROXY`, populate the files before removing those old entries. Local requests refuse to proceed while the legacy credential entries are set, so a previously proxied host does not silently go direct.
 
-This tunes download latency only in local mode. The bot still waits for media preparation and Voice Chat; YouTube, disk, conversion and network speed determine startup time. It is not a guarantee of instant playback.
+**API mode:** Keep `VM_MEDIA_MODE=auto` and `VM_MEDIA_URL` set if you're already using the Media API. Choose `VM_MEDIA_MODE=local` to use yt-dlp for YouTube; a configured API can still supply lyrics. If there's no API URL and the binary is installed, auto selects local. API playback settings and limits are unchanged.
 
-## Optional cookies and proxy
+**Managed systemd:** Use the service's actual user and state directory. For the stock managed Next unit those are `venom-next` and `/var/lib/venommusic-next`. From a checkout containing the updated script, if the managed Node 24 runtime is in its standard migration location:
 
-- `VM_YTDLP_COOKIES`: path to your own YouTube-only Netscape cookies export, outside the checkout and readable by the bot user (`chmod 600`). It is copied to a private temporary directory per subprocess and is never written back. Do not upload cookies to Telegram, GitHub, or support. Cookies act like an account login; starting without them is safer.
-- `VM_YTDLP_PROXY`: optional trusted operator-supplied HTTP(S) or SOCKS proxy, e.g. `socks5h://127.0.0.1:1080`. If authentication is needed, percent-encode credentials. Keep the environment file private. With a proxy configured, errors do not cause a retry over the direct route. These settings apply only to yt-dlp, not Telegram or API requests.
+```sh
+sudo -u venom-next env PATH=/opt/venommusic-next-node24/bin:/usr/bin:/bin \
+  VM_STATE_DIR=/var/lib/venommusic-next bash -s < scripts/setup-youtube.sh
+```
 
-Try `/play <song or YouTube watch link>`, `/vplay <short YouTube video>` and `/playlist <public YouTube playlist URL>` in a test Voice Chat with the assistant online. Local YouTube playback accepts public non-live tracks (audio up to 12 minutes, video up to 3 minutes, up to 64 MiB input, first 15 playlist items). Algorithmic Mixes, private or restricted media, and live streams aren't supported. Without an API URL, lyrics are unavailable; Telegram file playback is unaffected.
+For other systemd hosts or containers, adapt the runtime user, Node path and persistent volume. Restart your test bot if you change the backend or `settings.json`. Cookie and proxy edits take effect on the next new request.
 
-Deployments may be unable to fetch some sources because YouTube availability depends on the content, network and hosting IP. Test on the destination host before relying on it, and use content you have permission to play. See the [upstream yt-dlp EJS notes](https://github.com/yt-dlp/yt-dlp/wiki/EJS) and [cookie format FAQ](https://github.com/yt-dlp/yt-dlp/wiki/FAQ).
+## Quality and speed
+
+- Local `/vplay` selects a YouTube video at least **1080p**, up to **2160p** by default. Set `maxHeight` to `4320` to allow 8K downloads, or `1080` to keep source downloads smaller. A source below 1080p is not used. Telegram gets a **1080p, 15 fps input**; viewers' received quality depends on Telegram, bandwidth and clients. API mode is unchanged.
+- Source clips are limited to 3 minutes and 384 MiB for video, and 12 minutes and 64 MiB for audio. The current voice backend needs temporary raw frames (up to about 8.4 GB for three minutes at 1080p); the bot reserves space before writing and deletes the files after use. 2160p and 4320p fetches can make playback *slower*, so try 1080 first if startup time matters.
+- By default, native yt-dlp downloads four DASH/HLS fragments in parallel. Set `fragments` from 1 to 6. When `/usr/bin/aria2c` is installed, eligible direct files can use it. Fragmented, cookie and proxy requests stay native. An invalid or failed configured proxy does not retry over a direct network route.
+- Try `/play <song>`, `/vplay <short public HD video>`, and `/playlist <public YouTube playlist URL>` with the assistant online. The first 15 playlist entries are read. Private/restricted media, live streams and algorithmic Mixes are not supported. Without an API URL, lyrics are unavailable. Use content you have permission to play.
+
+See the [upstream yt-dlp EJS guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS) and [cookie format FAQ](https://github.com/yt-dlp/yt-dlp/wiki/FAQ).

@@ -1,6 +1,6 @@
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { welcomeLinks } from './welcome-links.js';
 import { chatConfig } from './scope.js';
 
@@ -27,28 +27,39 @@ export function config(env = process.env) {
   const mediaMode = env.VM_MEDIA_MODE?.trim() || 'auto';
   if (!['auto', 'api', 'local'].includes(mediaMode)) throw new Error('VM_MEDIA_MODE must be auto, api or local.');
   if (mediaMode === 'api' && !mediaBase) throw new Error('Set VM_MEDIA_URL in API mode.');
-  const explicitBin = env.VM_YTDLP_BIN?.trim();
-  const bin = explicitBin || join(homedir(), '.local', 'share', 'venommusic-next', 'youtube', 'bin', 'yt-dlp');
-  const wantsLocal = mediaMode === 'local' || (mediaMode === 'auto' && !mediaBase && (explicitBin || existsSync(bin)));
+  const stateDir = resolve(env.VM_STATE_DIR || 'state');
+  const youtube = join(stateDir, 'youtube');
+  const bundled = join(youtube, 'bin', 'yt-dlp');
+  const oldDefault = join(homedir(), '.local', 'share', 'venommusic-next', 'youtube', 'bin', 'yt-dlp');
+  const bin = existsSync(bundled) || !existsSync(oldDefault) ? bundled : oldDefault;
+  const wantsLocal = mediaMode === 'local' || (mediaMode === 'auto' && !mediaBase && existsSync(bin));
   let localYoutube;
   if (wantsLocal) {
-    const cookies = env.VM_YTDLP_COOKIES?.trim() || undefined;
-    const proxy = env.VM_YTDLP_PROXY?.trim() || undefined;
-    if (!isAbsolute(bin) || (cookies && !isAbsolute(cookies))) throw new Error('yt-dlp and cookie paths must be absolute.');
-    if (proxy) {
-      let url: URL;
-      try { url = new URL(proxy); } catch { throw new Error('Invalid VM_YTDLP_PROXY.'); }
-      if (!['http:', 'https:', 'socks4:', 'socks4a:', 'socks5:', 'socks5h:'].includes(url.protocol) ||
-        !url.hostname || (url.pathname && url.pathname !== '/') || url.search || url.hash ||
-        /[\s"'\\#]/u.test(proxy)) throw new Error('Invalid VM_YTDLP_PROXY.');
-    }
-    const fragmentsRaw = env.VM_YTDLP_FRAGMENTS?.trim() || '4';
-    if (!/^[1-6]$/.test(fragmentsRaw)) throw new Error('VM_YTDLP_FRAGMENTS must be an integer from 1 to 6.');
-    const aria2c = env.VM_YTDLP_ARIA2C_BIN?.trim() || undefined;
-    if (aria2c && (!isAbsolute(aria2c) || basename(aria2c) !== 'aria2c' || /[:\r\n]/.test(aria2c)))
-      throw new Error('VM_YTDLP_ARIA2C_BIN must be an absolute path to aria2c.');
-    localYoutube = { bin, cookies, proxy, ffmpeg, fragments: Number(fragmentsRaw), aria2c };
+    const settingsPath = join(youtube, 'settings.json');
+    let settings: { maxHeight?: unknown; fragments?: unknown; aria2c?: unknown } = {};
+    try {
+      if (existsSync(settingsPath)) {
+        const file = lstatSync(settingsPath);
+        if (!file.isFile() || file.size > 8192) throw new Error();
+        const raw = readFileSync(settingsPath, 'utf8');
+        if (raw.length > 8192) throw new Error();
+        settings = JSON.parse(raw);
+        if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error();
+      }
+    } catch { throw new Error('Invalid YouTube settings.json.'); }
+    const maxHeight = settings.maxHeight ?? 2160;
+    if (maxHeight !== 1080 && maxHeight !== 2160 && maxHeight !== 4320)
+      throw new Error('YouTube maxHeight must be 1080, 2160 or 4320.');
+    const fragments = settings.fragments ?? 4;
+    if (typeof fragments !== 'number' || !Number.isInteger(fragments) || fragments < 1 || fragments > 6)
+      throw new Error('YouTube fragments must be an integer from 1 to 6.');
+    if (settings.aria2c !== undefined && typeof settings.aria2c !== 'boolean')
+      throw new Error('YouTube aria2c setting must be true or false.');
+    // Never silently switch a migrated proxy/cookie setup to a direct request.
+    const migrateCredentials = Boolean(env.VM_YTDLP_COOKIES?.trim() || env.VM_YTDLP_PROXY?.trim());
+    localYoutube = { bin, ffmpeg, fragments, maxHeight, aria2c: settings.aria2c === false ? undefined : '/usr/bin/aria2c',
+      cookieFile: join(youtube, 'cookies', 'cookies.txt'), proxyFile: join(youtube, 'proxy', 'proxy.txt'), migrateCredentials };
   }
   return { apiId, apiHash, ownerId, welcome: welcomeLinks(env, ownerId), enableUpdates, autoUpdate, scope, ffmpeg, sample, emoji, emojiFile: env.VM_SMART_EMOJI_FILE?.trim(), mediaBase, localYoutube, mediaKey: env.VM_MEDIA_KEY?.trim(),
-    botToken: env.VM_BOT_TOKEN?.trim(), stateDir: resolve(env.VM_STATE_DIR || 'state') };
+    botToken: env.VM_BOT_TOKEN?.trim(), stateDir };
 }

@@ -4,18 +4,45 @@ import { access, mkdtemp, open, readdir, rm, stat, writeFile } from 'node:fs/pro
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-export type LocalYoutubeConfig = { bin: string; cookies?: string; proxy?: string; ffmpeg: string; fragments?: number; aria2c?: string };
+export type LocalYoutubeConfig = { bin: string; cookies?: string; proxy?: string; cookieFile?: string; proxyFile?: string;
+  migrateCredentials?: boolean; ffmpeg: string; fragments?: number; aria2c?: string; maxHeight?: number };
 const cap = 64 * 1024 * 1024;
 const playlistId = /^[A-Za-z0-9_-]{8,64}$/;
 const videoId = /^[A-Za-z0-9_-]{11}$/;
 const watch = (id: string) => 'https://www.youtube.com/watch?v=' + id;
 const error = (reason: string) => new Error('Local YouTube: ' + reason);
 
+async function privateText(path: string, max: number, label: string, optional: boolean) {
+  const fd = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((e: NodeJS.ErrnoException) => {
+    if (optional && e.code === 'ENOENT') return undefined;
+    throw error(label + ' cannot be opened.');
+  });
+  if (!fd) return '';
+  try {
+    const info = await fd.stat();
+    if (!info.isFile() || info.size > max || (info.mode & 0o077))
+      throw error(label + ' must be a private regular file (chmod 600).');
+    const buffer = Buffer.alloc(info.size + 1);
+    const { bytesRead } = await fd.read(buffer, 0, buffer.length, 0);
+    if (bytesRead !== info.size) throw error(label + ' changed during read. Try again.');
+    return buffer.subarray(0, bytesRead).toString('utf8');
+  } finally { await fd.close(); }
+}
+
+function validateProxy(value: string) {
+  if (!value) return;
+  let url: URL;
+  try { url = new URL(value); } catch { throw error('invalid proxy.txt URL.'); }
+  if (!['http:', 'https:', 'socks4:', 'socks4a:', 'socks5:', 'socks5h:'].includes(url.protocol) ||
+    !url.hostname || (url.pathname && url.pathname !== '/') || url.search || url.hash ||
+    /[\s"'\\#]/u.test(value)) throw error('invalid proxy.txt URL.');
+}
+
 export class LocalYoutube {
   private active = 0;
   constructor(private readonly config: LocalYoutubeConfig, private readonly shutdown?: AbortSignal) {}
 
-  private async run(args: string[], input: string, timeout: number, outer?: AbortSignal, outputDir?: string) {
+  private async run(args: string[], input: string, timeout: number, outer?: AbortSignal, outputDir?: string, fileCap = cap) {
     const signal = AbortSignal.any([AbortSignal.timeout(timeout), ...(this.shutdown ? [this.shutdown] : []), ...(outer ? [outer] : [])]);
     signal.throwIfAborted();
     if (this.active >= 4) throw error('busy. Try again shortly.');
@@ -27,28 +54,27 @@ export class LocalYoutube {
         '--js-runtimes', 'node:' + process.execPath, '--socket-timeout', '8', '--retries', '1',
         '--extractor-retries', '1', '--fragment-retries', '1', '--no-progress', '--no-color',
         '--ffmpeg-location', this.config.ffmpeg, '--proxy', ''];
-      if (this.config.proxy) {
-        // Keep proxy credentials out of process arguments and logs.
+      if (this.config.migrateCredentials) throw error('move old cookie/proxy settings to their files and remove the old environment entries.');
+      const cookiePath = this.config.cookieFile ?? this.config.cookies;
+      const cookie = cookiePath ? await privateText(cookiePath, 1024 * 1024, 'cookies.txt', !!this.config.cookieFile) : '';
+      const proxy = this.config.proxyFile ? (await privateText(this.config.proxyFile, 4096, 'proxy.txt', true)).trim() : this.config.proxy;
+      if (proxy) {
+        validateProxy(proxy);
         const cfg = join(scratch, 'proxy.conf');
-        await writeFile(cfg, '--proxy ' + JSON.stringify(this.config.proxy) + '\n', { mode: 0o600 });
+        await writeFile(cfg, '--proxy ' + JSON.stringify(proxy) + '\n', { mode: 0o600 });
         opts.splice(opts.length - 2, 2, '--config-locations', cfg);
       }
-      if (this.config.cookies) {
-        const fd = await open(this.config.cookies, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-          .catch(() => { throw error('configured cookie file cannot be opened.'); });
-        try {
-          const info = await fd.stat();
-          if (!info.isFile() || !info.size || info.size > 1024 * 1024 || (info.mode & 0o077))
-            throw error('cookie file must be a private regular Netscape file (chmod 600).');
-          const buffer = Buffer.alloc(info.size + 1);
-          const { bytesRead } = await fd.read(buffer, 0, buffer.length, 0);
-          const cookies = buffer.subarray(0, bytesRead).toString('utf8');
-          if (bytesRead !== info.size || !/^# (?:Netscape HTTP|HTTP) Cookie File\r?(?:\n|$)/.test(cookies))
-            throw error('invalid Netscape cookie file.');
-          const file = join(scratch, 'cookies.txt');
-          await writeFile(file, cookies, { mode: 0o600 });
-          opts.push('--cookies', file);
-        } finally { await fd.close(); }
+      if (cookie.trim()) {
+        if (!/^# (?:Netscape HTTP|HTTP) Cookie File\r?(?:\n|$)/.test(cookie))
+          throw error('invalid Netscape cookie file.');
+        const file = join(scratch, 'cookies.txt');
+        await writeFile(file, cookie, { mode: 0o600 });
+        opts.push('--cookies', file);
+      }
+      const aria = this.config.aria2c;
+      if (outputDir && aria && !cookie.trim() && !proxy && await access(aria, constants.X_OK).then(() => true, () => false)) {
+        opts.push('--downloader', aria, '--downloader', 'dash,m3u8:native',
+          '--downloader-args', 'aria2c:-x4 -j1 -s4 --min-split-size=1M --max-tries=2 --retry-wait=1 --connect-timeout=5 --timeout=8');
       }
       signal.throwIfAborted();
       return await new Promise<string>((resolve, reject) => {
@@ -74,7 +100,7 @@ export class LocalYoutube {
             let bytes = 0;
             for (const name of await readdir(outputDir))
               bytes += (await stat(join(outputDir, name)).catch(() => undefined))?.size ?? 0;
-            if (bytes > cap * 3) stop(error('download exceeded the temporary disk limit.'));
+            if (bytes > fileCap * 3) stop(error('download exceeded the temporary disk limit.'));
           })().catch(() => {}).finally(() => { checking = false; });
         }, 250);
         child.stdout.on('data', (chunk: Buffer) => {
@@ -122,25 +148,18 @@ export class LocalYoutube {
   async download(id: string, video: boolean, dir: string, clip: boolean, signal?: AbortSignal) {
     if (!videoId.test(id)) throw error('invalid video ID.');
     const bound = video ? 180 : 720;
-    // A single 360p download, when offered, avoids a second fetch and a merge.
-    const format = video ? 'b[height=360]/bv[height<=360]+ba/b[height<=360]' : 'ba/b';
-    const aria = this.config.aria2c;
-    // The native downloader is the only path for authenticated or explicitly proxied jobs.
-    const ariaReady = aria && !this.config.cookies && !this.config.proxy &&
-      await access(aria, constants.X_OK).then(() => true, () => false);
-    const acceleration = ariaReady ? [
-      '--downloader', aria, '--downloader', 'dash,m3u8:native',
-      '--downloader-args', 'aria2c:-x4 -j1 -s4 --min-split-size=1M --max-tries=2 --retry-wait=1 --connect-timeout=5 --timeout=8',
-    ] : [];
-    await this.run(['--no-playlist', '--no-simulate', '--max-filesize', '64M',
-      '--concurrent-fragments', String(this.config.fragments ?? 4), '--abort-on-unavailable-fragments', ...acceleration,
+    const height = this.config.maxHeight ?? 2160;
+    const format = video ? 'bv[height>=1080][height<=' + height + ']+ba/b[height>=1080][height<=' + height + ']' : 'ba/b';
+    const fileCap = (video ? 384 : 64) * 1024 * 1024;
+    await this.run(['--no-playlist', '--no-simulate', '--max-filesize', video ? '384M' : '64M',
+      '--concurrent-fragments', String(this.config.fragments ?? 4), '--abort-on-unavailable-fragments',
       '--match-filters', 'duration <= ' + bound + ' & !is_live & !was_live & availability = public',
       '--format', format, '--merge-output-format', 'mkv', '--no-mtime',
-      '--output', join(dir, 'source.%(ext)s')], watch(id), clip ? 24_000 : 85_000, signal, dir);
+      '--output', join(dir, 'source.%(ext)s')], watch(id), clip ? 24_000 : video ? 150_000 : 85_000, signal, dir, fileCap);
     const files = (await readdir(dir)).filter(name => /^source\.(?:mp4|webm|m4a|mkv|ogg|opus|aac|mp3|3gp|flac|wav)$/.test(name));
     const path = files.length === 1 ? join(dir, files[0]!) : undefined;
     const info = path ? await stat(path) : undefined;
-    if (!path || !info?.isFile() || !info.size || info.size > cap)
+    if (!path || !info?.isFile() || !info.size || info.size > fileCap)
       throw error('no playable download within the duration or size limit.');
     return path;
   }

@@ -55,7 +55,7 @@ See [`.env.example`](.env.example) for the full template. Keep tokens, login cod
 | `VM_API_ID`, `VM_API_HASH`, `VM_BOT_TOKEN` | Required for the Next bot and assistant setup. |
 | `VM_MEDIA_MODE` | `auto` (configured API first, otherwise installed yt-dlp), `api` or `local`. See [standalone YouTube setup](docs/local-youtube.md). |
 | `VM_MEDIA_URL`, `VM_MEDIA_KEY` | Optional [Venom media API](https://github.com/venombolteop/venom-media-api) for search, playback, playlists and lyrics. HTTP is loopback-only; other hosts require HTTPS. |
-| `VM_YTDLP_BIN`, `VM_YTDLP_COOKIES`, `VM_YTDLP_PROXY` | Optional local executable override, private cookies file and HTTP/SOCKS proxy. |
+| `VM_STATE_DIR` | Persistent state directory. Standalone YouTube tools, quality settings and optional credentials live in its private `youtube/` subdirectory. |
 | `VM_TEST_AUDIO`, `VM_FFMPEG` | Local smoke-test file and FFmpeg executable path. |
 | `VM_STATE_DIR`, `VM_MAX_ACTIVE_GROUPS` | Dedicated persistent state; the default simultaneous Voice Chat cap is four. `0` removes the configurable cap. |
 | `VM_SMART_EMOJI_FILE`, `VM_CLEAN_COMMANDS` | Local PampaRobot-format emoji catalogue; set cleanup to `0` to keep every command message. |

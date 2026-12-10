@@ -9,3 +9,8 @@ state/
 *.pcm
 
 smart_emoji_db.json
+
+# Secrets if a custom state directory is used
+**/youtube/cookies/cookies.txt
+**/youtube/proxy/proxy.txt
+**/youtube/bin/
