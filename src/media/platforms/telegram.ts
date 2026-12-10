@@ -26,14 +26,19 @@ export async function telegramTrack(tg: Telegram, message: Message): Promise<Tra
     artist: media.type === 'audio' ? media.performer?.slice(0, 80) : undefined, seconds: media.duration || undefined,
     telegram: { chat: message.chat.id, message: reply.id } };
 }
-export async function* downloadTelegram(tg: Telegram, track: Track, shutdown?: AbortSignal) {
+export async function* downloadTelegram(tg: Telegram, track: Track, cancelled?: AbortSignal) {
   if (track.source !== 'telegram' || !track.telegram) throw new Error('Invalid audio reference.');
+  cancelled?.throwIfAborted();
   const [original] = await bounded(tg.getMessages(track.telegram.chat, [track.telegram.message]), 8000);
+  cancelled?.throwIfAborted();
   const media = audioReply(original);
   if (!media || original?.chat.id !== track.telegram.chat || original.id !== track.telegram.message ||
       media.raw.id.toString() !== track.id) throw new Error('The original Telegram audio changed or is unavailable.');
   let bytes = 0;
-  for await (const part of tg.downloadAsIterable(media, { abortSignal: shutdown ? AbortSignal.any([shutdown, AbortSignal.timeout(45_000)]) : AbortSignal.timeout(45_000) })) {
+  const deadline = AbortSignal.timeout(45_000);
+  const signal = cancelled ? AbortSignal.any([cancelled, deadline]) : deadline;
+  for await (const part of tg.downloadAsIterable(media, { abortSignal: signal })) {
+    signal.throwIfAborted();
     bytes += part.length;
     if (bytes > MAX) throw new Error('Telegram audio exceeds the size limit.');
     yield part;

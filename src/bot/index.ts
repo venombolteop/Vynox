@@ -56,7 +56,8 @@ const tg = client('bot');
 const shutdown = new AbortController();
 const covers = new TrackCovers(tg, fetch, Date.now, shutdown.signal);
 const commandArt = new CommandArt(tg, shutdown.signal);
-const createMedia = (options: typeof cfg) => new Media(options, fetch, track => downloadTelegram(tg, track, shutdown.signal), shutdown.signal);
+const createMedia = (options: typeof cfg) => new Media(options, fetch,
+  (track, signal) => downloadTelegram(tg, track, signal), shutdown.signal);
 let media = createMedia(cfg);
 let { localYoutube, fallbackYoutube } = cfg;
 let autoMediaStage: AutoMediaStage | undefined;
@@ -318,7 +319,8 @@ const dispatcher = Dispatcher.for(tg);
 const busy = new Set<number>();
 const busyLimit = 16;
 let blindbeatLookups = 0;
-const blocked = (chatId: number) => busy.has(chatId) || busy.size >= busyLimit || rooms.previewing(chatId);
+const roomBusy = (chatId: number) => busy.has(chatId) || rooms.previewing(chatId);
+const blocked = (chatId: number) => roomBusy(chatId) || busy.size >= busyLimit;
 let requestingUpdate = false;
 const pampa = await installPampa({
   tg, dispatcher, self: me, stateDir: cfg.stateDir, owner: cfg.ownerId,
@@ -334,7 +336,7 @@ const pampa = await installPampa({
   throw new Error('Could not initialize community storage.');
 });
 const occupied = () => busy.size > 0 || rooms.occupied() || blindbeat.occupied() || pampa.occupied();
-const autoUpdate = cfg.autoUpdate && authorized && revision ? setInterval(() => {
+const autoUpdate = cfg.autoUpdate && revision ? setInterval(() => {
   if (requestingUpdate || occupied() || shutdown.signal.aborted) return;
   requestingUpdate = true;
   void updater.autoRequest(revision, () => occupied() || shutdown.signal.aborted)
@@ -517,7 +519,10 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     if (!await mayControl(tg, actor, chat, owner)) {
       await status('Playback controls', 'Only an admin or the current track requester can do that.'); return;
     }
-    if (blocked(chat.id)) { await status('Playback controls', 'A music action is already in progress.'); return; }
+    // Admission limits for new media must not block queue controls in another group.
+    if (roomBusy(chat.id) || ((name === 'seek' || name === 'reconnect') && busy.size >= busyLimit)) {
+      await status('Playback controls', 'A music action is already in progress.'); return;
+    }
     busy.add(chat.id);
     try {
       let ok = false;
@@ -886,7 +891,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
     return;
   }
   if (!await mayControl(tg, actor, chat, existing.current.requestedBy)) { await answer('Only admins or the requester can control this track.'); return; }
-  if (blocked(chat.id)) { await answer('One music action at a time.'); return; }
+  if (roomBusy(chat.id)) { await answer('One music action at a time in this group.'); return; }
   busy.add(chat.id);
   void answer();
   try {
@@ -914,7 +919,7 @@ console.log(`VenomMusic Next bot ready. Assistant: ${authorized ? 'online' : 'of
 // Both Telegram update paths reach this same managed startup. Provisioning is
 // independent of readiness and never replaces a functioning backend on failure.
 let mediaProvisionRunning = false;
-const managedSetup = revision && authorized && process.env.VM_AUTO_MEDIA_SETUP !== '0';
+const managedSetup = revision && process.env.VM_AUTO_MEDIA_SETUP !== '0';
 const provisionMedia = async () => {
   if (!managedSetup || mediaProvisionRunning || shutdown.signal.aborted || occupied()) return;
   mediaProvisionRunning = true;

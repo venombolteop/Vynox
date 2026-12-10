@@ -182,3 +182,31 @@ test('cancellation after the first attempt prevents automatic rejoining', async 
     assert.deepEqual(events, ['prepare', ['join', 1], ['stop', 1], 'dispose']);
   } finally { clearTimeout(timer); }
 });
+
+test('an EOF before the startup handshake finishes cannot leave the room stuck playing', async () => {
+  const events = [];
+  let workers = 0;
+  const bridge = new TelegramVoice({
+    getFullChat: async () => ({ id: chat, full: { call } }),
+    call: async req => {
+      if (req._ === 'phone.leaveGroupCall') events.push(req.source);
+      return { _: 'updates', updates: [{ _: 'updateGroupCallConnection', params: { data: 'answer' } }] };
+    },
+  }, { audio: async () => ({ path: '/tmp/test.pcm', seconds: 1, dispose: async () => {} }) }, () => {
+    let connection, ended;
+    const source = ++workers;
+    return {
+      onConnectionChange(fn) { connection = fn; }, onStreamEnd(fn) { ended = fn; },
+      async createCall() { return JSON.stringify({ ssrc: source }); }, async setStreamSources() {}, async stop() {},
+      async connect(key) {
+        connection(key, { kind: ConnectionKind.NORMAL, state: ConnectionState.CONNECTED });
+        ended(key, StreamType.AUDIO, StreamDevice.MICROPHONE);
+      },
+    };
+  });
+  const rooms = new Rooms(bridge);
+  await assert.rejects(rooms.enqueue(chat, { ...track, requestedBy: 42, label: 'Test' }), /automatic retry/);
+  assert.equal(rooms.view(chat).current, undefined);
+  assert.deepEqual(events, [1, 2]);
+  await rooms.close();
+});

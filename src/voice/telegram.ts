@@ -129,7 +129,13 @@ export class TelegramVoice implements VoicePort {
         }
       });
       engine.onStreamEnd((id, type, device) => {
-        if (running && id === key && type === native.audio && device === native.microphone) done(false);
+        if (id !== key || type !== native.audio || device !== native.microphone || active?.closing) return;
+        if (running) done(false);
+        else {
+          // Don't mark an already-drained source as playing; it has no later EOF to free the slot.
+          terminal = true;
+          opened.resolve(false);
+        }
       });
       active = { engine, audio, call, source: 0, joinAttempted: false, closing: false };
       this.calls.set(chat, active);

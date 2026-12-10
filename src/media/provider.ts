@@ -96,7 +96,7 @@ export class Media {
     }
   }
   constructor(private readonly options: { mediaBase?: string; mediaKey?: string; ffmpeg: string; sample?: string; localYoutube?: LocalYoutubeConfig; fallbackYoutube?: LocalYoutubeConfig },
-    private readonly fetcher = fetch, private readonly telegram?: (track: Track) => AsyncIterable<Uint8Array>, private readonly shutdown?: AbortSignal) {
+    private readonly fetcher = fetch, private readonly telegram?: (track: Track, signal?: AbortSignal) => AsyncIterable<Uint8Array>, private readonly shutdown?: AbortSignal) {
     if (options.localYoutube) this.local = new LocalYoutube(options.localYoutube, shutdown);
     if (!options.mediaBase) return;
     const url = new URL(options.mediaBase);
@@ -270,7 +270,7 @@ export class Media {
       } else if (track.source === 'telegram') {
         if (!this.telegram) throw new Error('Telegram audio is not configured.');
         input = join(dir, 'telegram-audio');
-        await pipeline(this.telegram(track), createWriteStream(input, { mode: 0o600 }), { signal });
+        await pipeline(this.telegram(track, signal), createWriteStream(input, { mode: 0o600 }), { signal });
       } else {
         const partial = join(dir, 'source');
         const local = async (provider: LocalYoutube) => {

@@ -264,10 +264,11 @@ export class Rooms {
         }).catch(() => {});
       }, offset, undefined, controller.signal);
       controller.signal.throwIfAborted();
-      r.current = typeof seconds === 'number' && seconds > 0 ? { ...track, seconds: offset + Math.ceil(seconds) } : track;
-      r.since = this.now(); r.elapsed = offset * 1000; r.paused = false; r.failed = false; r.interrupted = undefined;
-      if (paused && await this.voice.pause(id)) r.paused = true;
+      // A paused seek/reconnect must not silently resume audio if the engine refuses pause.
+      if (paused && !await this.voice.pause(id)) throw new Error('Could not restore the paused playback state.');
       controller.signal.throwIfAborted();
+      r.current = typeof seconds === 'number' && seconds > 0 ? { ...track, seconds: offset + Math.ceil(seconds) } : track;
+      r.since = this.now(); r.elapsed = offset * 1000; r.paused = paused; r.failed = false; r.interrupted = undefined;
       this.event(id, { phase, track: r.current, elapsed: offset, queue: r.pending.length, startedMs: this.now() - startedAt, loop: r.loop, previousPosition }, onRequest);
     } catch (error) {
       r.run = undefined; r.current = undefined; r.paused = false;

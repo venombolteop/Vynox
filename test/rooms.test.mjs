@@ -290,3 +290,21 @@ test('initial playback failures remain visible to the active /play observer', as
   assert.deepEqual(requests.map(e => [e.phase, e.cause, e.track.id]), [['failed', 'start-failed', 'a']]);
   await rooms.close();
 });
+
+test('a seek on a paused track never leaves a replacement stream playing if pause is rejected', async () => {
+  const { rooms, voice, events } = fixture();
+  await rooms.enqueueMany(-1, [track('a'), track('b')]);
+  await rooms.control(-1, 'pause');
+  voice.pause = async () => false;
+  await assert.rejects(rooms.seek(-1, 20, rooms.view(-1).run), /restore the paused playback state/);
+  const view = rooms.view(-1);
+  assert.equal(view.current, undefined);
+  assert.equal(view.interrupted.id, 'a');
+  assert.equal(view.elapsed, 20);
+  assert.deepEqual(view.pending.map(item => item.id), ['b']);
+  assert.deepEqual(events.map(([action]) => action), ['start', 'stop', 'start', 'stop']);
+  voice.pause = async () => true;
+  assert.equal(await rooms.reconnect(-1, view.interruption), true);
+  assert.equal(rooms.view(-1).paused, true);
+  await rooms.close();
+});

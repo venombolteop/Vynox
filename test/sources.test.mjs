@@ -62,3 +62,19 @@ test('Telegram reply playback refuses cross-chat and protected media and recheck
   await assert.rejects(Array.fromAsync(downloadTelegram(tg, t)), /changed or is unavailable/);
   await assert.rejects(telegramTrack(tg, msg), /Protected audio/);
 });
+
+test('cancelling Telegram audio stops before opening a file stream, even if lookup completed late', async () => {
+  const pending = Promise.withResolvers(), started = Promise.withResolvers();
+  const controller = new AbortController();
+  const tg = {
+    async getMessages() { started.resolve(); return pending.promise; },
+    async *downloadAsIterable() { assert.fail('cancelled playback must not open a download'); },
+  };
+  const result = assert.rejects(Array.fromAsync(downloadTelegram(tg, {
+    source: 'telegram', id: '99', telegram: { chat: -111, message: 25 },
+  }, controller.signal)), /cancelled/);
+  await started.promise;
+  controller.abort(new Error('playback cancelled'));
+  pending.resolve([]);
+  await result;
+});
