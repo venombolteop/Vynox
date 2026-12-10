@@ -23,13 +23,13 @@ import { Media } from '../media/provider.js';
 import { downloadTelegram, telegramTrack } from '../media/platforms/telegram.js';
 import { Rooms, type PlayView, type RoomEvent, type Track, type Operation, type VoicePort } from '../playback/rooms.js';
 import { TelegramVoice } from '../voice/telegram.js';
-import { isAdmin, mayControl, commandNames, parseCommand, seekSeconds, type MusicCommand } from '../modules/music/access.js';
+import { isAdmin, mayControl, parseCommand, seekSeconds, type MusicCommand } from '../modules/music/access.js';
 import { deployedRevision, markReady, ownerScope, updateCard, Updater } from '../modules/update/controller.js';
 import { DmStartLogger } from '../modules/logger/dm-start.js';
 import { PlaybackLogger } from '../modules/logger/playback.js';
 import { Settings } from '../modules/settings/store.js';
 import { currentLyrics } from '../modules/lyrics/view.js';
-import { ReplyTargetMissing, stableReply, renderPlayerUi, renderUi as render } from '../ui/telegram-rich.js';
+import { ReplyTargetMissing, rpcError, stableReply, renderPlayerUi, renderUi as render } from '../ui/telegram-rich.js';
 import { makePalette, readEmojiCatalog } from '../ui/emoji.js';
 import { currentPanel } from '../ui/player-panel.js';
 import { CommandArt } from '../ui/command-art.js';
@@ -39,7 +39,7 @@ import { browseCard, info, playerCard as renderPlayerCard, playerTiming, searchC
 import { homeCard, helpForInput, menuCard, statusCard, type MenuContext } from '../ui/menus.js';
 import { MenuSessions } from '../modules/menu/sessions.js';
 
-import { reportPlaybackFailure } from '../modules/pampa/diagnostics/runtime-logs.js';
+import { reportDiagnostic, reportPlaybackFailure } from '../modules/pampa/diagnostics/runtime-logs.js';
 import { installPampa, pampaCommands } from '../modules/pampa/install.js';
 
 process.umask(0o077);
@@ -116,6 +116,17 @@ const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, ori
   return result;
 };
 const send = async (m: Message, markup: string) => (await sendCardReply(m, markup)).sent;
+class CommandDeliveryError extends Error {
+  constructor(readonly failure: unknown) { super('Telegram command delivery did not complete.'); }
+}
+function recordCommandDeliveryFailure(error: unknown) {
+  if (error instanceof ReplyTargetMissing) reportDiagnostic('music-no-reply-target');
+  else {
+    const code = rpcError(error);
+    if (/^FLOOD_(?:PREMIUM_)?WAIT(?:_|$)|^SLOWMODE_WAIT(?:_|$)/.test(code)) reportDiagnostic('flood-wait');
+    else reportDiagnostic(code ? 'music-reply-rejected' : 'music-reply-unconfirmed');
+  }
+}
 const commandReply = (m: Message) => {
   const anchor = commandReplyAnchor(m, cfg.scope.cleanCommands,
     () => replyAnchors.cleanupBefore(m.chat.id, replyScope(m), m.id));
@@ -125,7 +136,11 @@ const commandReply = (m: Message) => {
     reply: async (markup: string, cover?: TrackPhoto, quick = false, strict = false) => {
       // When cleanup is enabled, only erase the command if every outgoing card
       // retained an independent native reply target in this same chat.
-      const result = await sendCardReply(m, markup, cover, anchor.original, quick, strict);
+      const result = await sendCardReply(m, markup, cover, anchor.original, quick, strict).catch((error: unknown) => {
+        if (!group(m.chat)) throw error;
+        recordCommandDeliveryFailure(error);
+        throw new CommandDeliveryError(error);
+      });
       const actualReply = result.sent.replyToMessage;
       if (result.sent.chat.id !== m.chat.id || result.replyTo !== anchor.original || actualReply?.origin !== 'same_chat' ||
           actualReply.id !== anchor.original) keepCommand = true;
@@ -656,12 +671,23 @@ dispatcher.onNewMessage(m => {
     void announce(m.chat.id).catch(() => console.warn('The startup log was not delivered.'));
   }
 }, -3);
-dispatcher.onNewMessage(filters.command(commandNames), m => {
-  const chat = m.chat;
-  if (m.isOutgoing) return;
-  const parsed = parseCommand(m.text, me.username ?? undefined);
+const musicHandles = [me.raw.username, ...(me.raw.usernames ?? []).filter(value => value.active).map(value => value.username)]
+  .filter((value): value is string => !!value);
+dispatcher.onNewMessage(m => {
+  if (m.isOutgoing || m.isService) return;
+  // Parse once; don't let a second parser or its self-cache discard a valid command.
+  const parsed = parseCommand(m.text, musicHandles);
   if (!parsed) return;
+  const chat = m.chat;
   const actor = chat.type === 'chat' && chat.chatType === 'channel' ? undefined : m.sender;
+  const inGroup = group(chat);
+  if (inGroup && (parsed.name === 'play' || parsed.name === 'ping')) reportDiagnostic('music-group-command');
+  if (inGroup && actor?.type === 'chat' && actor.id === chat.id && parsed.name !== 'status') {
+    reportDiagnostic('music-anonymous-sender');
+    void send(m, info('Send as yourself', 'Switch from the group identity to your personal account, then try the command again.', emoji))
+      .catch(recordCommandDeliveryFailure);
+    return;
+  }
   const scope = commandContext(chat, actor);
   if (!scope || (parsed.name === 'status' && !mayReadPrivateStatus(chat, actor, cfg.ownerId))) return;
   const quiet = () => console.warn('A command response could not be delivered.');
@@ -706,16 +732,10 @@ dispatcher.onNewMessage(filters.command(commandNames), m => {
   know(chat);
   const response = commandReply(m);
   void handle(m, chat, actor, parsed.name, parsed.args, response.reply).then(response.finish).catch((error: unknown) => {
-    if (error instanceof ReplyTargetMissing) {
-      if (Date.now() - lastRichWarning >= 90_000) {
-        lastRichWarning = Date.now();
-        console.warn('Next rich card: no live reply target.');
-      }
-      return;
-    }
-    return send(m, info('Request not completed', 'Check /now before retrying.', emoji)).catch(() => {
-      console.warn('A group command failed and its error card could not be delivered.');
-    });
+    // The send may already have reached Telegram. Don't post another card.
+    if (error instanceof CommandDeliveryError) return;
+    reportDiagnostic('music-command-failed');
+    return send(m, info('Request not completed', 'Check /now before retrying.', emoji)).catch(recordCommandDeliveryFailure);
   });
 });
 dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.test(query.dataStr ?? ''), query => { void (async () => {
@@ -879,7 +899,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
   } catch { await edit(info('Control not completed', 'Use /now to check the current stream.', emoji)).catch(() => {}); }
   finally { busy.delete(chat.id); }
 })().catch(() => console.warn('A playback button could not be processed.')); });
-dispatcher.onError(() => { console.error('A Telegram update could not be processed.'); return true; });
+dispatcher.onError(() => { reportDiagnostic('dispatcher'); console.error('A Telegram update could not be processed.'); return true; });
 let mediaSetupTimer: ReturnType<typeof setInterval> | undefined;
 if (revision && authorized) {
   // Acknowledge this exact process only after bot/assistant authorization

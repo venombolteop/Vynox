@@ -19,6 +19,12 @@ const labels = {
   'rewind-tally': 'Rewind tally could not be recorded',
   'report-link': 'Logger setup could not verify Telegram access',
   'report-route': 'Report delivery blocked: logger unavailable or permissions missing',
+  'music-group-command': 'Group /play or /ping reached the music handler',
+  'music-anonymous-sender': 'Music command used the group identity instead of a user account',
+  'music-no-reply-target': 'Music reply had no live message to reply to',
+  'music-reply-rejected': 'Telegram rejected a music command reply',
+  'music-reply-unconfirmed': 'Music command reply delivery was not confirmed',
+  'music-command-failed': 'Music command failed before it could complete',
   'report-send': 'Telegram did not confirm report logger delivery',
 } as const;
 type Event = keyof typeof labels;
@@ -48,7 +54,7 @@ export class RuntimeLogs {
       // A rate limit or failing handler can repeat rapidly; retain distinct recent events.
       const last = this.db.prepare('SELECT ts FROM bot_diagnostics WHERE event=? ORDER BY seq DESC LIMIT 1').get(event) as
         { ts: number } | undefined;
-      if (last && last.ts <= now && now - last.ts < 30_000) return;
+      if (last && last.ts <= now && now - last.ts < (event === 'music-group-command' ? 300_000 : 30_000)) return;
       this.db.prepare('INSERT INTO bot_diagnostics(ts,event) VALUES(?,?)').run(now, event);
       this.db.prepare(`DELETE FROM bot_diagnostics WHERE ts < ? OR seq NOT IN
         (SELECT seq FROM bot_diagnostics ORDER BY seq DESC LIMIT ?)`).run(now - maxAge, maxRows);

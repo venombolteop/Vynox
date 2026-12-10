@@ -22,10 +22,13 @@ export function canonicalMusicCommand(word: string): MusicCommand | undefined {
   return commands.find(command => command === name);
 }
 
-export function parseCommand(value: string | Uint8Array, username?: string) {
+export function parseCommand(value: string | Uint8Array, username?: string | readonly string[]) {
   if (typeof value !== 'string') return null;
   const m = /^\/([a-z]+)(?:@([a-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(value.trim());
-  if (!m || (m[2] && m[2].toLowerCase() !== username?.toLowerCase())) return null;
+  if (!m) return null;
+  const addressed = m[2]?.toLowerCase();
+  if (addressed && !(typeof username === 'string' ? [username] : username ?? [])
+    .some(handle => handle.toLowerCase() === addressed)) return null;
   const name = canonicalMusicCommand(m[1]!);
   if (!name) return null;
   return { name, args: m[3]?.trim() ?? '' };

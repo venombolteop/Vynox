@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Dispatcher, filters } from '@mtcute/dispatcher';
+import { Dispatcher } from '@mtcute/dispatcher';
 import { PeersIndex } from '@mtcute/core';
 import { installPampa, pampaCommands } from '../dist/modules/pampa/install.js';
 import { commandNames, musicAliases, parseCommand } from '../dist/modules/music/access.js';
@@ -53,12 +53,18 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks across d
     commandArt: { take() { return art; } },
     emojiCatalog: {'📚': {ids:['6321228382583397177']}}, updateStatus: async () => 'Not configured.' });
   t.after(() => pampa.stop());
-  dispatcher.onNewMessage(filters.command(commandNames), message => { events.push(parseCommand(message.text, 'TestBot').name); });
+  dispatcher.onNewMessage(message => {
+    const parsed = parseCommand(message.text, ['TestBot', 'SecondBotHandle']);
+    if (parsed) events.push(parsed.name);
+  });
   dispatcher.onCallbackQuery(query => query.dataStr.startsWith('vmnav:'), () => { events.push('music button'); });
   const message = (text, peerId) => dispatcher.dispatchUpdateNow({name:'new_message', data:{_peers:peers, raw:{
     _:'message', id:231, date:Math.floor(Date.now()/1000), message:text, fromId: {_: 'peerUser',userId:72}, peerId,
   }}});
   await message('/play sample', {_: 'peerChat',chatId:123});
+  assert.deepEqual(events.splice(0), ['play']);
+  await message('  /PLAY@SecondBotHandle sample', {_: 'peerChat',chatId:456});
+  await message('/play@OtherMusicBot sample', {_: 'peerChat',chatId:456});
   assert.deepEqual(events.splice(0), ['play']);
   await message('/end@TestBot', {_: 'peerChat',chatId:123});
   await message('/np', {_: 'peerChat',chatId:123});
