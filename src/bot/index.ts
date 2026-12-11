@@ -23,7 +23,8 @@ import { mediaDiagnostic, type PlaybackTrace } from '../media/failure.js';
 import { Media } from '../media/provider.js';
 import { requestSource } from '../media/platforms/catalogs.js';
 import { downloadTelegram, telegramTrack } from '../media/platforms/telegram.js';
-import { PlaybackPreparationCancelled, Rooms, type PlayView, type RoomEvent, type Track, type Operation, type VoicePort } from '../playback/rooms.js';
+import { PlaybackAdmissions, PlaybackPreparationCancelled, waitForAdmission } from '../playback/admission.js';
+import { Rooms, type PlayView, type RoomEvent, type Track, type Operation, type VoicePort } from '../playback/rooms.js';
 import { TelegramVoice } from '../voice/telegram.js';
 import { canonicalMusicCommand, isAdmin, mayControl, seekSeconds, type MusicCommand } from '../modules/music/access.js';
 import { deployedRevision, markReady, ownerScope, updateCard, Updater } from '../modules/update/controller.js';
@@ -327,6 +328,7 @@ progress.unref();
 const dispatcher = Dispatcher.for(tg);
 const groupToolCommands = new Set<string>(pampaCommands);
 const busy = new Set<number>();
+const admissions = new PlaybackAdmissions();
 const busyLimit = 16;
 let blindbeatLookups = 0;
 const roomBusy = (chatId: number) => busy.has(chatId) || rooms.previewing(chatId);
@@ -362,14 +364,14 @@ const expire = () => {
   if (selections.size >= 64) selections.delete(selections.keys().next().value!);
 };
 const trackFor = (u: User, track: Track) => ({ ...track, requestedBy: u.id, label: u.displayName.slice(0, 80) });
-const add = async (chat: number, u: User, tracks: Track[], log = false, trace?: PlaybackTrace) => {
+const add = async (chat: number, u: User, tracks: Track[], log = false, trace?: PlaybackTrace, admission?: AbortSignal) => {
   let recorded = false;
   try {
     if (absent.has(chat)) throw new Error('The bot is no longer in that group.');
     return await rooms.enqueueMany(chat, tracks.map(t => ({ ...trackFor(u, t), diagnosticTrace: trace })), log || trace ? event => {
       if (event.phase === 'failed') recorded = true;
       if (log) logPlay(event);
-    } : undefined);
+    } : undefined, admission);
   } catch (error) {
     if (trace && !recorded && !shutdown.signal.aborted && !(error instanceof PlaybackPreparationCancelled)) {
       const message = error instanceof Error ? error.message : '';
@@ -386,6 +388,8 @@ function trackPresence(event: ChatPresence | undefined) {
   if (!event || !presenceSeen.accepts(event)) return;
   if (event.kind === 'added') absent.delete(event.chat.id);
   else {
+    const ticket = admissions.get(event.chat.id);
+    if (ticket) admissions.cancel(event.chat.id, ticket);
     keepRecent(absent, event.chat.id, event.at, 512);
     panels.delete(event.chat.id);
     hints.delete(event.chat.id);
@@ -589,19 +593,34 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
   if (name === 'end' || name === 'pause' || name === 'resume' || name === 'skip') {
     if (args) { await status('Playback controls', 'Send /' + name + ' without arguments.'); return; }
     const op = name === 'end' ? 'stop' : name;
+    const ticket = op === 'stop' ? admissions.get(chat.id) : undefined;
     const preparing = op === 'stop' ? rooms.preparing(chat.id) : undefined;
     if (preparing) {
       if (!await mayControl(tg, actor, chat, preparing.requestedBy)) {
         await status('Playback controls', 'Only an admin or the requester can cancel this track.'); return;
       }
-      const cancelled = await rooms.cancelPreparation(chat.id, preparing.run);
+      const cancelled = await rooms.cancelPreparation(chat.id, preparing.run, () => {
+        if (ticket) admissions.cancel(chat.id, ticket);
+      });
       await status(cancelled ? 'Playback cancelled' : 'Playback changed',
         cancelled ? 'The pending download or Voice Chat startup was cancelled.' : 'This attempt ended already; send /end again for the current player.');
       return;
     }
     const existing = rooms.view(chat.id);
-    if (!await mayControl(tg, actor, chat, existing.current?.requestedBy ?? existing.interrupted?.requestedBy ?? -1)) {
+    const lookupOnly = ticket && !existing.current && !existing.interrupted && existing.run === undefined;
+    if (!await mayControl(tg, actor, chat, existing.current?.requestedBy ?? existing.interrupted?.requestedBy ??
+        (lookupOnly ? ticket.requestedBy : -1))) {
       await status('Playback controls', 'Only an admin or the current track requester can do that.'); return;
+    }
+    if (ticket && op === 'stop') {
+      const live = rooms.view(chat.id);
+      if (live.run !== existing.run || live.interruption !== existing.interruption) {
+        await status('Playback changed', 'Send /end again for the current player.'); return;
+      }
+      const stoppedLookup = admissions.cancel(chat.id, ticket);
+      if (lookupOnly && stoppedLookup && !live.pending.length) {
+        await status('Playback cancelled', 'The pending source lookup will not start or queue playback.'); return;
+      }
     }
     if (!await rooms.control(chat.id, op, existing.run ?? null, existing.interruption)) { await status('Playback controls', 'That action is not available now.'); return; }
     await report(actionReceipt(emoji, name, rooms.view(chat.id)));
@@ -626,6 +645,8 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
   const logThisPlay = name === 'play' && /^\/play(?:@[a-z0-9_]+)?(?:\s|$)/i.test(m.text.trim());
   const trace = playbackTrace(name === 'playlist' ? '/playlist' : name === 'search' ? '/search' :
     name === 'vplay' ? '/vplay' : '/play', requestSource(args, name === 'playlist'));
+  const ticket = name === 'search' ? undefined : admissions.begin(chat.id, actor.id);
+  if (name !== 'search' && !ticket) return;
   busy.add(chat.id);
   try {
     const note = await reply(info('Working on your request',
@@ -639,10 +660,15 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     });
     let result: Awaited<ReturnType<Media['candidates']>>;
     try {
-      result = name === 'playlist' ? { tracks: await media.playlist(args), playlist: true } :
+      result = await waitForAdmission(ticket, async () => name === 'playlist' ? { tracks: await media.playlist(args), playlist: true as const } :
         !args ? { tracks: [await telegramTrack(tg, m)] } :
-          name === 'play' ? await media.playRequest(args) : await media.candidates(args);
+          name === 'play' ? media.playRequest(args) : media.candidates(args));
+      ticket?.signal.throwIfAborted();
     } catch (error) {
+      if (error instanceof PlaybackPreparationCancelled) {
+        void show(info('Playback cancelled', 'This source will not be queued.', emoji)).catch(() => {});
+        return;
+      }
       markCommandTrace(m.raw, 'playback-failed');
       const problem = error instanceof Error ? error.message : '';
       const detail = /^(?:Use |Give |Reply to |Protected audio|Media API|Local YouTube:|Spotify did not|Apple Music did not|SoundCloud did not|JioSaavn did not|Resso did not)/.test(problem)
@@ -679,10 +705,10 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
         return;
       }
       let v: PlayView;
-      try { v = await add(chat.id, actor, result.playlist ? tracks : tracks.slice(0, 1), logThisPlay, trace); }
+      try { v = await add(chat.id, actor, result.playlist ? tracks : tracks.slice(0, 1), logThisPlay, trace, ticket?.signal); }
       catch (error) {
         if (error instanceof PlaybackPreparationCancelled) {
-          await show(info('Playback cancelled', 'The requester or an admin ended this attempt.', emoji)).catch(() => {});
+          void show(info('Playback cancelled', 'The requester or an admin ended this attempt.', emoji)).catch(() => {});
           return;
         }
         markCommandTrace(m.raw, 'playback-failed');
@@ -702,7 +728,10 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
         await editPanel(chat.id, chat.inputPeer, loading.id, playerCard(rooms.view(chat.id), emoji, true), undefined, true).catch(() => {});
       }
     }
-  } finally { busy.delete(chat.id); }
+  } finally {
+    if (ticket) admissions.finish(chat.id, ticket);
+    busy.delete(chat.id);
+  }
 }
 dispatcher.onNewMessage(m => {
   const input = readBotCommand(m.text, botHandles);
@@ -881,18 +910,22 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
     }
     const claim = mixtapes.claim(data, { chatId: chat.id, actorId: actor.id, messageId: query.messageId });
     if (!claim) { await answer('This preview expired, is busy, or belongs to another admin.'); return; }
+    const ticket = admissions.begin(chat.id, actor.id);
+    if (!ticket) { claim.finish(false); await answer('Another request is loading.'); return; }
     let applied = false;
     busy.add(chat.id);
     void answer('Checking the mix…');
     try {
-      const tracks = await resolveMixtape(claim.mix.tracks.map(track => track.id), url => media.search(url), shutdown.signal);
+      const tracks = await waitForAdmission(ticket,
+        () => resolveMixtape(claim.mix.tracks.map(track => track.id), url => media.search(url), ticket.signal));
       if (!tracks.length) { await edit(info('Mixtape unavailable', 'No tracks from this mix could be verified. Open the share code to try again.', emoji)); return; }
       if (absent.has(chat.id) || requestingUpdate || await updater.waiting() || requestingUpdate ||
           !await isAdmin(tg, actor, chat) || absent.has(chat.id) || shutdown.signal.aborted) return;
       // A failed first stream can still leave the submitted tracks in the queue.
+      ticket.signal.throwIfAborted();
       applied = true;
       const before = rooms.view(chat.id);
-      const next = await add(chat.id, actor, tracks);
+      const next = await add(chat.id, actor, tracks, false, undefined, ticket.signal);
       if (next.current && next.run !== before.run) {
         mountPanel(chat, query.messageId);
         updatePanel(chat.id, next);
@@ -901,8 +934,15 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
         const skipped = claim.mix.tracks.length - tracks.length;
         await edit(info('Mixtape queued', tracks.length + ' tracks added.' + (skipped ? ' ' + skipped + ' unavailable.' : ''), emoji));
       }
-    } catch { await edit(info('Mixtape not confirmed', 'Check /queue before trying the share code again.', emoji)).catch(() => {}); }
-    finally { claim.finish(applied); busy.delete(chat.id); }
+    } catch (error) {
+      await edit(error instanceof PlaybackPreparationCancelled
+        ? info('Mixtape cancelled', 'This attempt will not add more tracks.', emoji)
+        : info('Mixtape not confirmed', 'Check /queue before trying the share code again.', emoji)).catch(() => {});
+    } finally {
+      claim.finish(applied);
+      admissions.finish(chat.id, ticket);
+      busy.delete(chat.id);
+    }
     return;
   }
   if (data.startsWith(blindbeatCallback)) {
@@ -1062,6 +1102,7 @@ void announce().catch(() => console.warn('The startup log was not delivered.'));
 async function close() {
   if (shutdown.signal.aborted) return;
   shutdown.abort();
+  admissions.cancelAll();
   dispatcher.unbind();
   clearInterval(progress);
   clearInterval(autoUpdate);

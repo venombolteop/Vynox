@@ -407,3 +407,32 @@ test('playlist advances past known unavailable items but does not churn on a pro
   assert.deepEqual(attempted, ['removed', 'good', 'outage']);
   await rooms.close();
 });
+
+test('a queued admission cannot restart a room while its in-flight attempt is being cancelled', async () => {
+  const { rooms, voice, events } = fixture();
+  const start = voice.start;
+  voice.start = async (id, song, ended, offset, clip, signal) => {
+    if (song.id !== 'slow') return start(id, song, ended, offset, clip, signal);
+    await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  };
+  const starting = assert.rejects(rooms.enqueue(-1, track('slow')), /cancelled/);
+  await tick();
+  const next = assert.rejects(rooms.enqueue(-1, track('stale-admission')), /cancelled/);
+  const cancelled = rooms.cancelPreparation(-1, rooms.preparing(-1).run);
+  await Promise.all([starting, next, cancelled]);
+  assert.equal(rooms.view(-1).current, undefined);
+  assert.equal(events.some(e => e[2] === 'stale-admission'), false);
+  await rooms.enqueue(-1, track('fresh'));
+  assert.equal(rooms.view(-1).current.id, 'fresh');
+  await rooms.close();
+});
+
+test('a failed first track does not pin idle host updates, but a pending playlist still does', async () => {
+  const { rooms, voice } = fixture();
+  voice.start = async () => { throw new Error('offline'); };
+  await assert.rejects(rooms.enqueue(-1, track('failed')));
+  assert.equal(rooms.occupied(), false);
+  await assert.rejects(rooms.enqueueMany(-2, [track('failed'), track('waiting')]));
+  assert.equal(rooms.occupied(), true);
+  await rooms.close();
+});

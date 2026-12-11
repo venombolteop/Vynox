@@ -1,4 +1,5 @@
 import { randomInt, randomUUID } from 'node:crypto';
+import { PlaybackPreparationCancelled } from './admission.js';
 import { mediaDiagnostic, type MediaDiagnostic, type PlaybackTrace } from '../media/failure.js';
 
 export type Track = { source: 'sample' | 'api' | 'telegram'; id: string; title: string; artist?: string; seconds?: number; telegram?: { chat: number; message: number }; video?: true; youtubeBackend?: 'local' };
@@ -16,9 +17,6 @@ export type RoomEvent = {
     'call-native-failed' | 'call-muted' | 'call-retry-exhausted' | 'media-prepare-failed';
 };
 type RoomObserver = (event: RoomEvent) => void;
-export class PlaybackPreparationCancelled extends Error {
-  constructor() { super('Playback preparation was cancelled.'); }
-}
 export class VoiceStartError extends Error {
   constructor(readonly reason: Extract<NonNullable<RoomEvent['cause']>, `call-${string}`>, message: string) { super(message); }
 }
@@ -61,6 +59,7 @@ export class Rooms {
   private readonly slots = new Set<number>();
   private readonly previews = new Map<number, Preview>();
   private readonly starting = new Map<number, { controller: AbortController; run: string; requestedBy: number }>();
+  private readonly cancelling = new Map<number, string>();
   private readonly departing = new Map<number, Promise<void>>();
   private closing = false;
   constructor(private readonly voice: VoicePort, private readonly changed: (id: number, view: PlayView) => void = () => {},
@@ -94,8 +93,10 @@ export class Rooms {
     try { onRequest?.({ ...event, chatId }); } catch { /* Request logging is best effort. */ }
   }
   enqueue(id: number, track: Request) { return this.enqueueMany(id, [track]); }
-  enqueueMany(id: number, tracks: readonly Request[], onRequest?: RoomObserver) {
+  enqueueMany(id: number, tracks: readonly Request[], onRequest?: RoomObserver, admission?: AbortSignal) {
     return this.serial(id, async () => {
+      admission?.throwIfAborted();
+      if (this.cancelling.has(id)) throw new PlaybackPreparationCancelled();
       if (this.closing) throw new Error('Player is shutting down.');
       if (this.departing.has(id)) throw new Error('The bot is leaving that group.');
       if (this.previews.has(id)) throw new Error('A Blindbeat clip is preparing or playing. Try again in a moment.');
@@ -128,14 +129,16 @@ export class Rooms {
     const task = this.starting.get(id);
     return task && !task.controller.signal.aborted ? { run: task.run, requestedBy: task.requestedBy } : undefined;
   }
-  cancelPreparation(id: number, run: string): Promise<boolean> {
+  cancelPreparation(id: number, run: string, onAccepted?: () => void): Promise<boolean> {
     const task = this.starting.get(id);
     const room = this.rooms.get(id);
     if (this.closing || this.departing.has(id) || !room || room.run !== run ||
         !task || task.run !== run || task.controller.signal.aborted) return Promise.resolve(false);
     // Abort the exact current operation now, not behind its download/join.
     const interruption = room.interrupted;
+    this.cancelling.set(id, run);
     task.controller.abort(new PlaybackPreparationCancelled());
+    try { onAccepted?.(); } catch { /* Observer cannot interrupt serialized cleanup. */ }
     return this.serial(id, async () => {
       // A queued request may already have replaced this attempt. Never
       // clear a newer active/reconnecting run after authorization raced it.
@@ -146,6 +149,8 @@ export class Rooms {
         this.emit(id);
       }
       return true;
+    }).finally(() => {
+      if (this.cancelling.get(id) === run) this.cancelling.delete(id);
     });
   }
   control(id: number, op: Operation, expectedRun?: string | null, interruption?: string) {
@@ -283,7 +288,7 @@ export class Rooms {
     if (this.closing || this.departing.has(id)) throw new Error('Playback preparation was cancelled.');
     const startedAt = this.now();
     if (!this.slots.has(id) && Number.isFinite(this.maxGroups) && this.slots.size >= this.maxGroups) {
-      r.interrupted = { token: randomUUID(), track, offset, paused };
+      r.interrupted = { token: randomUUID(), track, offset, paused, ...(phase === 'started' ? { unstarted: true } : {}) };
       this.event(id, { phase: 'failed', track, elapsed: offset, queue: r.pending.length, cause: 'slots-full' }, onRequest);
       throw new Error('All playback slots are busy. Use /reconnect when a group finishes.');
     }
@@ -325,8 +330,10 @@ export class Rooms {
         r.interrupted = { token: randomUUID(), track, offset, paused, ...(phase === 'started' ? { unstarted: true } : {}) };
         r.failed = true;
       }
-      try { await this.voice.stop(id); } finally { this.slots.delete(id); }
-      throw error;
+      try { await this.voice.stop(id); }
+      catch { /* Preserve the primary failure or cancellation. */ }
+      finally { this.slots.delete(id); }
+      throw controller.signal.aborted ? controller.signal.reason : error;
     } finally {
       if (this.starting.get(id)?.controller === controller) this.starting.delete(id);
     }
@@ -387,7 +394,7 @@ export class Rooms {
     }
   }
   occupied() {
-    return this.previews.size > 0 || this.work.size > 0 || [...this.rooms.values()].some(r => !!r.current || !!r.interrupted || r.pending.length > 0);
+    return this.previews.size > 0 || this.work.size > 0 || [...this.rooms.values()].some(r => !!r.current || (!!r.interrupted && !r.interrupted.unstarted) || r.pending.length > 0);
   }
   /** Release just this chat when Telegram confirms bot membership was lost. */
   leave(id: number) {
