@@ -1,6 +1,7 @@
 /** Only enumerated outcomes cross from a media process into a Telegram log. */
 export const mediaStages = {
   search: 'Search', resolve: 'Track lookup', 'playlist/info': 'Playlist lookup', download: 'Download', lyrics: 'Lyrics',
+  metadata: 'Platform metadata', match: 'Track matching', decode: 'FFmpeg preparation', input: 'Source validation', queue: 'Queue admission',
 } as const;
 export type MediaStage = keyof typeof mediaStages;
 export const apiReasons = {
@@ -16,10 +17,32 @@ export const localReasons = {
   limits: 'No playable download within the size, duration or disk limits', unknown: 'Downloader exited without a recognized reason',
 } as const;
 export type LocalReason = keyof typeof localReasons;
-export type MediaDiagnostic = { stage: MediaStage; api?: ApiIncident; local?: LocalReason; elapsedMs?: number };
+export const stepReasons = {
+  http: 'Platform returned an HTTP error', timeout: 'Operation timed out', network: 'Network request failed',
+  metadata: 'No usable public track metadata', 'no-match': 'No matching playable tracks',
+  'invalid-input': 'Invalid or unsupported source', 'queue-rejected': 'The queue or player could not accept this request',
+  'queue-full': 'This request would exceed the 30-track queue', 'queue-busy': 'Player capacity is busy',
+  'preview-playing': 'A Blindbeat clip is preparing or playing', 'group-left': 'The bot is no longer available in the group',
+  decode: 'FFmpeg could not decode usable media', 'media-input': 'Local file or Telegram media could not be read',
+  'invalid-output': 'Decoded audio or video failed validation',
+} as const;
+export const fallbackReasons = {
+  attempted: 'Attempted; see local yt-dlp result',
+  rejection: 'Not attempted: HTTP response is not eligible for fallback',
+  disabled: 'Not attempted: no local fallback configured',
+} as const;
+export const webSearchReasons = {
+  'not-eligible': 'Not attempted after downloader rejection',
+  unavailable: 'Not available in the current configuration',
+  'no-match': 'Tried; no matching public results',
+  'not-completed': 'Tried; public search did not complete',
+} as const;
+export type MediaDiagnostic = { stage: MediaStage; api?: ApiIncident; local?: LocalReason; elapsedMs?: number;
+  webSearch?: keyof typeof webSearchReasons; reason?: keyof typeof stepReasons; status?: number; fallback?: keyof typeof fallbackReasons;
+  decoderInput?: 'Media API' | 'Local yt-dlp' | 'Telegram' | 'Local sample' };
 
 export class LocalYoutubeError extends Error {
-  constructor(message: string, readonly reason: LocalReason) { super('Local YouTube: ' + message); }
+  constructor(message: string, readonly reason: LocalReason, public webSearch?: keyof typeof webSearchReasons) { super('Local YouTube: ' + message); }
 }
 export class MediaFailure extends Error {
   constructor(message: string, readonly diagnostic: MediaDiagnostic) { super(message); }
@@ -59,6 +82,12 @@ type Detail = [label: string, value: string, role: 'SOURCE' | 'WARN' | 'CLOCK'];
 export function mediaFailureRows(media: MediaDiagnostic | undefined): Detail[] {
   if (!media || !Object.hasOwn(mediaStages, media.stage)) return [];
   const rows: Detail[] = [['Media step', mediaStages[media.stage], 'SOURCE']];
+  if (media.reason && Object.hasOwn(stepReasons, media.reason)) {
+    const status = media.reason === 'http' && Number.isInteger(media.status) && media.status! >= 400 && media.status! <= 599 ? ' ' + media.status : '';
+    rows.push(['Step outcome', stepReasons[media.reason] + status, 'WARN']);
+  }
+  if (media.decoderInput && ['Media API', 'Local yt-dlp', 'Telegram', 'Local sample'].includes(media.decoderInput))
+    rows.push(['Media received from', media.decoderInput, 'SOURCE']);
   const api = media.api;
   if (api && Object.hasOwn(apiReasons, api.reason)) {
     const status = api.reason === 'http' && Number.isInteger(api.status) && api.status! >= 400 && api.status! <= 599 ? ' ' + api.status : '';
@@ -66,7 +95,16 @@ export function mediaFailureRows(media: MediaDiagnostic | undefined): Detail[] {
   }
   if (media.local && Object.hasOwn(localReasons, media.local))
     rows.push(['Local yt-dlp', localReasons[media.local], 'WARN']);
+  if (media.fallback && Object.hasOwn(fallbackReasons, media.fallback))
+    rows.push(['Fallback', fallbackReasons[media.fallback], 'SOURCE']);
+  if (media.webSearch && Object.hasOwn(webSearchReasons, media.webSearch))
+    rows.push(['YouTube web search', webSearchReasons[media.webSearch], 'SOURCE']);
   if (typeof media.elapsedMs === 'number' && Number.isFinite(media.elapsedMs) && media.elapsedMs >= 0 && media.elapsedMs <= 600_000)
     rows.push(['Media attempts', (media.elapsedMs / 1_000).toFixed(2) + ' s', 'CLOCK']);
   return rows;
 }
+
+export const playbackCommands = ['/play', '/playlist', '/vplay', '/search'] as const;
+export const playbackSources = ['YouTube playlist', 'YouTube video', 'Keyword search', 'Telegram attachment', 'Unsupported link',
+  'Spotify', 'Apple Music', 'SoundCloud', 'JioSaavn', 'Resso'] as const;
+export type PlaybackTrace = { reference: string; command: typeof playbackCommands[number]; source: typeof playbackSources[number] };

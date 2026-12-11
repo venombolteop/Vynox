@@ -181,14 +181,14 @@ test('empty API and only unplayable yt-dlp rows trigger public web in that order
 test('rate limits never trigger a new access path and weak web matches preserve the original failure', async t => {
   const rated=await fixtureDownloader(t,"echo 'HTTP Error 429' >&2; exit 1");
   const local=new LocalYoutube({...cfg,bin:rated.bin},undefined,async () => assert.fail('rate limited'));
-  await assert.rejects(local.search('Haseen',5),{reason:'rate'});
+  await assert.rejects(local.search('Haseen',5),{reason:'rate',webSearch:'not-eligible'});
   assert.equal(await readFile(rated.marker,'utf8'),'1');
   const timed=await fixtureDownloader(t,"echo 'request timed out' >&2; exit 1");
   let called=false;
   const weak=new LocalYoutube({...cfg,bin:timed.bin},undefined,async () => {
     called=true; return reply([video(1,'Wrong result','Random')]);
   });
-  await assert.rejects(weak.search('Haseen',5),{reason:'timeout'});
+  await assert.rejects(weak.search('Haseen',5),{reason:'timeout',webSearch:'no-match'});
   assert.equal(called,true);
 });
 

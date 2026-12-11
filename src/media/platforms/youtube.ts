@@ -218,12 +218,18 @@ export class LocalYoutube {
     } catch (e) {
       this.shutdown?.throwIfAborted();
       // Don't try a new access path after an upstream denial, rate limit or private configuration error.
-      if (!(e instanceof LocalYoutubeError) || !['timeout', 'network', 'runtime', 'solver', 'data', 'unknown'].includes(e.reason)) throw e;
+      if (!(e instanceof LocalYoutubeError)) throw e;
+      if (!['timeout', 'network', 'runtime', 'solver', 'data', 'unknown'].includes(e.reason)) {
+        e.webSearch = 'not-eligible';
+        throw e;
+      }
       failure = e;
     }
+    if (failure) failure.webSearch = 'unavailable';
     if (await this.canUsePublicSearch()) {
       const matches = await this.publicSearch!.search(query, limit);
       if (matches?.length) return matches;
+      if (failure) failure.webSearch = matches ? 'no-match' : 'not-completed';
       // Only a completed guest lookup without good matches can trigger a signed-in lookup.
       // A failed, redirected, denied or rate-limited request is not retried with cookies.
       if (ownerPreview && matches && await this.canUsePublicSearch()) {

@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
-import { mediaFailureRows, playbackFailureReasons, type MediaDiagnostic } from '../../../media/failure.js';
+import { mediaFailureRows, playbackCommands, playbackSources, playbackFailureReasons, type MediaDiagnostic, type PlaybackTrace } from '../../../media/failure.js';
+import { randomBytes } from 'node:crypto';
 import { formatIst } from '../../../ui/clock.js';
 import { DatabaseSync } from 'node:sqlite';
 import type { View } from '../ui/cards.js';
@@ -29,7 +30,11 @@ const labels = {
 } as const;
 type Event = keyof typeof labels;
 type RuntimeEntry = { time: number; event: Event };
-type PlaybackFailure = { cause?: keyof typeof playbackFailureReasons; media?: MediaDiagnostic; reference?: string };
+export function playbackTrace(command: PlaybackTrace['command'], source: PlaybackTrace['source']): PlaybackTrace {
+  return { command, source, reference: 'VM-' + randomBytes(5).toString('hex').toUpperCase() };
+}
+type PlaybackFailure = { cause?: keyof typeof playbackFailureReasons; media?: MediaDiagnostic; reference?: string;
+  trace?: PlaybackTrace; startedMs?: number };
 type Entry = { time: number; text: string; section?: 'playback' };
 const maxRows = 50;
 const maxAge = 7 * 86_400_000;
@@ -64,9 +69,16 @@ export class RuntimeLogs {
     if (!validTime(now)) return;
     const reason = failure.cause && Object.hasOwn(playbackFailureReasons, failure.cause)
       ? playbackFailureReasons[failure.cause] : 'Playback request failed';
-    const reference = failure.reference && /^VM-[A-F0-9]{10}$/.test(failure.reference) ? failure.reference : undefined;
+    const candidate = failure.trace?.reference ?? failure.reference;
+    const reference = candidate && /^VM-[A-F0-9]{10}$/.test(candidate) ? candidate : undefined;
+    const trace = failure.trace;
+    const startedMs = failure.startedMs;
     const detail = ['Playback failed: ' + reason,
+      ...(trace && playbackCommands.includes(trace.command) ? ['Command: ' + trace.command] : []),
+      ...(trace && playbackSources.includes(trace.source) ? ['Input platform: ' + trace.source] : []),
       ...mediaFailureRows(failure.media).map(([label, value]) => label + ': ' + value),
+      ...(typeof startedMs === 'number' && Number.isFinite(startedMs) && startedMs >= 0 && startedMs <= 600_000
+        ? ['Startup elapsed: ' + (startedMs / 1000).toFixed(2) + ' s'] : []),
       ...(reference ? ['Ref: ' + reference] : []),
     ].join(' · ');
     try {
@@ -125,7 +137,11 @@ export function diagnosticsFile(entries: readonly Entry[], updaterStatus: string
     'No raw journal, message contents, Telegram IDs, paths, or credentials.',
     '', 'LATEST UPDATER STATUS', updaterStatus,
     '', 'PLAYBACK FAILURES (newest first, IST)',
-    ...(playback.length ? lines(playback) : ['No retained playback failures.']),
+    ...(playback.length ? playback.map((row, index) => {
+      const [headline, ...details] = row.text.split(/ · (?=[^:·\n]{1,35}: )/);
+      return [String(index + 1) + '. ' + formatIst(row.time) + '  ' + headline,
+        ...details.map(detail => '   ' + detail)].join('\n');
+    }).join('\n\n').split('\n') : ['No retained playback failures.']),
     '', 'OTHER EVENTS (newest first, IST)',
     ...(other.length ? lines(other) : ['No other retained events.']),
     '',

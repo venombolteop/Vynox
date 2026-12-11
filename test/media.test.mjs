@@ -84,3 +84,15 @@ test('playRequest routes playlist URLs as a batch but watch URLs with list conte
   await assert.rejects(m.playRequest('https://www.youtube.com.evil.example/playlist?list=PlaylistTestID'), /YouTube track link/);
   assert.deepEqual(seen.map(([path]) => path), ['/v1/playlist/info', '/v1/resolve']);
 });
+
+test('download rejection and FFmpeg failure report different stages without upstream body text', async () => {
+  const track = { source: 'api', id: 'abcdefghijk', title: 'Fixture' };
+  const rejection = new Media({ mediaBase: 'https://media.example', ffmpeg: '/usr/bin/ffmpeg', fallbackYoutube: {} },
+    async () => new Response('SENSITIVE BODY', { status: 400 }));
+  await assert.rejects(rejection.audio(track), e => e.diagnostic?.stage === 'download' &&
+    e.diagnostic.api?.status === 400 && e.diagnostic.fallback === 'rejection' && !e.message.includes('SENSITIVE'));
+  const invalidAudio = new Media({ mediaBase: 'https://media.example', ffmpeg: '/usr/bin/ffmpeg' },
+    async () => new Response('not audio', { headers: { 'content-type': 'application/octet-stream' } }));
+  await assert.rejects(invalidAudio.audio(track), e => e.diagnostic?.stage === 'decode' &&
+    e.diagnostic.decoderInput === 'Media API' && e.diagnostic.reason === 'decode');
+});

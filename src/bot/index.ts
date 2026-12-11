@@ -18,8 +18,9 @@ import { Mixtapes, mixCard, parseMixCode } from '../modules/mixtape/mixtape.js';
 import { commandReplyAnchor, cleanHandledCommand } from './command-cleanup.js';
 import { startupAnnouncer } from './startup.js';
 import { PresenceDedupe, presenceFromMember, presenceFromMessage, type ChatPresence } from './chat-lifecycle.js';
-import { mediaDiagnostic } from '../media/failure.js';
+import { mediaDiagnostic, type PlaybackTrace } from '../media/failure.js';
 import { Media } from '../media/provider.js';
+import { requestSource } from '../media/platforms/catalogs.js';
 import { downloadTelegram, telegramTrack } from '../media/platforms/telegram.js';
 import { Rooms, type PlayView, type RoomEvent, type Track, type Operation, type VoicePort } from '../playback/rooms.js';
 import { TelegramVoice } from '../voice/telegram.js';
@@ -40,7 +41,7 @@ import { browseCard, info, playerCard as renderPlayerCard, playerTiming, searchC
 import { homeCard, helpForInput, menuCard, statusCard, type MenuContext } from '../ui/menus.js';
 import { MenuSessions } from '../modules/menu/sessions.js';
 
-import { reportDiagnostic, reportPlaybackFailure } from '../modules/pampa/diagnostics/runtime-logs.js';
+import { playbackTrace, reportDiagnostic, reportPlaybackFailure } from '../modules/pampa/diagnostics/runtime-logs.js';
 import { installPampa, pampaCommands } from '../modules/pampa/install.js';
 
 process.umask(0o077);
@@ -255,9 +256,6 @@ const playbackLogger = new PlaybackLogger({
   tg, stateDir: cfg.stateDir, ownerId: cfg.ownerId, destination: cfg.scope.loggerId, emoji, signal: shutdown.signal, covers,
 });
 const logPlay: (event: RoomEvent) => void = event => {
-  if (event.phase === 'failed') reportPlaybackFailure({
-    cause: event.cause, media: event.media, reference: playbackLogger.reference(event.chatId),
-  });
   void playbackLogger.log(event).catch(() => console.warn('A /play log was not delivered.'));
 };
 const unavailable: VoicePort = {
@@ -270,6 +268,9 @@ const mixtapes = (() => {
 })();
 const rooms = new Rooms(authorized ? new TelegramVoice(assistant, { audio: (...args) => media.audio(...args) }, undefined, id => hints.get(id)) : unavailable,
   updatePanel, undefined, cfg.scope.max, event => {
+    const trace = event.track?.diagnosticTrace;
+    if ((event.phase === 'failed' || event.phase === 'interrupted') && trace)
+      reportPlaybackFailure({ trace, cause: event.cause, media: event.media, startedMs: event.startedMs });
     try { mixtapes.observe(event); }
     catch { console.warn('Mixtape could not store a playback event.'); }
   });
@@ -347,16 +348,32 @@ const autoUpdate = cfg.autoUpdate && revision ? setInterval(() => {
     .finally(() => { requestingUpdate = false; });
 }, 60_000) : undefined;
 autoUpdate?.unref();
-type Selection = { group: number; actor: number; messageId?: number; tracks: Track[]; expires: number; logPlay?: boolean };
+type Selection = { group: number; actor: number; messageId?: number; tracks: Track[]; expires: number; logPlay?: boolean; trace: PlaybackTrace };
 const selections = new Map<string, Selection>();
 const expire = () => {
   for (const [key, value] of selections) if (value.expires <= Date.now()) selections.delete(key);
   if (selections.size >= 64) selections.delete(selections.keys().next().value!);
 };
 const trackFor = (u: User, track: Track) => ({ ...track, requestedBy: u.id, label: u.displayName.slice(0, 80) });
-const add = (chat: number, u: User, tracks: Track[], log = false) => {
-  if (absent.has(chat)) throw new Error('The bot is no longer in that group.');
-  return rooms.enqueueMany(chat, tracks.map(t => trackFor(u, t)), log ? logPlay : undefined);
+const add = async (chat: number, u: User, tracks: Track[], log = false, trace?: PlaybackTrace) => {
+  let recorded = false;
+  try {
+    if (absent.has(chat)) throw new Error('The bot is no longer in that group.');
+    return await rooms.enqueueMany(chat, tracks.map(t => ({ ...trackFor(u, t), diagnosticTrace: trace })), log || trace ? event => {
+      if (event.phase === 'failed') recorded = true;
+      if (log) logPlay(event);
+    } : undefined);
+  } catch (error) {
+    if (trace && !recorded && !shutdown.signal.aborted) {
+      const message = error instanceof Error ? error.message : '';
+      const reason = message === 'This would exceed the 30-track queue.' ? 'queue-full' :
+        message === 'Player is busy. Try again shortly.' ? 'queue-busy' :
+        message === 'A Blindbeat clip is preparing or playing. Try again in a moment.' ? 'preview-playing' :
+        message === 'The bot is no longer in that group.' || message === 'The bot is leaving that group.' ? 'group-left' : 'queue-rejected';
+      reportPlaybackFailure({ trace, media: { stage: 'queue', reason } });
+    }
+    throw error;
+  }
 };
 function trackPresence(event: ChatPresence | undefined) {
   if (!event || !presenceSeen.accepts(event)) return;
@@ -584,6 +601,8 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
   }
   if (blocked(chat.id)) { await status('One request at a time', 'A music request is already being prepared.'); return; }
   const logThisPlay = name === 'play' && /^\/play(?:@[a-z0-9_]+)?(?:\s|$)/i.test(m.text.trim());
+  const trace = playbackTrace(name === 'playlist' ? '/playlist' : name === 'search' ? '/search' :
+    name === 'vplay' ? '/vplay' : '/play', requestSource(args, name === 'playlist'));
   busy.add(chat.id);
   try {
     const note = await reply(info('Working on your request',
@@ -598,18 +617,25 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
       const problem = error instanceof Error ? error.message : '';
       const detail = /^(?:Use |Give |Reply to |Protected audio|Media API|Local YouTube:|Spotify did not|Apple Music did not|SoundCloud did not|JioSaavn did not|Resso did not)/.test(problem)
         ? problem : 'This source could not be read. Try a song name or a supported audio file.';
-      if (logThisPlay) logPlay({ chatId: chat.id, phase: 'failed', cause: 'source-failed', media: mediaDiagnostic(error) });
+      const media = mediaDiagnostic(error) ?? { stage: 'input' as const,
+        ...(/^(Use |Give |Reply to |Protected audio)/.test(problem) ? { reason: 'invalid-input' as const } : {}) };
+      if (!shutdown.signal.aborted) reportPlaybackFailure({ trace, cause: 'source-failed', media });
+      if (logThisPlay) logPlay({ chatId: chat.id, phase: 'failed', cause: 'source-failed', media });
       await show(info('Source unavailable', name === 'search' ? detail :
-        detail + ' · Ref: ' + playbackLogger.reference(chat.id), emoji)); return;
+        detail + ' · Ref: ' + trace.reference, emoji)); return;
     }
     const { catalog } = result;
     const tracks: Track[] = name === 'vplay' ? result.tracks.flatMap(t =>
       t.source === 'api' && t.seconds && t.seconds <= 180 ? [{ ...t, video: true }] : []) : result.tracks;
-    if (!tracks.length) { await show(info('No tracks found', name === 'vplay' ? 'Try a YouTube video up to three minutes long.' : 'Try a different song or playlist.', emoji)); return; }
+    if (!tracks.length) {
+      reportPlaybackFailure({ trace, cause: 'source-failed', media: { stage: 'match', reason: 'no-match' } });
+      const detail = name === 'vplay' ? 'Try a YouTube video up to three minutes long.' : 'Try a different song or playlist.';
+      await show(info('No tracks found', detail + ' · Ref: ' + trace.reference, emoji)); return;
+    }
     if (name === 'search' || catalog) {
       expire();
       const token = randomBytes(8).toString('hex');
-      const entry: Selection = { actor: actor.id, group: chat.id, tracks, expires: Date.now() + 120_000, logPlay: logThisPlay };
+      const entry: Selection = { actor: actor.id, group: chat.id, tracks, expires: Date.now() + 120_000, logPlay: logThisPlay, trace };
       selections.set(token, entry);
       try { entry.messageId = note.id; await show(searchCard(tracks, token, emoji, catalog ? catalog.platform + ' · ' + catalog.title : undefined)); }
       catch (error) { selections.delete(token); throw error; }
@@ -622,10 +648,10 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
         return;
       }
       let v: PlayView;
-      try { v = await add(chat.id, actor, result.playlist ? tracks : tracks.slice(0, 1), logThisPlay); }
+      try { v = await add(chat.id, actor, result.playlist ? tracks : tracks.slice(0, 1), logThisPlay, trace); }
       catch (error) {
         await editPanel(chat.id, chat.inputPeer, loading.id, info('Playback unavailable', (error instanceof Error ? error.message : 'Try again.') +
-          ' · Ref: ' + playbackLogger.reference(chat.id), emoji))
+          ' · Ref: ' + trace.reference, emoji))
           .catch(() => console.warn('Playback failure card could not be edited.'));
         return;
       }
@@ -880,7 +906,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
     try {
       void answer('Adding track…');
       const before = rooms.view(chat.id);
-      const v = await add(chat.id, actor, [track], entry.logPlay);
+      const v = await add(chat.id, actor, [track], entry.logPlay, entry.trace);
       if (v.current && v.run !== before.run) {
         mountPanel(chat, query.messageId);
         updatePanel(chat.id, v);
@@ -889,7 +915,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
         await edit(playerCard(rooms.view(chat.id), emoji, true)).catch(() => {});
       }
     } catch {
-      await edit(info('Playback unavailable', 'Check /now before retrying. Ref: ' + playbackLogger.reference(chat.id), emoji)).catch(() => {});
+      await edit(info('Playback unavailable', 'Check /now before retrying. Ref: ' + entry.trace.reference, emoji)).catch(() => {});
     } finally { busy.delete(chat.id); }
     return;
   }

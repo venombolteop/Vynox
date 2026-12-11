@@ -342,3 +342,24 @@ test('new tracks do not replace a previously playing track saved for reconnect',
   assert.equal(starts.length, 1);
   await rooms.close();
 });
+
+test('automatic advance reports the queued request’s input platform and reference', async () => {
+  const events = [];
+  let finish;
+  const rooms = new Rooms({
+    async start(_chat, song, ended) {
+      if (song.id === 'broken') throw new Error('Audio could not be prepared. Check local yt-dlp and FFmpeg.');
+      finish = ended;
+    },
+    async stop() {}, async pause() { return true; }, async resume() { return true; },
+  }, undefined, undefined, 2, event => events.push(event));
+  const diagnosticTrace = { command: '/play', source: 'SoundCloud', reference: 'VM-1234567890' };
+  await rooms.enqueue(-1, track('playing'));
+  await rooms.enqueue(-1, { ...track('broken'), diagnosticTrace });
+  finish(false);
+  await tick();
+  const failed = events.find(e => e.phase === 'failed');
+  assert.equal(failed?.cause, 'media-prepare-failed');
+  assert.deepEqual(failed?.track.diagnosticTrace, diagnosticTrace);
+  await rooms.close();
+});

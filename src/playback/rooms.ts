@@ -1,8 +1,8 @@
 import { randomInt, randomUUID } from 'node:crypto';
-import { mediaDiagnostic, type MediaDiagnostic } from '../media/failure.js';
+import { mediaDiagnostic, type MediaDiagnostic, type PlaybackTrace } from '../media/failure.js';
 
 export type Track = { source: 'sample' | 'api' | 'telegram'; id: string; title: string; artist?: string; seconds?: number; telegram?: { chat: number; message: number }; video?: true; youtubeBackend?: 'local' };
-type Request = Track & { requestedBy: number; label: string };
+type Request = Track & { requestedBy: number; label: string; diagnosticTrace?: PlaybackTrace };
 export type Loop = 'off' | 'track' | 'queue';
 export type PlayView = { current?: Request; interrupted?: Request; interruption?: string; pending: Request[]; paused: boolean; run?: string;
   elapsed: number; failed?: boolean; loop: Loop; votes: number };

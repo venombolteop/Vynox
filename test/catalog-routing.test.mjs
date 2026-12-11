@@ -98,3 +98,10 @@ test('matches prefer title, exact artist and duration without boosting unrelated
   assert.deepEqual(rankCatalogTracks(seed, [unrelated, compilation, karaoke, wrongArtist, good]), [good, wrongArtist, compilation, karaoke]);
   assert.deepEqual(rankCatalogTracks({ ...seed, title: 'दोस्ती' }, [{ title: 'दोस्ती', seconds: 180 }, { title: 'दस्त', seconds: 180 }]), [{ title: 'दोस्ती', seconds: 180 }]);
 });
+
+test('catalog failures expose HTTP status without the original body or user URL', async () => {
+  await assert.rejects(catalogTrack('https://www.resso.com/track/_/7109738021334812673?private=1',
+    async () => new Response('PRIVATE METADATA RESPONSE', { status: 502 })),
+    error => error.diagnostic?.stage === 'metadata' && error.diagnostic.status === 502 &&
+      !/7109738021334812673|PRIVATE METADATA RESPONSE/.test(error.message));
+});

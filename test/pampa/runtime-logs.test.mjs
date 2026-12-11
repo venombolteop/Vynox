@@ -3,7 +3,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RuntimeLogs, reportPlaybackFailure, setRuntimeLogSink, diagnosticEntries, diagnosticRequest, diagnosticsView, diagnosticsFile } from '../../dist/modules/pampa/diagnostics/runtime-logs.js';
+import { RuntimeLogs, playbackTrace, reportPlaybackFailure, setRuntimeLogSink, diagnosticEntries, diagnosticRequest, diagnosticsView, diagnosticsFile } from '../../dist/modules/pampa/diagnostics/runtime-logs.js';
 import { renderView } from '../../dist/modules/pampa/ui/cards.js';
 
 test('diagnostic command requests the full file by default and supports a bounded summary', () => {
@@ -69,10 +69,29 @@ test('owner export retains typed playback failures without relying on Telegram l
     assert.equal(rows.length, 1);
     const entries = diagnosticEntries(reopened.retained(), [], rows);
     const report = diagnosticsFile(entries, 'Ready').toString();
-    assert.match(report, /PLAYBACK FAILURES[\s\S]*Media step: Search · Media API: Request timed out · Local yt-dlp: Downloader timed out · Media attempts: 18\.01 s · Ref: VM-ABCDEF1234[\s\S]*OTHER EVENTS[\s\S]*Bot ready over MTProto/);
+    assert.match(report, /PLAYBACK FAILURES[\s\S]*Media step: Search\n   Media API: Request timed out\n   Local yt-dlp: Downloader timed out\n   Media attempts: 18\.01 s\n   Ref: VM-ABCDEF1234[\s\S]*OTHER EVENTS[\s\S]*Bot ready over MTProto/);
     assert.doesNotMatch(report, /PRIVATE INPUT|TOKEN AND PATH|1009876543210|VM-0000000000/);
     assert.match(renderView(diagnosticsView(entries)).content, /VM-ABCDEF1234/);
     for (let i = 0; i < 55; i++) reopened.writePlaybackFailure(failure, now + i);
     assert.equal(reopened.retainedPlayback(now + 60).length, 50);
   } finally { reopened.close(); }
+});
+
+test('owner report shows numbered, separately referenced failures with the platform and exact stage', () => {
+  const logs = new RuntimeLogs(':memory:');
+  try {
+    const apple = playbackTrace('/play', 'Apple Music');
+    const resso = playbackTrace('/play', 'Resso');
+    assert.notEqual(apple.reference, resso.reference);
+    logs.writePlaybackFailure({ trace: apple, cause: 'media-prepare-failed', startedMs: 510,
+      media: { stage: 'download', fallback: 'rejection', api: { stage: 'download', reason: 'http', status: 400 } } });
+    logs.writePlaybackFailure({ trace: resso, cause: 'source-failed',
+      media: { stage: 'metadata', reason: 'http', status: 502, secret: 'PRIVATE RESPONSE' } });
+    const report = diagnosticsFile(logs.retainedPlayback(), 'Ready').toString();
+    assert.match(report, /1\. .*Playback failed:[^\n]+\n   Command: \/play\n   Input platform: Resso\n   Media step: Platform metadata\n   Step outcome: Platform returned an HTTP error 502/);
+    assert.ok(report.includes(resso.reference + '\n\n2.'));
+    assert.match(report, /Input platform: Apple Music\n   Media step: Download\n   Media API: HTTP rejection 400\n   Fallback: Not attempted: HTTP response is not eligible for fallback\n   Startup elapsed: 0\.51 s/);
+    assert.ok(report.includes(apple.reference));
+    assert.doesNotMatch(report, /PRIVATE RESPONSE/);
+  } finally { logs.close(); }
 });
