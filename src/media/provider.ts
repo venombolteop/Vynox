@@ -11,6 +11,7 @@ import { LocalYoutube, type LocalYoutubeConfig } from './platforms/youtube.js';
 import { LookupCache } from './lookup-cache.js';
 import { LocalYoutubeError, MediaFailure, type ApiIncident, type MediaDiagnostic, type MediaStage } from './failure.js';
 import { mediaTimeouts } from './timeouts.js';
+import { mediaApiFailureFields, retryableMediaApiFailure } from './api-failure.js';
 import { boundedJson } from './json-response.js';
 import { catalogQueries, catalogTrack, rankCatalogTracks, type CatalogTrack } from './platforms/catalogs.js';
 import type { Track, VoiceClip } from '../playback/rooms.js';
@@ -46,7 +47,6 @@ type Endpoint = Exclude<MediaStage, 'metadata' | 'match' | 'decode' | 'input' | 
 class MediaApiUnavailable extends MediaFailure {
   constructor(readonly incident: ApiIncident) { super('Media API could not answer. Try again shortly.', { stage: incident.stage, api: incident }); }
 }
-const transientStatus = (status: number) => status === 408 || status >= 500 && status <= 599;
 
 type MediaSelection = { tracks: Track[]; catalog?: CatalogTrack; playlist?: true };
 const youtubePlaylistHosts = ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'];
@@ -137,20 +137,25 @@ export class Media {
       cancelled?.throwIfAborted();
       return fail({ stage: endpoint, reason: deadline.aborted || (error instanceof Error && error.name === 'TimeoutError') ? 'timeout' : 'network' });
     }
-    if (transientStatus(response.status)) {
-      void response.body?.cancel().catch(() => {});
-      return fail({ stage: endpoint, reason: 'http', status: response.status });
+    if (response.ok) return response;
+    const status = response.status;
+    const fields = await mediaApiFailureFields(response);
+    this.shutdown?.throwIfAborted();
+    cancelled?.throwIfAborted();
+    const incident: ApiIncident = { stage: endpoint, reason: 'http', status, ...fields };
+    if (retryableMediaApiFailure(status, fields.serverCode)) {
+      // A track-specific 400 must not sideline healthy requests for other tracks.
+      if (status === 400) throw new MediaApiUnavailable(incident);
+      return fail(incident);
     }
-    return response;
+    if (status === 404 && !fields.serverCode && endpoint !== 'download') return response;
+    throw new MediaFailure(endpoint === 'download' ? 'Audio could not be prepared. The Media API rejected the download.' :
+      'Media API rejected this request.', { stage: endpoint, api: incident });
   }
   private async json(endpoint: 'search' | 'resolve' | 'lyrics' | 'playlist/info', body: object, timeout: number) {
     try {
       const response = await this.request(endpoint, body, timeout);
-      if (response.status === 404) { await response.body?.cancel(); return; }
-      if (!response.ok) {
-        void response.body?.cancel().catch(() => {});
-        throw new MediaFailure('Media API rejected this request.', { stage: endpoint, api: { stage: endpoint, reason: 'http', status: response.status } });
-      }
+      if (response.status === 404) return;
       try { return await boundedJson(response); }
       catch { throw new MediaApiUnavailable({ stage: endpoint, reason: 'response' }); }
     } catch (error) {
@@ -240,10 +245,10 @@ export class Media {
         (clip ? mediaTimeouts.apiClip : mediaTimeouts.apiDownload), signal);
     const size = Number(response.headers.get('content-length'));
     const type = response.headers.get('content-type') ?? '';
-    if (!response.ok || size > sampleBytes || !response.body || /^(?:text\/|application\/(?:json|problem\+json)\b)/i.test(type)) {
+    if (size > sampleBytes || !response.body || /^(?:text\/|application\/(?:json|problem\+json)\b)/i.test(type)) {
       void response.body?.cancel().catch(() => {});
-      if (response.ok && size <= sampleBytes) throw new MediaApiUnavailable({ stage: 'download', reason: 'response' });
-      throw new MediaFailure('Audio could not be prepared. Check the source, media API and FFmpeg.', { stage: 'download', api: { stage: 'download', reason: response.ok ? 'response' : 'http', ...(response.ok ? {} : { status: response.status }) } });
+      if (size <= sampleBytes) throw new MediaApiUnavailable({ stage: 'download', reason: 'response' });
+      throw new MediaFailure('Audio exceeds the configured media size limit.', { stage: 'download', api: { stage: 'download', reason: 'response' } });
     }
     let received = 0;
     const cap = new Transform({ transform(chunk: Buffer, _encoding, next) {

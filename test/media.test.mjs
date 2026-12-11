@@ -96,3 +96,31 @@ test('download rejection and FFmpeg failure report different stages without upst
   await assert.rejects(invalidAudio.audio(track), e => e.diagnostic?.stage === 'decode' &&
     e.diagnostic.decoderInput === 'Media API' && e.diagnostic.reason === 'decode');
 });
+
+test('structured 400 errors keep safe API references while only known operational cases are fallback eligible', async () => {
+  for (const [status, code, expected] of [[400, 'timeout', 'attempted'], [400, 'no_format', 'attempted'],
+    [400, 'download_failed', 'rejection'], [403, 'bot_blocked', 'rejection'],
+    [429, 'timeout', 'rejection'], [404, 'private', 'rejection']]) {
+    const media = new Media({ ffmpeg: '/usr/bin/ffmpeg', mediaBase: 'https://media.example',
+      fallbackYoutube: { bin: '/not-installed-test', ffmpeg: '/usr/bin/ffmpeg' } },
+    async () => Response.json({ error: { code, error_id: 'err_abcdef123456', message: 'SECRET RAW UPSTREAM' } }, { status }));
+    await assert.rejects(media.audio({ source: 'api', id: 'abcdefghijk', title: 'song' }), e =>
+      e.diagnostic?.stage === 'download' && e.diagnostic?.fallback === expected &&
+      e.diagnostic?.api?.serverCode === code && e.diagnostic?.api?.serverRef === 'err_abcdef123456' &&
+      !JSON.stringify(e.diagnostic).includes('SECRET'));
+  }
+});
+
+test('oversized and hostile error bodies do not become operational fallback or leak in diagnostics', async () => {
+  for (const body of [
+    { error: { code: 'timeout', message: 'x'.repeat(18_000) } },
+    { error: { code: 'INJECTED_STATUS', message: 'SECRET', error_id: 'err_${process.env.SECRET}' } },
+  ]) {
+    const media = new Media({ ffmpeg: '/usr/bin/ffmpeg', mediaBase: 'https://media.example',
+      fallbackYoutube: { bin: '/not-installed-test', ffmpeg: '/usr/bin/ffmpeg' } },
+      async () => Response.json(body, { status: 400 }));
+    await assert.rejects(media.audio({ source: 'api', id: 'abcdefghijk', title: 'song' }), e =>
+      e.diagnostic.api.status === 400 && e.diagnostic.fallback === 'rejection' &&
+      !e.diagnostic.api.serverCode && !e.diagnostic.api.serverRef);
+  }
+});

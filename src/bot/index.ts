@@ -23,7 +23,7 @@ import { mediaDiagnostic, type PlaybackTrace } from '../media/failure.js';
 import { Media } from '../media/provider.js';
 import { requestSource } from '../media/platforms/catalogs.js';
 import { downloadTelegram, telegramTrack } from '../media/platforms/telegram.js';
-import { Rooms, type PlayView, type RoomEvent, type Track, type Operation, type VoicePort } from '../playback/rooms.js';
+import { PlaybackPreparationCancelled, Rooms, type PlayView, type RoomEvent, type Track, type Operation, type VoicePort } from '../playback/rooms.js';
 import { TelegramVoice } from '../voice/telegram.js';
 import { canonicalMusicCommand, isAdmin, mayControl, seekSeconds, type MusicCommand } from '../modules/music/access.js';
 import { deployedRevision, markReady, ownerScope, updateCard, Updater } from '../modules/update/controller.js';
@@ -371,7 +371,7 @@ const add = async (chat: number, u: User, tracks: Track[], log = false, trace?: 
       if (log) logPlay(event);
     } : undefined);
   } catch (error) {
-    if (trace && !recorded && !shutdown.signal.aborted) {
+    if (trace && !recorded && !shutdown.signal.aborted && !(error instanceof PlaybackPreparationCancelled)) {
       const message = error instanceof Error ? error.message : '';
       const reason = message === 'This would exceed the 30-track queue.' ? 'queue-full' :
         message === 'Player is busy. Try again shortly.' ? 'queue-busy' :
@@ -589,6 +589,16 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
   if (name === 'end' || name === 'pause' || name === 'resume' || name === 'skip') {
     if (args) { await status('Playback controls', 'Send /' + name + ' without arguments.'); return; }
     const op = name === 'end' ? 'stop' : name;
+    const preparing = op === 'stop' ? rooms.preparing(chat.id) : undefined;
+    if (preparing) {
+      if (!await mayControl(tg, actor, chat, preparing.requestedBy)) {
+        await status('Playback controls', 'Only an admin or the requester can cancel this track.'); return;
+      }
+      const cancelled = await rooms.cancelPreparation(chat.id, preparing.run);
+      await status(cancelled ? 'Playback cancelled' : 'Playback changed',
+        cancelled ? 'The pending download or Voice Chat startup was cancelled.' : 'This attempt ended already; send /end again for the current player.');
+      return;
+    }
     const existing = rooms.view(chat.id);
     if (!await mayControl(tg, actor, chat, existing.current?.requestedBy ?? existing.interrupted?.requestedBy ?? -1)) {
       await status('Playback controls', 'Only an admin or the current track requester can do that.'); return;
@@ -671,6 +681,10 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
       let v: PlayView;
       try { v = await add(chat.id, actor, result.playlist ? tracks : tracks.slice(0, 1), logThisPlay, trace); }
       catch (error) {
+        if (error instanceof PlaybackPreparationCancelled) {
+          await show(info('Playback cancelled', 'The requester or an admin ended this attempt.', emoji)).catch(() => {});
+          return;
+        }
         markCommandTrace(m.raw, 'playback-failed');
         await show(info('Playback unavailable', (error instanceof Error ? error.message : 'Try again.') +
           ' · Ref: ' + trace.reference, emoji))
@@ -949,8 +963,10 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
         updatePanel(chat.id, v);
         await edit(playerCard(rooms.view(chat.id), emoji, true)).catch(() => {});
       }
-    } catch {
-      await edit(info('Playback unavailable', 'Check /now before retrying. Ref: ' + entry.trace.reference, emoji)).catch(() => {});
+    } catch (error) {
+      await edit(error instanceof PlaybackPreparationCancelled
+        ? info('Playback cancelled', 'The requester or an admin ended this attempt.', emoji)
+        : info('Playback unavailable', 'Check /now before retrying. Ref: ' + entry.trace.reference, emoji)).catch(() => {});
     } finally { busy.delete(chat.id); }
     return;
   }

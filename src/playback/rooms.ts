@@ -16,6 +16,9 @@ export type RoomEvent = {
     'call-native-failed' | 'call-muted' | 'call-retry-exhausted' | 'media-prepare-failed';
 };
 type RoomObserver = (event: RoomEvent) => void;
+export class PlaybackPreparationCancelled extends Error {
+  constructor() { super('Playback preparation was cancelled.'); }
+}
 export class VoiceStartError extends Error {
   constructor(readonly reason: Extract<NonNullable<RoomEvent['cause']>, `call-${string}`>, message: string) { super(message); }
 }
@@ -57,7 +60,7 @@ export class Rooms {
   private readonly work = new Map<number, Promise<unknown>>();
   private readonly slots = new Set<number>();
   private readonly previews = new Map<number, Preview>();
-  private readonly starting = new Map<number, AbortController>();
+  private readonly starting = new Map<number, { controller: AbortController; run: string; requestedBy: number }>();
   private readonly departing = new Map<number, Promise<void>>();
   private closing = false;
   constructor(private readonly voice: VoicePort, private readonly changed: (id: number, view: PlayView) => void = () => {},
@@ -119,6 +122,30 @@ export class Rooms {
       }, onRequest);
       if (willStart) await this.next(id, r, true, undefined, onRequest);
       return this.view(id);
+    });
+  }
+  preparing(id: number) {
+    const task = this.starting.get(id);
+    return task && !task.controller.signal.aborted ? { run: task.run, requestedBy: task.requestedBy } : undefined;
+  }
+  cancelPreparation(id: number, run: string): Promise<boolean> {
+    const task = this.starting.get(id);
+    const room = this.rooms.get(id);
+    if (this.closing || this.departing.has(id) || !room || room.run !== run ||
+        !task || task.run !== run || task.controller.signal.aborted) return Promise.resolve(false);
+    // Abort the exact current operation now, not behind its download/join.
+    const interruption = room.interrupted;
+    task.controller.abort(new PlaybackPreparationCancelled());
+    return this.serial(id, async () => {
+      // A queued request may already have replaced this attempt. Never
+      // clear a newer active/reconnecting run after authorization raced it.
+      if (this.rooms.get(id) === room && !room.run && !room.current && room.interrupted === interruption) {
+        const cleared = room.pending.length;
+        this.rooms.delete(id);
+        this.event(id, { phase: 'ended', queue: 0, cleared });
+        this.emit(id);
+      }
+      return true;
     });
   }
   control(id: number, op: Operation, expectedRun?: string | null, interruption?: string) {
@@ -227,10 +254,29 @@ export class Rooms {
   private async next(id: number, r: Session, initial: boolean, fromLoop?: Request, onRequest?: RoomObserver) {
     await this.retire(id, r);
     r.interrupted = undefined;
-    const track = fromLoop ?? r.pending.shift();
-    if (!track || this.closing || this.departing.has(id)) return;
-    try { await this.begin(id, r, track, 0, false, 'started', undefined, onRequest); }
-    catch (error) { if (initial) throw error; }
+    for (let checked = 0; checked < 3; checked++) {
+      const track = (checked === 0 ? fromLoop : undefined) ?? r.pending.shift();
+      if (!track || this.closing || this.departing.has(id)) return;
+      try { await this.begin(id, r, track, 0, false, 'started', undefined, onRequest); return; }
+      catch (error) {
+        const failure = mediaDiagnostic(error);
+        const apiCode = failure?.api?.serverCode;
+        const unplayable = failure?.stage === 'download' &&
+          (failure.local === 'private' || !!apiCode && ['private', 'unavailable', 'not_found', 'too_long'].includes(apiCode));
+        // A bad playlist item is not a broken voice call or a host outage.
+        // Move to a different queued track, never retry that rejected item.
+        if (unplayable && checked < 2) {
+          const remaining = r.pending.filter(next => next.id !== track.id || next.source !== track.source || next.video !== track.video);
+          if (remaining.length) {
+            r.pending = remaining;
+            r.interrupted = undefined;
+            continue;
+          }
+        }
+        if (initial) throw error;
+        return;
+      }
+    }
   }
   private async begin(id: number, r: Session, track: Request, offset: number, paused: boolean,
     phase: 'started' | 'seeked' | 'reconnected' = 'started', previousPosition?: number, onRequest?: RoomObserver) {
@@ -245,7 +291,7 @@ export class Rooms {
     const key = randomUUID().replaceAll('-', '').slice(0, 16);
     r.run = key;
     const controller = new AbortController();
-    this.starting.set(id, controller);
+    this.starting.set(id, { controller, run: key, requestedBy: track.requestedBy });
     try {
       const seconds = await this.voice.start(id, track, failed => {
         void this.serial(id, async () => {
@@ -282,7 +328,7 @@ export class Rooms {
       try { await this.voice.stop(id); } finally { this.slots.delete(id); }
       throw error;
     } finally {
-      if (this.starting.get(id) === controller) this.starting.delete(id);
+      if (this.starting.get(id)?.controller === controller) this.starting.delete(id);
     }
   }
   /** Blindbeat is not a queue item: nothing is visible via /now, track history, or the playback logger. */
@@ -348,7 +394,7 @@ export class Rooms {
     const existing = this.departing.get(id);
     if (existing) return existing;
     this.previews.get(id)?.abort.abort();
-    this.starting.get(id)?.abort(new Error('Playback preparation was cancelled.'));
+    this.starting.get(id)?.controller.abort(new Error('Playback preparation was cancelled.'));
     const departure = this.serial(id, async () => {
       const preview = this.previews.get(id);
       if (preview) await this.finishPreview(id, preview);
@@ -363,7 +409,7 @@ export class Rooms {
   }
   async close() {
     this.closing = true;
-    for (const controller of this.starting.values()) controller.abort(new Error('Player is shutting down.'));
+    for (const { controller } of this.starting.values()) controller.abort(new Error('Player is shutting down.'));
     for (const preview of this.previews.values()) preview.abort.abort();
     const previews = [...this.previews].map(([id, preview]) => this.serial(id, () => this.finishPreview(id, preview)));
     await Promise.allSettled([...previews, ...[...this.rooms].map(([id, r]) => this.serial(id, async () => {

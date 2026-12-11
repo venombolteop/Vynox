@@ -363,3 +363,47 @@ test('automatic advance reports the queued request’s input platform and refere
   assert.deepEqual(failed?.track.diagnosticTrace, diagnosticTrace);
   await rooms.close();
 });
+
+test('cancelling a captured preparation aborts immediately, clears its queue, and never stops another room', async () => {
+  const { rooms, voice } = fixture();
+  const start = voice.start;
+  voice.start = async (chat, song, ended, offset, clip, signal) => {
+    if (song.id !== 'slow') return start(chat, song, ended, offset, clip, signal);
+    await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  };
+  await rooms.enqueue(-2, track('other-room'));
+  const work = rooms.enqueueMany(-1, [track('slow'), track('queued')]);
+  const rejected = assert.rejects(work, /preparation was cancelled/);
+  await tick();
+  const preparing = rooms.preparing(-1);
+  assert.equal(preparing.requestedBy, 42);
+  assert.equal(await rooms.cancelPreparation(-1, 'stale'), false);
+  assert.equal(await rooms.cancelPreparation(-1, preparing.run), true);
+  await rejected;
+  assert.equal(rooms.view(-1).pending.length, 0);
+  assert.equal(rooms.view(-1).interrupted, undefined);
+  assert.equal(rooms.view(-2).current.id, 'other-room');
+  await rooms.close();
+});
+
+test('playlist advances past known unavailable items but does not churn on a provider outage', async () => {
+  const { MediaFailure } = await import('../dist/media/failure.js');
+  const { rooms, voice } = fixture();
+  const start = voice.start;
+  const attempted = [];
+  voice.start = async (id, song, ...args) => {
+    attempted.push(song.id);
+    if (song.id === 'removed') throw new MediaFailure('Unavailable', { stage: 'download',
+      api: { stage: 'download', reason: 'http', status: 404, serverCode: 'unavailable' } });
+    if (song.id === 'outage') throw new MediaFailure('Network issue', { stage: 'download',
+      api: { stage: 'download', reason: 'network' } });
+    return start(id, song, ...args);
+  };
+  const ready = await rooms.enqueueMany(-1, [track('removed'), track('good'), track('later')]);
+  assert.equal(ready.current.id, 'good');
+  assert.deepEqual(ready.pending.map(t => t.id), ['later']);
+  await assert.rejects(rooms.enqueueMany(-2, [track('outage'), track('leave-queued')]), /Network issue/);
+  assert.equal(rooms.view(-2).interrupted.id, 'outage');
+  assert.deepEqual(attempted, ['removed', 'good', 'outage']);
+  await rooms.close();
+});

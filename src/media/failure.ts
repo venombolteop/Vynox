@@ -1,3 +1,5 @@
+import { isServerRef, mediaApiCodes, type ApiFailureFields } from './api-failure.js';
+
 /** Only enumerated outcomes cross from a media process into a Telegram log. */
 export const mediaStages = {
   search: 'Search', resolve: 'Track lookup', 'playlist/info': 'Playlist lookup', download: 'Download', lyrics: 'Lyrics',
@@ -7,7 +9,7 @@ export type MediaStage = keyof typeof mediaStages;
 export const apiReasons = {
   network: 'Connection failed', timeout: 'Request timed out', http: 'HTTP rejection', response: 'Invalid or missing media response', empty: 'No playable search matches',
 } as const;
-export type ApiIncident = { stage: MediaStage; reason: keyof typeof apiReasons; status?: number; backoff?: true };
+export type ApiIncident = { stage: MediaStage; reason: keyof typeof apiReasons; status?: number; backoff?: true } & ApiFailureFields;
 export const localReasons = {
   timeout: 'Downloader timed out', network: 'DNS, TLS or network error', rate: 'YouTube rate limited the request',
   denied: 'YouTube refused the request', auth: 'YouTube requires sign-in', private: 'Video is private or unavailable',
@@ -92,6 +94,9 @@ export function mediaFailureRows(media: MediaDiagnostic | undefined): Detail[] {
   if (api && Object.hasOwn(apiReasons, api.reason)) {
     const status = api.reason === 'http' && Number.isInteger(api.status) && api.status! >= 400 && api.status! <= 599 ? ' ' + api.status : '';
     rows.push(['Media API', apiReasons[api.reason] + status + (api.backoff === true ? ' · using recent failure' : ''), 'WARN']);
+    if (api.serverCode && Object.hasOwn(mediaApiCodes, api.serverCode))
+      rows.push(['API reason', api.serverCode + ' · ' + mediaApiCodes[api.serverCode], 'WARN']);
+    if (isServerRef(api.serverRef)) rows.push(['API reference', api.serverRef, 'SOURCE']);
   }
   if (media.local && Object.hasOwn(localReasons, media.local))
     rows.push(['Local yt-dlp', localReasons[media.local], 'WARN']);
