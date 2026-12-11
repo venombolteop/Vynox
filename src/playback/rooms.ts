@@ -7,10 +7,11 @@ type Request = Track & { requestedBy: number; label: string; diagnosticTrace?: P
 export type Loop = 'off' | 'track' | 'queue';
 export type PlayView = { current?: Request; interrupted?: Request; interruption?: string; pending: Request[]; paused: boolean; run?: string;
   elapsed: number; failed?: boolean; loop: Loop; votes: number };
+export type VoicePhase = 'call-lookup' | 'prepare-media' | 'voice-connect' | 'voice-retry';
 export type RoomEvent = {
   phase: 'started' | 'queued' | 'paused' | 'resumed' | 'skipped' | 'ended' | 'finished' | 'interrupted' | 'failed' | 'seeked' | 'reconnected';
   chatId: number; track?: Request; queue?: number; elapsed?: number; startedMs?: number; added?: number;
-  media?: MediaDiagnostic;
+  media?: MediaDiagnostic; timings?: Readonly<Partial<Record<VoicePhase, number>>>;
   previousPosition?: number; cleared?: number; votes?: number; loop?: Loop;
   cause?: 'slots-full' | 'start-failed' | 'voice-interrupted' | 'source-failed' |
     'call-not-available' | 'call-connection-failed' | 'call-join-unconfirmed' | 'call-answer-missing' |
@@ -43,7 +44,7 @@ export class PreviewStartError extends Error {
 type Preview = { abort: AbortController; settle: (outcome: PreviewOutcome) => void;
   timer?: ReturnType<typeof setTimeout>; detach?: () => void };
 export interface VoicePort {
-  start(chat: number, track: Track, finish: (failed: boolean) => void, offset?: number, clip?: VoiceClip, signal?: AbortSignal): Promise<number | void>;
+  start(chat: number, track: Track, finish: (failed: boolean) => void, offset?: number, clip?: VoiceClip, signal?: AbortSignal, timing?: (stage: VoicePhase, duration: number) => void): Promise<number | void>;
   pause(chat: number): Promise<boolean>;
   resume(chat: number): Promise<boolean>;
   stop(chat: number): Promise<void>;
@@ -297,6 +298,11 @@ export class Rooms {
     r.run = key;
     const controller = new AbortController();
     this.starting.set(id, { controller, run: key, requestedBy: track.requestedBy });
+    const timings: Partial<Record<VoicePhase, number>> = {};
+    const record = (stage: VoicePhase, duration: number) => {
+      if (Number.isFinite(duration) && duration >= 0 && duration <= 600_000)
+        timings[stage] = (timings[stage] ?? 0) + duration;
+    };
     try {
       const seconds = await this.voice.start(id, track, failed => {
         void this.serial(id, async () => {
@@ -315,18 +321,18 @@ export class Rooms {
           }
           this.emit(id);
         }).catch(() => {});
-      }, offset, undefined, controller.signal);
+      }, offset, undefined, controller.signal, record);
       controller.signal.throwIfAborted();
       // A paused seek/reconnect must not silently resume audio if the engine refuses pause.
       if (paused && !await this.voice.pause(id)) throw new Error('Could not restore the paused playback state.');
       controller.signal.throwIfAborted();
       r.current = typeof seconds === 'number' && seconds > 0 ? { ...track, seconds: offset + Math.ceil(seconds) } : track;
       r.since = this.now(); r.elapsed = offset * 1000; r.paused = paused; r.failed = false; r.interrupted = undefined;
-      this.event(id, { phase, track: r.current, elapsed: offset, queue: r.pending.length, startedMs: this.now() - startedAt, loop: r.loop, previousPosition }, onRequest);
+      this.event(id, { phase, track: r.current, elapsed: offset, queue: r.pending.length, startedMs: this.now() - startedAt, timings, loop: r.loop, previousPosition }, onRequest);
     } catch (error) {
       r.run = undefined; r.current = undefined; r.paused = false;
       if (!controller.signal.aborted) {
-        this.event(id, { phase: 'failed', track, elapsed: offset, queue: r.pending.length, startedMs: this.now() - startedAt, cause: startFailure(error), ...(mediaDiagnostic(error) ? { media: mediaDiagnostic(error) } : {}) }, onRequest);
+        this.event(id, { phase: 'failed', track, elapsed: offset, queue: r.pending.length, startedMs: this.now() - startedAt, timings, cause: startFailure(error), ...(mediaDiagnostic(error) ? { media: mediaDiagnostic(error) } : {}) }, onRequest);
         r.interrupted = { token: randomUUID(), track, offset, paused, ...(phase === 'started' ? { unstarted: true } : {}) };
         r.failed = true;
       }

@@ -3,7 +3,7 @@ import type { TelegramClient, tl } from '@mtcute/node';
 import { native, isolatedEngine, type Engine } from './engine.js';
 import { bounded } from '../bot/time.js';
 import type { Media, Audio } from '../media/provider.js';
-import { PreviewStartError, VoiceStartError, type Track, type VoicePort, type VoiceClip } from '../playback/rooms.js';
+import { PreviewStartError, VoiceStartError, type Track, type VoicePhase, type VoicePort, type VoiceClip } from '../playback/rooms.js';
 
 type Client = Pick<TelegramClient, 'getFullChat' | 'call'> & Partial<Pick<TelegramClient, 'iterDialogs'>>;
 type Active = { engine: Engine; audio: Audio; call: tl.TypeInputGroupCall; source: number; joinAttempted: boolean; closing: boolean };
@@ -32,8 +32,9 @@ export class TelegramVoice implements VoicePort {
     const exact = async (peer: Parameters<Client['getFullChat']>[0], timeout: number) => {
       const result = await bounded(this.assistant.getFullChat(peer), timeout);
       const full = result?.full;
-      if (result?.id !== chat || (result.raw && 'left' in result.raw && result.raw.left) ||
-          !full || !('call' in full) || !full.call) throw new Error('Voice Chat lookup did not return the exact active group.');
+      if (result?.id !== chat || !full) throw new Error('Voice Chat lookup did not return the exact group.');
+      if ((result.raw && 'left' in result.raw && result.raw.left) ||
+          !('call' in full) || full.call?._ !== 'inputGroupCall') return null;
       return result;
     };
     const direct = exact(chat, 3200);
@@ -56,8 +57,13 @@ export class TelegramVoice implements VoicePort {
     }
     return null;
   }
-  async start(chat: number, track: Track, finish: (failed: boolean) => void, offset = 0, clip?: VoiceClip, playbackSignal?: AbortSignal) {
+  async start(chat: number, track: Track, finish: (failed: boolean) => void, offset = 0, clip?: VoiceClip, playbackSignal?: AbortSignal, timing?: (stage: VoicePhase, duration: number) => void) {
     const preparation = clip?.signal ?? playbackSignal;
+    const measure = async <T>(stage: VoicePhase, work: () => Promise<T>) => {
+      const start = performance.now();
+      try { return await work(); }
+      finally { try { timing?.(stage, performance.now() - start); } catch { /* No observer affects playback. */ } }
+    };
     if (this.calls.has(chat)) throw new Error('Close the current stream before opening another.');
     preparation?.throwIfAborted();
     const lookup = async () => {
@@ -67,12 +73,12 @@ export class TelegramVoice implements VoicePort {
       if (!target || target.id !== chat || (target.raw && 'left' in target.raw && target.raw.left) || !full || !('call' in full)) return;
       return full.call?._ === 'inputGroupCall' ? full.call : undefined;
     };
-    let call = await lookup();
+    let call = await measure('call-lookup', lookup);
     if (!call) {
       if (clip) throw new PreviewStartError('no-call');
       throw new VoiceStartError('call-not-available', 'Open Voice Chat first. The assistant could not verify an active call in this group.');
     }
-    const audio = await this.media.audio(track, offset, clip, playbackSignal).catch((error: unknown) => {
+    const audio = await measure('prepare-media', () => this.media.audio(track, offset, clip, playbackSignal)).catch((error: unknown) => {
       throw clip ? new PreviewStartError('media') : error;
     });
     let transferred = false;
@@ -81,7 +87,8 @@ export class TelegramVoice implements VoicePort {
       for (let attempt = 0; ; attempt++) {
         preparation?.throwIfAborted();
         try {
-          await this.connectOnce(chat, call, audio, finish, preparation, priorSource, clip);
+          const current = call;
+          await measure('voice-connect', () => this.connectOnce(chat, current, audio, finish, preparation, priorSource, clip));
           transferred = true;
           return audio.seconds;
         } catch (error) {
@@ -94,8 +101,10 @@ export class TelegramVoice implements VoicePort {
             throw error;
           }
           priorSource = error.source;
-          await delay(450, undefined, { signal: preparation });
-          const fresh = await lookup();
+          const fresh = await measure('voice-retry', async () => {
+            await delay(450, undefined, { signal: preparation });
+            return lookup();
+          });
           // Do not jump to a replacement call after the original one ends.
           if (!fresh || fresh.id !== call.id) throw new VoiceStartError('call-not-available', 'The original Voice Chat is no longer available.');
           call = fresh;

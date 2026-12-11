@@ -8,6 +8,7 @@ import { inspectMediaTools } from '../config/media-status.js';
 import { provisionManagedMedia, type AutoMediaStage } from '../modules/update/media-setup.js';
 import { commandContext, isMusicGroup, mayReadPrivateStatus } from '../config/scope.js';
 import { bounded } from './time.js';
+import { lookupWithReceipt } from './lookup-receipt.js';
 import { botCommandHandles, readBotCommand } from './command-input.js';
 import { ReplyAnchors, replyScope } from './reply-anchors.js';
 import { maintainPlayerReply } from './player-reply.js';
@@ -43,7 +44,7 @@ import { browseCard, info, playerCard as renderPlayerCard, playerTiming, searchC
 import { homeCard, helpForInput, menuCard, statusCard, type MenuContext } from '../ui/menus.js';
 import { MenuSessions } from '../modules/menu/sessions.js';
 
-import { beginCommandTrace, markCommandTrace, playbackTrace, reportDiagnostic, reportPlaybackFailure } from '../modules/pampa/diagnostics/runtime-logs.js';
+import { beginCommandTrace, captureCommandTrace, markCapturedCommandTrace, markCommandTrace, playbackTrace, reportDiagnostic, reportPlaybackFailure, type CommandTraceHandle } from '../modules/pampa/diagnostics/runtime-logs.js';
 import { installPampa, pampaCommands } from '../modules/pampa/install.js';
 
 process.umask(0o077);
@@ -357,19 +358,26 @@ const autoUpdate = cfg.autoUpdate && revision ? setInterval(() => {
     .finally(() => { requestingUpdate = false; });
 }, 60_000) : undefined;
 autoUpdate?.unref();
-type Selection = { group: number; actor: number; messageId?: number; tracks: Track[]; expires: number; logPlay?: boolean; trace: PlaybackTrace };
+type Selection = { group: number; actor: number; messageId?: number; tracks: Track[]; expires: number; logPlay?: boolean; trace: PlaybackTrace; command?: CommandTraceHandle };
 const selections = new Map<string, Selection>();
 const expire = () => {
   for (const [key, value] of selections) if (value.expires <= Date.now()) selections.delete(key);
   if (selections.size >= 64) selections.delete(selections.keys().next().value!);
 };
 const trackFor = (u: User, track: Track) => ({ ...track, requestedBy: u.id, label: u.displayName.slice(0, 80) });
-const add = async (chat: number, u: User, tracks: Track[], log = false, trace?: PlaybackTrace, admission?: AbortSignal) => {
+const add = async (chat: number, u: User, tracks: Track[], log = false, trace?: PlaybackTrace, admission?: AbortSignal, command?: CommandTraceHandle) => {
   let recorded = false;
   try {
     if (absent.has(chat)) throw new Error('The bot is no longer in that group.');
-    return await rooms.enqueueMany(chat, tracks.map(t => ({ ...trackFor(u, t), diagnosticTrace: trace })), log || trace ? event => {
+    return await rooms.enqueueMany(chat, tracks.map(t => ({ ...trackFor(u, t), diagnosticTrace: trace })), log || trace || command ? event => {
       if (event.phase === 'failed') recorded = true;
+      if (command && (event.phase === 'started' || event.phase === 'failed')) {
+        for (const stage of ['call-lookup', 'prepare-media', 'voice-connect', 'voice-retry'] as const) {
+          const elapsed = event.timings?.[stage];
+          if (elapsed !== undefined) markCapturedCommandTrace(command, stage, undefined, elapsed);
+        }
+        if (event.phase === 'started') markCapturedCommandTrace(command, 'audio-started');
+      }
       if (log) logPlay(event);
     } : undefined, admission);
   } catch (error) {
@@ -649,8 +657,16 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
   if (name !== 'search' && !ticket) return;
   busy.add(chat.id);
   try {
-    const note = await reply(info('Working on your request',
-      name === 'search' ? 'Searching for matching tracks…' : 'Checking the requested source…', emoji), undefined, true);
+    const { receipt: note, result: lookup } = await lookupWithReceipt(async () => {
+      markCommandTrace(m.raw, 'lookup-start');
+      try {
+        return await waitForAdmission(ticket, async () => name === 'playlist' ? { tracks: await media.playlist(args), playlist: true as const } :
+          !args ? { tracks: [await telegramTrack(tg, m)] } :
+            name === 'play' ? media.playRequest(args) : media.candidates(args));
+      } finally { markCommandTrace(m.raw, 'lookup-done'); }
+    }, () => reply(info('Working on your request',
+      name === 'search' ? 'Searching for matching tracks…' : 'Checking the requested source…', emoji), undefined, true))
+      .catch(error => { if (ticket) admissions.cancel(chat.id, ticket); throw error; });
     const show = (markup: string) => editPanel(chat.id, chat.inputPeer, note.id, markup).then(sent => {
       markCommandTrace(m.raw, 'reply-edited');
       return sent;
@@ -660,10 +676,10 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     });
     let result: Awaited<ReturnType<Media['candidates']>>;
     try {
-      result = await waitForAdmission(ticket, async () => name === 'playlist' ? { tracks: await media.playlist(args), playlist: true as const } :
-        !args ? { tracks: [await telegramTrack(tg, m)] } :
-          name === 'play' ? media.playRequest(args) : media.candidates(args));
+      const outcome = await lookup;
+      if (!outcome.ok) throw outcome.error;
       ticket?.signal.throwIfAborted();
+      result = outcome.value;
     } catch (error) {
       if (error instanceof PlaybackPreparationCancelled) {
         void show(info('Playback cancelled', 'This source will not be queued.', emoji)).catch(() => {});
@@ -692,7 +708,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     if (name === 'search' || catalog) {
       expire();
       const token = randomBytes(8).toString('hex');
-      const entry: Selection = { actor: actor.id, group: chat.id, tracks, expires: Date.now() + 120_000, logPlay: logThisPlay, trace };
+      const entry: Selection = { actor: actor.id, group: chat.id, tracks, expires: Date.now() + 120_000, logPlay: logThisPlay, trace, command: captureCommandTrace(m.raw) };
       selections.set(token, entry);
       try { entry.messageId = note.id; await show(searchCard(tracks, token, emoji, catalog ? catalog.platform + ' · ' + catalog.title : undefined)); }
       catch (error) { selections.delete(token); throw error; }
@@ -705,7 +721,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
         return;
       }
       let v: PlayView;
-      try { v = await add(chat.id, actor, result.playlist ? tracks : tracks.slice(0, 1), logThisPlay, trace, ticket?.signal); }
+      try { v = await add(chat.id, actor, result.playlist ? tracks : tracks.slice(0, 1), logThisPlay, trace, ticket?.signal, captureCommandTrace(m.raw)); }
       catch (error) {
         if (error instanceof PlaybackPreparationCancelled) {
           void show(info('Playback cancelled', 'The requester or an admin ended this attempt.', emoji)).catch(() => {});
@@ -995,7 +1011,8 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
     try {
       void answer('Adding track…');
       const before = rooms.view(chat.id);
-      const v = await add(chat.id, actor, [track], entry.logPlay, entry.trace);
+      markCapturedCommandTrace(entry.command, 'selection-picked');
+      const v = await add(chat.id, actor, [track], entry.logPlay, entry.trace, undefined, entry.command);
       if (v.current && v.run !== before.run) {
         mountPanel(chat, query.messageId);
         updatePanel(chat.id, v);

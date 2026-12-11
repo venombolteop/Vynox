@@ -210,3 +210,19 @@ test('an EOF before the startup handshake finishes cannot leave the room stuck p
   assert.deepEqual(events, [1, 2]);
   await rooms.close();
 });
+
+test('a confirmed idle voice chat returns without scanning dialogs or preparing media', async () => {
+  const seen = [];
+  const assistant = {
+    async getFullChat(peer) { seen.push(peer); return { id: chat, full: { _: 'channelFull' } }; },
+    async *iterDialogs() { assert.fail('a known idle chat must not scan dialogs'); },
+  };
+  const timings = [];
+  const voice = new TelegramVoice(assistant, { audio: async () => assert.fail('no decode') },
+    () => assert.fail('no engine'), () => '@fixture');
+  await assert.rejects(voice.start(chat, track, () => {}, 0, undefined, undefined,
+    (stage, elapsed) => timings.push([stage, elapsed])), /Open Voice Chat/);
+  assert.deepEqual(seen, [chat]);
+  assert.equal(timings[0][0], 'call-lookup');
+  assert.ok(timings[0][1] >= 0);
+});

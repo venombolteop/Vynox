@@ -11,6 +11,7 @@ import type { CommandArt } from '../../ui/command-art.js';
 import { styleRichUi } from '../../ui/small-caps.js';
 import { replyScope } from '../../bot/reply-anchors.js';
 import { bounded } from '../../bot/time.js';
+import { LookupCache } from '../../media/lookup-cache.js';
 import { optionalTelegram, traceTelegramReads } from './diagnostics/telegram-read.js';
 import { themedGroupReply } from './ui/replies.js';
 import { botDisplayCell, deliverView, rulesView } from './ui/cards.js';
@@ -128,6 +129,9 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
   const taps = new TapGuard();
   const flood = new FloodBucket();
   const startedAt = Date.now();
+  const hostSnapshots = new LookupCache<Awaited<ReturnType<typeof collectSystemInfo>>>();
+  const readHostStats = () => hostSnapshots.get('host', 5000,
+    () => bounded(collectSystemInfo(stateDir), 6000), () => true);
   setSmartEmojiEntries(emojiCatalog);
   reportDiagnostic('ready');
   const greetingSeen = new GreetingDedupe();
@@ -393,7 +397,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         case 'alive': await send({ title: 'Bot online', quote: 'Connected over MTProto.', icon: 'signal', iconEmoji: '⚡',
           rows: [['Bot', botDisplayCell(self)], ['Connection', 'MTProto'], ['This chat', group ? 'Group reply' : 'Direct message']] }); return;
         case 'stats': {
-          const info = await bounded(collectSystemInfo(stateDir), 6000);
+          const info = await readHostStats();
           await send(statsView(info, {
             ...state.stats(),
             username: self.username ?? undefined, displayName: self.displayName, botId: self.id,
@@ -659,7 +663,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         if (!taps.tryEnter(chat.id)) { await answer('One tap at a time.'); return; }
         try {
           await answer('Loading stats…');
-          const info = await bounded(collectSystemInfo(stateDir), 6000);
+          const info = await readHostStats();
           await editCard(query, statsView(info, {
             ...state.stats(),
             username: self.username ?? undefined, displayName: self.displayName, botId: self.id,

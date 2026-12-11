@@ -20,3 +20,9 @@ The preflight checks Node 24, in-memory SQLite, native voice and artwork modules
 | Owner maintenance | Owner ID, authorized private DM for detailed status/logs/test report, managed updater installed if enabled. | Run `/status`, `/logs file`, and `/updatestatus`. Test upgrade and rollback separately on a test host. |
 
 When a traced Group Tools command cannot read a referenced message or verify permissions, the owner log names the failed check and records a recognized Telegram error or timeout, without exporting command arguments or private chat data. A slow or failed lookup must not be treated as confirmed admin authorization.
+
+## Measure group command latency
+
+On a test bot, send `/ping`, then `/play <track>` in an active Voice Chat and export `/logs file` from the owner DM. Match the numbered entries in **GROUP COMMAND TRACE**. Compare the elapsed time for Telegram's first confirmed reply, source lookup start/finish, media download plus FFmpeg preparation, and Voice Chat lookup/connect. “Voice transport ready” is a transport milestone, not proof sound reached a listener. A catalog selection records when the button was pressed, so the gap before that is not provider latency.
+
+Compare the same track and chat across releases, with cold and repeated requests separate. Keep track of API/local mode, and don't compare metadata-only lookup timing to first audible playback. Telegram delivery, upstream downloads and decoding can dominate the total regardless of the bot's implementation language.

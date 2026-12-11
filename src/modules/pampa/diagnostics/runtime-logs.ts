@@ -59,6 +59,14 @@ const commandSteps = {
   'role-read-failed': 'Telegram membership or permission check failed',
   'source-read-failed': 'Could not read the referenced Telegram message',
   'group-read-failed': 'Telegram group lookup failed',
+  'lookup-start': 'Source lookup started',
+  'lookup-done': 'Source lookup finished',
+  'audio-started': 'Voice transport ready',
+  'selection-picked': 'Requester selected a track',
+  'call-lookup': 'Telegram Voice Chat lookup',
+  'prepare-media': 'Media download and preparation',
+  'voice-connect': 'Voice transport connect',
+  'voice-retry': 'Voice retry wait and recheck',
   'handler-failed': 'Handler failed', 'playback-failed': 'Playback failed; see PLAYBACK FAILURES',
 } as const;
 type CommandStep = keyof typeof commandSteps;
@@ -145,11 +153,13 @@ export class RuntimeLogs {
         (SELECT seq FROM group_command_traces ORDER BY seq DESC LIMIT ?)`).run(now - commandAge, commandMax);
     } catch { /* Diagnostics must not break dispatch. */ }
   }
-  markCommand(ref: string, stage: CommandStep, elapsed: number, error?: unknown) {
+  markCommand(ref: string, stage: CommandStep, elapsed: number, error?: unknown, stageMs?: number) {
     if (!commandRef.test(ref) || !Object.hasOwn(commandSteps, stage) || stage === 'received' ||
         !Number.isFinite(elapsed) || elapsed < 0 || elapsed > 600_000) return;
     const safe = safeError(error);
-    const line = '\n+' + Math.round(elapsed) + ' ms: ' + commandSteps[stage] + (safe ? ' (' + safe + ')' : '');
+    const measured = typeof stageMs === 'number' && Number.isFinite(stageMs) && stageMs >= 0 && stageMs <= 600_000
+      ? ' (' + Math.round(stageMs) + ' ms)' : '';
+    const line = '\n+' + Math.round(elapsed) + ' ms: ' + commandSteps[stage] + measured + (safe ? ' (' + safe + ')' : '');
     try {
       this.db.prepare(`UPDATE group_command_traces SET steps = steps || ? WHERE ref = ? AND length(steps) + length(?) <= 1000 AND instr(steps, ?) = 0`)
         .run(line, ref, line, ': ' + commandSteps[stage]);
@@ -178,16 +188,20 @@ export class RuntimeLogs {
 let sink: RuntimeLogs | undefined;
 export function setRuntimeLogSink(logs?: RuntimeLogs) { sink = logs; }
 export function reportDiagnostic(event: Event) { sink?.write(event); }
-const commandContexts = new WeakMap<object, { ref: string; started: number }>();
+export type CommandTraceHandle = Readonly<{ ref: string; started: number }>;
+const commandContexts = new WeakMap<object, CommandTraceHandle>();
+export const captureCommandTrace = (raw: object) => commandContexts.get(raw);
 export function beginCommandTrace(raw: object, word: string, addressed: boolean, hasArgs: boolean) {
   if (!sink || commandContexts.has(raw)) return;
   const ref = 'GC-' + randomBytes(6).toString('hex').toUpperCase();
   commandContexts.set(raw, { ref, started: performance.now() });
   sink.beginCommand(ref, '/' + word + ' (' + (addressed ? 'addressed' : 'plain') + ', ' + (hasArgs ? 'with arguments' : 'no arguments') + ')');
 }
+export function markCapturedCommandTrace(entry: CommandTraceHandle | undefined, stage: CommandStep, error?: unknown, stageMs?: number) {
+  if (entry) sink?.markCommand(entry.ref, stage, performance.now() - entry.started, error, stageMs);
+}
 export function markCommandTrace(raw: object, stage: CommandStep, error?: unknown) {
-  const entry = commandContexts.get(raw);
-  if (entry) sink?.markCommand(entry.ref, stage, performance.now() - entry.started, error);
+  markCapturedCommandTrace(captureCommandTrace(raw), stage, error);
 }
 export function reportPlaybackFailure(failure: PlaybackFailure) { sink?.writePlaybackFailure(failure); }
 
