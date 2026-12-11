@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { config } from '../dist/config/env.js';
 import { Media } from '../dist/media/provider.js';
 import { LocalYoutube } from '../dist/media/platforms/youtube.js';
 import { PublicYoutubeSearch, publicSearchResults, rankPublicSearch } from '../dist/media/platforms/youtube-public-search.js';
@@ -90,7 +91,7 @@ test('enforces deadline and rejects oversized decoded responses', async () => {
   assert.equal(await huge.search('Haseen',5),undefined);
 });
 
-test('local mode uses ranked web results; API-first mode never fetches the page on API success', async () => {
+test('local mode uses ranked web results when downloader fails; API-first skips the page on success', async () => {
   const local = new Media({ffmpeg:cfg.ffmpeg,localYoutube:cfg},async url => {
     assert.equal(new URL(url).pathname,'/results');
     return reply(haseen);
@@ -136,26 +137,69 @@ test('configured cookie or proxy file suppresses the direct search, even after a
   assert.equal(n,1);
 });
 
-test('falls back to the real yt-dlp wrapper on unavailable HTML, but filters unmatched downloader rows', async t => {
-  const dir = await mkdtemp(join(tmpdir(),'vm-fast-fallback-'));
-  t.after(() => rm(dir,{recursive:true,force:true}));
-  const bin = join(dir,'yt-dlp');
-  const marker=join(dir,'ran');
-  await writeFile(bin, '#!/bin/sh\nprintf 1 >> ' + JSON.stringify(marker) +
-    '\nprintf \'%s\\n\' ' + "'" + JSON.stringify({entries:[
-      {id:id(3),title:'Medical NTRK video',duration:180},
-      {id:id(2),title:'Haseen Talwiinder (Official Visualizer)',duration:200,uploader:'Talwiinder'}
-    ]}) + "'\n", {mode:0o700});
-  const { readFile } = await import('node:fs/promises');
-  let webCalls=0;
-  const local = new LocalYoutube({...cfg,bin},undefined,async () => {
-    webCalls++; return new Response(null,{status:503});
+async function fixtureDownloader(t, command) {
+  const dir = await mkdtemp(join(tmpdir(), 'vm-fallback-order-'));
+  t.after(() => rm(dir, { recursive:true, force:true }));
+  const bin = join(dir, 'yt-dlp'), marker = join(dir, 'ran');
+  await writeFile(bin, '#!/bin/sh\nprintf 1 >> ' + JSON.stringify(marker) + '\n' + command + '\n', { mode:0o700 });
+  return { bin, marker, dir };
+}
+const metadata = entries => "printf '%s\\n' '" + JSON.stringify({ entries }) + "'";
+
+test('usable yt-dlp rows end the search before public web, and auto begins with API', async t => {
+  const { bin, marker } = await fixtureDownloader(t,metadata([{ id:id(4), title:'Haseen by yt-dlp',duration:183 }]));
+  const routes=[];
+  const media = new Media({ffmpeg:cfg.ffmpeg,mediaBase:'http://127.0.0.1:3200',fallbackYoutube:{...cfg,bin}},async url => {
+    const host=new URL(url).hostname;
+    routes.push(host);
+    assert.equal(host,'127.0.0.1');
+    await assert.rejects(readFile(marker),{code:'ENOENT'});
+    return new Response(null,{status:503});
   });
-  assert.deepEqual((await local.search('Haseen Talwiinder',5)).map(row => row.id),[id(2)]);
-  assert.deepEqual(await local.search('qxzv ntrk 9m7p4w8k2d6r5t',5),[]);
-  assert.equal(webCalls,1);
-  assert.equal(await readFile(marker,'utf8'),'11');
-  const weak = new LocalYoutube({...cfg,bin},undefined,async () => reply([video(5,'Wrong track','Other')]));
-  assert.deepEqual(await weak.search('Haseen Talwiinder',5),[]);
-  assert.equal(await readFile(marker,'utf8'),'11');
+  const [track] = await media.search('Haseen Talwiinder');
+  assert.equal(track.id,id(4));
+  assert.equal(track.youtubeBackend,'local');
+  assert.equal(await readFile(marker,'utf8'),'1');
+  assert.deepEqual(routes,['127.0.0.1']);
+});
+
+test('empty API and only unplayable yt-dlp rows trigger public web in that order', async t => {
+  const {bin,marker} = await fixtureDownloader(t,metadata([{id:id(4),title:'Private video',availability:'private',duration:183}]));
+  const routes=[];
+  const media=new Media({ffmpeg:cfg.ffmpeg,mediaBase:'http://127.0.0.1:3200',fallbackYoutube:{...cfg,bin}},async url => {
+    const host=new URL(url).hostname; routes.push(host);
+    if(host === '127.0.0.1') return Response.json({results:[]});
+    assert.equal(await readFile(marker,'utf8'),'1');
+    return reply(haseen);
+  });
+  const [track]=await media.search('Haseen Talwiinder NDS Rippy');
+  assert.equal(track.id,id(2));
+  assert.equal(track.youtubeBackend,'local');
+  assert.deepEqual(routes,['127.0.0.1','www.youtube.com']);
+});
+
+test('rate limits never trigger a new access path and weak web matches preserve the original failure', async t => {
+  const rated=await fixtureDownloader(t,"echo 'HTTP Error 429' >&2; exit 1");
+  const local=new LocalYoutube({...cfg,bin:rated.bin},undefined,async () => assert.fail('rate limited'));
+  await assert.rejects(local.search('Haseen',5),{reason:'rate'});
+  assert.equal(await readFile(rated.marker,'utf8'),'1');
+  const timed=await fixtureDownloader(t,"echo 'request timed out' >&2; exit 1");
+  let called=false;
+  const weak=new LocalYoutube({...cfg,bin:timed.bin},undefined,async () => {
+    called=true; return reply([video(1,'Wrong result','Random')]);
+  });
+  await assert.rejects(weak.search('Haseen',5),{reason:'timeout'});
+  assert.equal(called,true);
+});
+
+test('real config enables last fallback by default and preserves explicit opt-out',async t => {
+  const {dir}=await fixtureDownloader(t,metadata([]));
+  const env={VM_API_ID:'1',VM_API_HASH:'b'.repeat(32),VM_MEDIA_MODE:'local',VM_STATE_DIR:dir};
+  assert.equal(config(env).localYoutube.fastSearch,true);
+  const {mkdir}=await import('node:fs/promises');
+  await mkdir(join(dir,'youtube'),{recursive:true});
+  await writeFile(join(dir,'youtube','settings.json'),JSON.stringify({fastSearch:false}),{mode:0o600});
+  assert.equal(config(env).localYoutube.fastSearch,false);
+  const local=new LocalYoutube({...cfg,fastSearch:false,bin:'/usr/bin/false'},undefined,async () => assert.fail('opted out'));
+  await assert.rejects(local.search('Haseen',5));
 });

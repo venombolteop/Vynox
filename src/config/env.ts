@@ -70,7 +70,7 @@ export function config(env = process.env) {
       browser: tools.browser, plugins: join(youtube, 'wpc', 'plugins'), display: '/usr/bin/xvfb-run' } : undefined;
     // Never silently switch a migrated proxy/cookie setup to a direct request.
     const migrateCredentials = Boolean(env.VM_YTDLP_COOKIES?.trim() || env.VM_YTDLP_PROXY?.trim());
-    return { bin, ffmpeg, fastSearch: settings.fastSearch === true, fragments, maxHeight, playerClients: [...new Set<string>(playerClients)], runtimes, wpc, aria2c: settings.aria2c === false ? undefined : '/usr/bin/aria2c',
+    return { bin, ffmpeg, fastSearch: settings.fastSearch !== false, fragments, maxHeight, playerClients: [...new Set<string>(playerClients)], runtimes, wpc, aria2c: settings.aria2c === false ? undefined : '/usr/bin/aria2c',
       cookieFile: join(youtube, 'cookies', 'cookies.txt'), proxyFile: join(youtube, 'proxy', 'proxy.txt'), migrateCredentials };
   };
   const localYoutube = wantsLocal ? readLocalYoutube() : undefined;

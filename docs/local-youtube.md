@@ -19,7 +19,7 @@ The bot and installer use the same persistent `VM_STATE_DIR` (default: `./state`
 
 Cookies and proxy files must be owned by the runtime user or otherwise readable only by that user (mode 0600). They're read at request time and never written back or sent to Telegram or GitHub. Don't share them. If migrating from `VM_YTDLP_COOKIES` or `VM_YTDLP_PROXY`, populate the files before removing those old entries. Local requests refuse to proceed while the legacy credential entries are set, so a previously proxied host does not silently go direct.
 
-**API mode:** Keep `VM_MEDIA_MODE=auto` and `VM_MEDIA_URL` set if you're already using the Media API. Choose `VM_MEDIA_MODE=local` to use yt-dlp for YouTube; a configured API can still supply lyrics. If there's no API URL and the binary is installed, auto selects local. With both installed, auto tries the API first, then uses local yt-dlp for network errors, API timeouts or server errors. Normal empty results, authorization failures and other client rejections do not trigger fallback. Lyrics remain API-only. Set `VM_MEDIA_MODE=api` to opt out entirely.
+**API mode:** Keep `VM_MEDIA_MODE=auto` and `VM_MEDIA_URL` set if you're already using the Media API. Choose `VM_MEDIA_MODE=local` to use yt-dlp for YouTube; a configured API can still supply lyrics. If there's no API URL and the binary is installed, auto selects local. With both installed, auto tries the API first, then uses local yt-dlp for network errors, API timeouts or server errors. Authorization failures and other client rejections do not trigger fallback. Keyword searches can also fall through on an empty result when the key-free chain below is available. Lyrics remain API-only. Set `VM_MEDIA_MODE=api` to opt out entirely.
 
 **Managed systemd:** Use the service's actual user and state directory. For the stock managed Next unit those are `venom-next` and `/var/lib/venommusic-next`. From a checkout containing the updated script, if the managed Node 24 runtime is in its standard migration location:
 
@@ -32,16 +32,16 @@ For other systemd hosts or containers, adapt the runtime user, Node path and per
 
 After setup, the bot owner’s DM `/status` shows the selected YouTube source separately from the tools detected on the bot host. In `auto` mode a configured Media API stays primary. The status card shows when the local fallback is configured. A detected tool is not a live YouTube or Telegram connectivity check.
 
-In auto mode, search allows up to 12 seconds for the API and 25 seconds for local yt-dlp if needed. Link lookup uses 15/25 seconds and playlists 20/35 seconds. Downloads and clips have separate bounded deadlines. If both search providers time out, try a known public YouTube link to distinguish search from direct track lookup. Failed `/play` attempts are in the owner’s `/logs file` even when Telegram playback logging is disabled.
+In auto mode, search allows up to 12 seconds for the API and 25 seconds for local yt-dlp if needed. Link lookup uses 15/25 seconds and playlists 20/35 seconds. Downloads and clips have separate bounded deadlines. If the search providers time out, try a known public YouTube link to distinguish search from direct track lookup. Failed `/play` attempts are in the owner’s `/logs file` even when Telegram playback logging is disabled.
 
-## Optional key-free keyword search
+## Key-free keyword search as a last fallback
 
-In the bot's existing `VM_STATE_DIR/youtube/settings.json`, add `"fastSearch": true` (preserve the other settings), then restart the test bot or let the next managed release reload its configuration. To turn it off, set it to `false` or remove it. Managed provisioning preserves this field. No extra Python package, API key, or account is required. yt-dlp is still required for playback.
+In auto mode, a configured Media API goes first. If normal keyword lookup is unavailable or returns no playable candidates, the bot tries local yt-dlp, then the public YouTube search page if yt-dlp returns no usable candidates or fails with an eligible error. In local mode, the order is yt-dlp then the public page. API-only mode never calls the page. Existing API client rejections, yt-dlp rate limits, login requirements, and access denials are not retried through the public page.
 
-- In local mode, keyword searches try YouTube's public web search page before yt-dlp. In auto mode with a configured Media API, that API still goes first; key-free search only runs if the existing local fallback is selected. API-only mode never calls it.
-- With a cookie or proxy file containing data, or an invalid private file, the existing downloader path is used instead. The public request does not read or forward cookies, proxy credentials, API keys, or other chat metadata.
-- Requests have a 4.5-second deadline, a 4 MiB response limit, limited concurrency, an in-memory 90-second cache, and backoff for blocked or unavailable pages. No retry loop or page-script execution. If the page fails or yields no supported videos, the existing yt-dlp lookup runs. Low-confidence matches do not autoplay; try a more precise title/artist or a direct link. This check is heuristic, not proof that a match is correct or playable.
-- Direct links, playlist lookup, download, and lyrics do not use this feature. Owner-DM `/status` shows the configured mode, not a live connectivity test.
+- Enabled by default when local yt-dlp is configured; set `"fastSearch": false` in the bot's existing `VM_STATE_DIR/youtube/settings.json` and reload to turn it off. No API key, Python package, or account is required for the public page; yt-dlp is still required for playback.
+- Nonempty cookie/proxy files or an invalid private configuration suppress the public page. It never receives cookies, proxy credentials, API keys, or chat metadata.
+- The final step has a 4.5-second deadline, 4 MiB response limit, limited concurrency, a 90-second in-memory cache, and backoff. It does not autoplay low-confidence matches. A match is not proof of playback.
+- Direct links, playlists, downloads and lyrics do not use this feature. Owner-DM `/status` displays what is configured, not a live connectivity test.
 
 ## Managed bot updates
 

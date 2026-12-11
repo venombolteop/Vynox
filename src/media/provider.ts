@@ -181,8 +181,12 @@ export class Media {
     const key = 'search:' + limit + ':' + createHash('sha256').update(query).digest('hex');
     return this.lookupTracks('search', key, async () => {
       const result = object(await this.json('search', { q: query, limit }, mediaTimeouts.apiSearch)).results;
-      return Array.isArray(result) ? result.slice(0, limit).flatMap(item => trackOf(item) ?? []) : [];
-    }, async provider => (await provider.search(query, limit)).flatMap(item => localTrackOf(item) ?? []));
+      const tracks = Array.isArray(result) ? result.slice(0, limit).flatMap(item => trackOf(item) ?? []) : [];
+      // A normal empty search can enter the opt-in-compatible local chain, but not API-only mode.
+      if (!tracks.length && this.fallback && await this.fallback.canUsePublicSearch())
+        throw new MediaApiUnavailable({ stage: 'search', reason: 'empty' });
+      return tracks;
+    }, async provider => (await provider.search(query, limit, item => !!localTrackOf(item))).flatMap(item => localTrackOf(item) ?? []));
   }
   async playlist(input: string): Promise<Track[]> {
     let id = input;

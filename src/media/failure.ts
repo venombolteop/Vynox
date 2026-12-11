@@ -4,7 +4,7 @@ export const mediaStages = {
 } as const;
 export type MediaStage = keyof typeof mediaStages;
 export const apiReasons = {
-  network: 'Connection failed', timeout: 'Request timed out', http: 'HTTP rejection', response: 'Invalid or missing media response',
+  network: 'Connection failed', timeout: 'Request timed out', http: 'HTTP rejection', response: 'Invalid or missing media response', empty: 'No playable search matches',
 } as const;
 export type ApiIncident = { stage: MediaStage; reason: keyof typeof apiReasons; status?: number; backoff?: true };
 export const localReasons = {

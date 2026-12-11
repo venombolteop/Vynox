@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { access, lstat, mkdtemp, open, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { PublicYoutubeSearch, rankPublicSearch } from './youtube-public-search.js';
+import { PublicYoutubeSearch } from './youtube-public-search.js';
 import { mediaTimeouts } from '../timeouts.js';
 import { classifyYoutubeFailure, LocalYoutubeError, type LocalReason } from '../failure.js';
 
@@ -196,26 +196,28 @@ export class LocalYoutube {
     try { return JSON.parse(json) ?? {}; } catch { throw error('invalid metadata response.', 'data'); }
   }
   private entries(value: unknown): unknown[] { return Array.isArray(value) ? value : []; }
-  async search(query: string, limit: number) {
+  async search(query: string, limit: number, usable: (row: unknown) => boolean = () => true): Promise<unknown[]> {
     if (query.length < 2 || query.length > 200 || !Number.isInteger(limit) || limit < 1 || limit > 25)
       throw error('invalid search.');
-    const useFast = await this.canUsePublicSearch();
-    if (useFast) {
-      const publicMatches = await this.publicSearch!.search(query, limit);
-      if (publicMatches !== undefined) return publicMatches;
+    let failure: LocalYoutubeError | undefined;
+    try {
+      const metadata = await this.metadata(['--flat-playlist', '--playlist-end', String(limit)],
+        'ytsearch' + limit + ':' + query, mediaTimeouts.localSearch);
+      if (!Array.isArray(metadata.entries)) throw error('invalid search metadata response.', 'data');
+      const entries = metadata.entries.slice(0, limit).filter(usable);
+      if (entries.length) return entries;
+    } catch (e) {
+      this.shutdown?.throwIfAborted();
+      // Don't try a new access path after an upstream denial, rate limit or private configuration error.
+      if (!(e instanceof LocalYoutubeError) || !['timeout', 'network', 'runtime', 'solver', 'data', 'unknown'].includes(e.reason)) throw e;
+      failure = e;
     }
-    const entries = this.entries((await this.metadata(['--flat-playlist', '--playlist-end', String(limit)],
-      'ytsearch' + limit + ':' + query, mediaTimeouts.localSearch)).entries).slice(0, limit);
-    if (!useFast) return entries;
-    // An unavailable web page must not turn into unfiltered autoplay of yt-dlp guesses.
-    const rows = entries.flatMap(row => {
-      if (!row || typeof row !== 'object') return [];
-      const item = row as Record<string, unknown>;
-      if (typeof item.id !== 'string' || !videoId.test(item.id) || typeof item.title !== 'string') return [];
-      const channel = item.channel ?? item.uploader;
-      return [{ ...item, id: item.id, title: item.title, channel: typeof channel === 'string' ? channel : undefined }];
-    });
-    return rankPublicSearch(query, rows, limit);
+    if (await this.canUsePublicSearch()) {
+      const matches = await this.publicSearch!.search(query, limit);
+      if (matches?.length) return matches;
+    }
+    if (failure) throw failure;
+    return [];
   }
   async resolve(id: string) {
     if (!videoId.test(id)) throw error('invalid video ID.');

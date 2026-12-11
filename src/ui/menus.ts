@@ -96,7 +96,7 @@ export function statusCard(ctx: MenuContext, ids: EmojiPalette, token?: string) 
   const diagnostics = tools ? quote('Local media tools · host checks', ids, 'SOURCE') + table([
     ['yt-dlp', detected(tools.ytDlp), 'SOURCE'],
     ...(ctx.fastYoutubeSearch ? [['Key-free search', ctx.fastYoutubeSearch === 'local'
-      ? 'Enabled for public keywords' : 'Enabled on local fallback', 'SOURCE'] as const] : []),
+      ? 'Last fallback after yt-dlp' : 'Last fallback after API and yt-dlp', 'SOURCE'] as const] : []),
     ['JS runtimes', tools.runtimes.join(' · '), 'SETTINGS'],
     ['FFmpeg', detected(tools.ffmpeg), 'SETTINGS'],
     ['aria2c', detected(tools.aria2), 'SOURCE'],
