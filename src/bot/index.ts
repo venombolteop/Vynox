@@ -449,7 +449,8 @@ async function browse(m: Message, name: 'play' | 'search' | 'playlist' | 'vplay'
   try {
     let tracks: Track[];
     try {
-      tracks = name === 'playlist' ? await media.playlist(args) : (await media.candidates(args)).tracks;
+      const ownerPreview = name === 'search' && mayReadPrivateStatus(m.chat, m.sender, cfg.ownerId);
+      tracks = name === 'playlist' ? await media.playlist(args) : (await media.candidates(args, ownerPreview)).tracks;
       if (name === 'vplay') tracks = tracks.filter(t => t.source === 'api' && !!t.seconds && t.seconds <= 180);
     } catch (error) {
       const reason = error instanceof Error && /^(?:Give |Use |Media API|Local YouTube:|Spotify did not|Apple Music did not|SoundCloud did not|JioSaavn did not|Resso did not)/.test(error.message) ?

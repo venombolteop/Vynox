@@ -37,7 +37,7 @@ export function config(env = process.env) {
   const wantsFallback = mediaMode === 'auto' && !!mediaBase && executable.installed;
   const readLocalYoutube = (): LocalYoutubeConfig => {
     const settingsPath = join(youtube, 'settings.json');
-    let settings: { maxHeight?: unknown; fragments?: unknown; aria2c?: unknown; wpc?: unknown; fastSearch?: unknown; playerClients?: unknown } = {};
+    let settings: { maxHeight?: unknown; fragments?: unknown; aria2c?: unknown; wpc?: unknown; fastSearch?: unknown; fastSearchCookies?: unknown; playerClients?: unknown } = {};
     try {
       if (existsSync(settingsPath)) {
         const file = lstatSync(settingsPath);
@@ -60,6 +60,8 @@ export function config(env = process.env) {
       throw new Error('YouTube wpc setting must be true or false.');
     if (settings.fastSearch !== undefined && typeof settings.fastSearch !== 'boolean')
       throw new Error('YouTube fastSearch setting must be true or false.');
+    if (settings.fastSearchCookies !== undefined && typeof settings.fastSearchCookies !== 'boolean')
+      throw new Error('YouTube fastSearchCookies setting must be true or false.');
     const playerClients = settings.playerClients ?? ['default', 'tv', 'tv_samsung', 'web', 'mweb'];
     const allowed = ['default', 'tv', 'tv_samsung', 'web', 'mweb', 'web_safari', 'web_music'];
     if (!Array.isArray(playerClients) || !playerClients.length || playerClients.length > 5 ||
@@ -70,7 +72,7 @@ export function config(env = process.env) {
       browser: tools.browser, plugins: join(youtube, 'wpc', 'plugins'), display: '/usr/bin/xvfb-run' } : undefined;
     // Never silently switch a migrated proxy/cookie setup to a direct request.
     const migrateCredentials = Boolean(env.VM_YTDLP_COOKIES?.trim() || env.VM_YTDLP_PROXY?.trim());
-    return { bin, ffmpeg, fastSearch: settings.fastSearch !== false, fragments, maxHeight, playerClients: [...new Set<string>(playerClients)], runtimes, wpc, aria2c: settings.aria2c === false ? undefined : '/usr/bin/aria2c',
+    return { bin, ffmpeg, fastSearch: settings.fastSearch !== false, fastSearchCookies: settings.fastSearchCookies !== false, fragments, maxHeight, playerClients: [...new Set<string>(playerClients)], runtimes, wpc, aria2c: settings.aria2c === false ? undefined : '/usr/bin/aria2c',
       cookieFile: join(youtube, 'cookies', 'cookies.txt'), proxyFile: join(youtube, 'proxy', 'proxy.txt'), migrateCredentials };
   };
   const localYoutube = wantsLocal ? readLocalYoutube() : undefined;

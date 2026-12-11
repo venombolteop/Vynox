@@ -39,8 +39,9 @@ In auto mode, search allows up to 12 seconds for the API and 25 seconds for loca
 In auto mode, a configured Media API goes first. If normal keyword lookup is unavailable or returns no playable candidates, the bot tries local yt-dlp, then the public YouTube search page if yt-dlp returns no usable candidates or fails with an eligible error. In local mode, the order is yt-dlp then the public page. API-only mode never calls the page. Existing API client rejections, yt-dlp rate limits, login requirements, and access denials are not retried through the public page.
 
 - Enabled by default when local yt-dlp is configured; set `"fastSearch": false` in the bot's existing `VM_STATE_DIR/youtube/settings.json` and reload to turn it off. No API key, Python package, or account is required for the public page; yt-dlp is still required for playback.
-- Nonempty cookie/proxy files or an invalid private configuration suppress the public page. It never receives cookies, proxy credentials, API keys, or chat metadata.
-- The final step has a 4.5-second deadline, 4 MiB response limit, limited concurrency, a 90-second in-memory cache, and backoff. It does not autoplay low-confidence matches. A match is not proof of playback.
+- yt-dlp still uses the saved cookie file. A valid cookie file no longer disables the guest web lookup, which sends no credentials. A nonempty proxy file or an invalid private configuration suppresses direct web search.
+- Only the configured Telegram owner's DM `/search` can try a signed-in YouTube page after a clean guest miss. It uses scoped, unexpired cookies from the same private file and never follows redirects. Its results are not shared with groups or cached. Set `"fastSearchCookies": false` to disable just this private preview; guest fallback and yt-dlp are unchanged. Guest transport failure, rate limits, and access denials do not trigger a signed-in retry.
+- Each web request has a 4.5-second deadline, a 4 MiB response limit, limited concurrency and backoff. Guest results use a 90-second in-memory cache. It does not autoplay low-confidence matches. A match is not proof of playback.
 - Direct links, playlists, downloads and lyrics do not use this feature. Owner-DM `/status` displays what is configured, not a live connectivity test.
 
 ## Managed bot updates

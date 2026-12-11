@@ -161,7 +161,7 @@ export class PublicYoutubeSearch {
     this.cache = new LookupCache(now, 128, 4);
   }
 
-  /** undefined = use yt-dlp; [] = known low-confidence results, never autoplay. */
+  /** undefined = lookup unavailable; [] = recognized page without confident matches. */
   async search(query: string, limit: number): Promise<SearchVideo[] | undefined> {
     this.shutdown?.throwIfAborted();
     const normalized = query.normalize('NFKC').trim().replace(/\s+/gu, ' ');
@@ -175,7 +175,17 @@ export class PublicYoutubeSearch {
     return videos && rankPublicSearch(normalized, videos, limit).map(video => ({ ...video }));
   }
 
-  private async fetchPage(query: string) {
+  // Owner-only callers must fence the destination and never cache these results.
+  async privateSearch(query: string, limit: number, cookie: string): Promise<SearchVideo[] | undefined> {
+    this.shutdown?.throwIfAborted();
+    const normalized = query.normalize('NFKC').trim().replace(/\s+/gu, ' ');
+    if (normalized.length < 2 || normalized.length > 200 || /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(normalized) ||
+        !Number.isInteger(limit) || limit < 1 || limit > 25) return;
+    const videos = await this.fetchPage(normalized, cookie);
+    return videos && rankPublicSearch(normalized, videos, limit);
+  }
+
+  private async fetchPage(query: string, cookie?: string) {
     if (this.now() < this.pauseUntil || this.active >= 3) return;
     this.active++;
     try {
@@ -183,9 +193,9 @@ export class PublicYoutubeSearch {
       const signal = this.shutdown ? AbortSignal.any([this.shutdown, deadline]) : deadline;
       const url = new URL('https://www.youtube.com/results');
       url.search = new URLSearchParams({ search_query: query, hl: 'en', gl: 'IN' }).toString();
-      const response = await this.fetcher(url, { signal, redirect: 'error', credentials: 'omit', headers: { accept: 'text/html' } });
+      const response = await this.fetcher(url, { signal, redirect: 'error', credentials: 'omit', cache: 'no-store', headers: { accept: 'text/html', ...(cookie ? { cookie } : {}) } });
       const data = publicSearchResults(await htmlBody(response));
-      if (!data?.length) throw new ResponsePause(10_000);
+      if (!data) throw new ResponsePause(10_000);
       return data;
     } catch (e) {
       this.shutdown?.throwIfAborted();

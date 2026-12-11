@@ -203,3 +203,53 @@ test('real config enables last fallback by default and preserves explicit opt-ou
   const local=new LocalYoutube({...cfg,fastSearch:false,bin:'/usr/bin/false'},undefined,async () => assert.fail('opted out'));
   await assert.rejects(local.search('Haseen',5));
 });
+
+test('with a cookie file, guest fallback stays anonymous and only owner previews retry signed in', async t => {
+  const {bin,dir} = await fixtureDownloader(t,metadata([]));
+  const cookieFile=join(dir,'cookies.txt');
+  await writeFile(cookieFile,[
+    '# Netscape HTTP Cookie File',
+    '#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t0\tSYNTHETIC_OK\ttest-only',
+    '.google.com\tTRUE\t/\tTRUE\t0\tOTHER_ORIGIN\tnever',
+    '.youtube.com\tTRUE\t/watch\tTRUE\t0\tWRONG_PATH\tnever',
+    '.youtube.com\tTRUE\t/\tTRUE\t1\tEXPIRED\tnever',
+    '.youtube.com\tTRUE\t/\tTRUE\t0\tINVALID\tone; two'
+  ].join('\n'),{mode:0o600});
+  const calls=[];
+  const media=new Media({ffmpeg:cfg.ffmpeg,localYoutube:{...cfg,bin,cookieFile,fastSearchCookies:true}},async (url,init) => {
+    const target = new URL(url);
+    assert.equal(target.origin,'https://www.youtube.com');
+    assert.equal(target.pathname,'/results');
+    assert.equal(init.redirect,'error');
+    assert.equal(init.cache,'no-store');
+    const cookie = new Headers(init.headers).get('cookie');
+    calls.push(cookie);
+    if(cookie) assert.equal(cookie,'SYNTHETIC_OK=test-only');
+    return reply(cookie ? haseen : [video(8,'Other results','Another channel')]);
+  });
+  const [publicResult, privateResult] = await Promise.all([
+    media.search('Haseen Talwiinder NDS Rippy'),
+    media.search('Haseen Talwiinder NDS Rippy',5,true)
+  ]);
+  assert.deepEqual(publicResult,[]);
+  assert.equal(privateResult[0].id,id(2));
+  assert.deepEqual(await media.search('Haseen Talwiinder NDS Rippy'),[]);
+  assert.equal((await media.search('Haseen Talwiinder NDS Rippy',5,true))[0].id,id(2));
+  assert.deepEqual(calls,[null,'SYNTHETIC_OK=test-only','SYNTHETIC_OK=test-only']);
+});
+
+test('guest denial or rate limit never causes an owner-cookie retry', async t => {
+  const {bin,dir} = await fixtureDownloader(t,metadata([]));
+  const cookieFile=join(dir,'cookies.txt');
+  await writeFile(cookieFile,'# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tTEST\tfixture\n',{mode:0o600});
+  for (const status of [403,429]) {
+    let calls=0;
+    const local=new LocalYoutube({...cfg,bin,cookieFile,fastSearchCookies:true},undefined,async (_url, init) => {
+      calls++;
+      assert.equal(new Headers(init.headers).has('cookie'),false);
+      return new Response(null,{status});
+    });
+    assert.deepEqual(await local.search('Haseen',5,undefined,true),[]);
+    assert.equal(calls,1);
+  }
+});

@@ -150,16 +150,16 @@ export class Media {
       throw new MediaApiUnavailable({ stage: endpoint, reason: 'response' });
     }
   }
-  async candidates(query: string): Promise<{ tracks: Track[]; catalog?: CatalogTrack }> {
+  async candidates(query: string, ownerPreview = false): Promise<{ tracks: Track[]; catalog?: CatalogTrack }> {
     const catalog = await catalogTrack(query, this.fetcher, this.shutdown);
-    if (!catalog) return { tracks: await this.search(query) };
+    if (!catalog) return { tracks: await this.search(query, 5, ownerPreview) };
     for (const words of catalogQueries(catalog)) {
       const matches = rankCatalogTracks(catalog, await this.search(words));
       if (matches.length) return { catalog, tracks: matches };
     }
     return { catalog, tracks: [] };
   }
-  async search(query: string, requestedLimit = 5): Promise<Track[]> {
+  async search(query: string, requestedLimit = 5, ownerPreview = false): Promise<Track[]> {
     if (query === 'sample' && this.options.sample) return [{ source: 'sample', id: 'sample', title: 'Local test audio' }];
     if (query.length < 2 || query.length > 200) throw new Error('Give a song name of 2–200 characters.');
     if (/^https?:\/\//i.test(query)) {
@@ -178,7 +178,7 @@ export class Media {
       });
     }
     const limit = Number.isInteger(requestedLimit) ? Math.max(1, Math.min(25, requestedLimit)) : 5;
-    const key = 'search:' + limit + ':' + createHash('sha256').update(query).digest('hex');
+    const key = (ownerPreview ? 'owner-preview:' : 'search:') + limit + ':' + createHash('sha256').update(query).digest('hex');
     return this.lookupTracks('search', key, async () => {
       const result = object(await this.json('search', { q: query, limit }, mediaTimeouts.apiSearch)).results;
       const tracks = Array.isArray(result) ? result.slice(0, limit).flatMap(item => trackOf(item) ?? []) : [];
@@ -186,7 +186,7 @@ export class Media {
       if (!tracks.length && this.fallback && await this.fallback.canUsePublicSearch())
         throw new MediaApiUnavailable({ stage: 'search', reason: 'empty' });
       return tracks;
-    }, async provider => (await provider.search(query, limit, item => !!localTrackOf(item))).flatMap(item => localTrackOf(item) ?? []));
+    }, async provider => (await provider.search(query, limit, item => !!localTrackOf(item), ownerPreview)).flatMap(item => localTrackOf(item) ?? []));
   }
   async playlist(input: string): Promise<Track[]> {
     let id = input;

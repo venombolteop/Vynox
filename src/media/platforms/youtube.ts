@@ -3,12 +3,13 @@ import { constants } from 'node:fs';
 import { access, lstat, mkdtemp, open, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { youtubeSearchCookieHeader } from './youtube-search-cookies.js';
 import { PublicYoutubeSearch } from './youtube-public-search.js';
 import { mediaTimeouts } from '../timeouts.js';
 import { classifyYoutubeFailure, LocalYoutubeError, type LocalReason } from '../failure.js';
 
 export type LocalYoutubeConfig = { bin: string; cookies?: string; proxy?: string; cookieFile?: string; proxyFile?: string;
-  migrateCredentials?: boolean; fastSearch?: boolean; ffmpeg: string; fragments?: number; aria2c?: string; maxHeight?: number;
+  migrateCredentials?: boolean; fastSearch?: boolean; fastSearchCookies?: boolean; ffmpeg: string; fragments?: number; aria2c?: string; maxHeight?: number;
   runtimes?: Partial<Record<'deno' | 'quickjs' | 'bun', string>>; playerClients?: string[];
   wpc?: { bin: string; browser: string; plugins: string; display: string } };
 const cap = 64 * 1024 * 1024;
@@ -54,14 +55,22 @@ export class LocalYoutube {
   }
 
   async canUsePublicSearch(): Promise<boolean> {
-    if (!this.publicSearch || this.config.migrateCredentials || this.config.cookies || this.config.proxy) return false;
-    const files = [this.config.cookieFile, this.config.proxyFile].filter((path): path is string => !!path);
-    const clean = await Promise.all(files.map(async path => {
-      // An invalid, symlinked, inaccessible, or nonempty private config is not permission to go direct.
-      try { const file = await lstat(path); return file.isFile() && file.size === 0 && !(file.mode & 0o077); }
+    if (!this.publicSearch || this.config.migrateCredentials || this.config.proxy) return false;
+    const safeFile = async (path: string | undefined, empty: boolean) => {
+      if (!path) return true;
+      try { const file = await lstat(path); return file.isFile() && (!empty || file.size === 0) && !(file.mode & 0o077); }
       catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT'; }
-    }));
-    return clean.every(Boolean);
+    };
+    // A cookie file does not stop guest lookup; a proxy still must never be bypassed.
+    return await safeFile(this.config.proxyFile, true) &&
+      await safeFile(this.config.cookieFile ?? this.config.cookies, false);
+  }
+
+  private async privateSearchCookie() {
+    const path = this.config.cookieFile ?? this.config.cookies;
+    if (!this.config.fastSearchCookies || !path) return;
+    try { return youtubeSearchCookieHeader(await privateText(path, 1024 * 1024, 'cookies.txt', !!this.config.cookieFile)); }
+    catch { return; }
   }
 
   private async run(args: string[], input: string, timeout: number, outer?: AbortSignal, outputDir?: string, fileCap = cap) {
@@ -196,7 +205,7 @@ export class LocalYoutube {
     try { return JSON.parse(json) ?? {}; } catch { throw error('invalid metadata response.', 'data'); }
   }
   private entries(value: unknown): unknown[] { return Array.isArray(value) ? value : []; }
-  async search(query: string, limit: number, usable: (row: unknown) => boolean = () => true): Promise<unknown[]> {
+  async search(query: string, limit: number, usable: (row: unknown) => boolean = () => true, ownerPreview = false): Promise<unknown[]> {
     if (query.length < 2 || query.length > 200 || !Number.isInteger(limit) || limit < 1 || limit > 25)
       throw error('invalid search.');
     let failure: LocalYoutubeError | undefined;
@@ -215,6 +224,16 @@ export class LocalYoutube {
     if (await this.canUsePublicSearch()) {
       const matches = await this.publicSearch!.search(query, limit);
       if (matches?.length) return matches;
+      // Only a completed guest lookup without good matches can trigger a signed-in lookup.
+      // A failed, redirected, denied or rate-limited request is not retried with cookies.
+      if (ownerPreview && matches && await this.canUsePublicSearch()) {
+        const cookie = await this.privateSearchCookie();
+        if (cookie && await this.canUsePublicSearch()) {
+          this.shutdown?.throwIfAborted();
+          const privateMatches = await this.publicSearch!.privateSearch(query, limit, cookie);
+          if (privateMatches?.length) return privateMatches;
+        }
+      }
     }
     if (failure) throw failure;
     return [];
