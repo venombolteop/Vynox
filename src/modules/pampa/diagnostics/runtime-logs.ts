@@ -40,6 +40,7 @@ const labels = {
   'music-reply-unconfirmed': 'Music command reply delivery was not confirmed',
   'music-command-failed': 'Music command failed before it could complete',
   'report-send': 'Telegram did not confirm report logger delivery',
+  'telegram-read-timeout': 'A Telegram lookup timed out before a command or callback could complete',
 } as const;
 type Event = keyof typeof labels;
 type RuntimeEntry = { time: number; event: Event };
@@ -55,6 +56,9 @@ const commandSteps = {
   'sender-blocked': 'Sender not eligible', 'owner-only': 'Owner-only command', 'update-blocked': 'Update pending',
   'reply-sent': 'Telegram confirmed a reply', 'reply-edited': 'Telegram confirmed a result edit',
   'reply-failed': 'Reply not confirmed', 'edit-failed': 'Result edit not confirmed',
+  'role-read-failed': 'Telegram membership or permission check failed',
+  'source-read-failed': 'Could not read the referenced Telegram message',
+  'group-read-failed': 'Telegram group lookup failed',
   'handler-failed': 'Handler failed', 'playback-failed': 'Playback failed; see PLAYBACK FAILURES',
 } as const;
 type CommandStep = keyof typeof commandSteps;
@@ -68,7 +72,7 @@ const timedRpc = /^(?:FLOOD_(?:PREMIUM_)?WAIT|SLOWMODE_WAIT)(?:_\d{1,8})?$/;
 function safeError(error: unknown) {
   const code = error && typeof error === 'object' && 'text' in error && typeof error.text === 'string' ? error.text : '';
   if (knownRpc.has(code) || timedRpc.test(code)) return code;
-  if (error instanceof Error && (error.name === 'TimeoutError' || /^(Operation timed out\.|MTProto (?:request )?timed out)$/i.test(error.message))) return 'Timeout';
+  if (error instanceof Error && (error.name === 'TimeoutError' || /^(Operation timed out\.|Telegram read timed out\.|MTProto (?:request )?timed out)$/i.test(error.message))) return 'Timeout';
   if (error instanceof Error && error.message === 'No live Telegram reply target remained.') return 'No live reply target';
   if (error instanceof Error && error.name === 'AbortError') return 'Cancelled or deadline reached';
   return error === undefined ? '' : 'Unclassified error';

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
+import { optionalTelegram } from '../diagnostics/telegram-read.js';
 import { reportDiagnostic } from '../diagnostics/runtime-logs.js';
 import type { Chat, Message, TelegramClient, User } from '@mtcute/node';
 import type { View } from '../ui/cards.js';
@@ -36,7 +37,7 @@ function human(sender: Message['sender']) {
 async function replyMember(tg: Client, chat: Chat, message: Message) {
   const reply = explicitReply(message);
   if (reply?.origin !== 'same_chat' || !reply.id || reply.isScheduled) return null;
-  const original = await tg.getReplyTo(message).catch(() => null);
+  const original = await optionalTelegram('source', () => tg.getReplyTo(message));
   if (!original || original.id !== reply.id || original.chat.id !== chat.id || original.isService) return null;
   return human(original.sender);
 }
@@ -102,7 +103,7 @@ export async function karmaCommand(tg: Client, state: GroupState, chat: Chat, me
     if (value !== 'on' && value !== 'off') {
       return card('Karma', 'Reply with /karma +1 or /karma -1 to vote. Admins: /karma on or /karma off.');
     }
-    const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: actor }).catch(() => null);
+    const member = await optionalTelegram('role', () => tg.getChatMember({ chatId: chat.inputPeer, userId: actor }));
     if (!mayManageRules(member?.status)) return card('Karma', 'Only a verified group admin can change this.');
     state.setKarmaOn(chat.id, value === 'on');
     return status();

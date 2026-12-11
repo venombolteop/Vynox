@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
+import { optionalTelegram, readTelegram } from '../diagnostics/telegram-read.js';
 import { reportDiagnostic } from '../diagnostics/runtime-logs.js';
 import type { tl } from '@mtcute/core';
 import type { Chat, ChatMember, Message, TelegramClient, User } from '@mtcute/node';
@@ -82,7 +83,7 @@ export async function moderate(tg: ModClient, state: GroupState, botId: number, 
     cmd === 'invitelink' ? 'inviteUsers' :
     cmd === 'promote' || cmd === 'fullpromote' || cmd === 'demote' || cmd === 'title' ? 'addAdmins' :
     'banUsers';
-  const lookup = (peer: User | 'me') => tg.getChatMember({ chatId: chat.inputPeer, userId: peer });
+  const lookup = (peer: User | 'me') => readTelegram('role', () => tg.getChatMember({ chatId: chat.inputPeer, userId: peer }));
   const actionRows = (...details: [string, CardCell][]): [string, CardCell][] => [
     ...details, ['Action by', profileMention(actor)], ['Action', '/' + cmd],
   ];
@@ -100,7 +101,7 @@ export async function moderate(tg: ModClient, state: GroupState, botId: number, 
     // Both calls are read-only. Start them together only after the requester
     // passes the same live authorization check as before.
     const replyRead = Promise.resolve().then(() => replyInfo?.origin === 'same_chat' && replyInfo.id && !replyInfo.isScheduled
-      ? tg.getReplyTo(message) : null).then(value => ({ value }), error => ({ error }));
+      ? readTelegram('source', () => tg.getReplyTo(message)) : null).then(value => ({ value }), error => ({ error }));
     const botMember = needsTelegramRights ? await lookup('me') : null;
     if (deletesReply && (!mayAct(botMember, 'banUsers') || !mayAct(botMember, 'deleteMessages'))) {
       return alert('Bot permissions needed', 'Give the bot both Restrict Members and Delete Messages.');
@@ -228,7 +229,7 @@ export async function moderate(tg: ModClient, state: GroupState, botId: number, 
       // IDs are scoped to the supergroup, not a forum topic. Inspect the
       // bounded range by ID and delete only verified regular messages.
       const candidates = Array.from({ length: to - from + 1 }, (_, index) => from + index);
-      const checked = await tg.getMessages(chat.inputPeer, candidates).catch(() => null);
+      const checked = await optionalTelegram('source', () => tg.getMessages(chat.inputPeer, candidates));
       const eligible = new Set<number>();
       for (const item of checked ?? []) {
         if (!item || item.isService || item.chat.id !== chat.id || !candidates.includes(item.id)) continue;

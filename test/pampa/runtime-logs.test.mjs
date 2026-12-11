@@ -119,3 +119,24 @@ test('group command trace retains distinct same-second attempts and sanitizes Te
     assert.equal(logs.retainedCommands(now).length, 150);
   } finally { logs.close(); }
 });
+
+test('stalled Group Tools reads stop waiting once and record the exact stage, not private input', async t => {
+  const { optionalTelegram, traceTelegramReads } = await import('../../dist/modules/pampa/diagnostics/telegram-read.js');
+  const { beginCommandTrace } = await import('../../dist/modules/pampa/diagnostics/runtime-logs.js');
+  const store = new RuntimeLogs(':memory:');
+  const raw = {};
+  setRuntimeLogSink(store);
+  t.after(() => { setRuntimeLogSink(); store.close(); });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  beginCommandTrace(raw, 'setrules', false, true);
+  let calls = 0;
+  const result = traceTelegramReads(raw, () => optionalTelegram('role', () => {
+    calls++;
+    return new Promise(() => {});
+  }, 100));
+  await Promise.resolve();
+  t.mock.timers.tick(101);
+  assert.equal(await result, null);
+  assert.equal(calls, 1);
+  assert.match(store.retainedCommands()[0].text, /Telegram membership or permission check failed \(Timeout\)/);
+});

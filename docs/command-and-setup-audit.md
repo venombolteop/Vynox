@@ -1,0 +1,22 @@
+# Command and setup checks
+
+A successful compile does not establish permissions, connectivity or the behavior of a live Telegram group. The command parser checks known spellings and active aliases consistently. State-changing commands still verify their individual Telegram permissions. Local lookup deadlines do not retry Telegram mutations.
+
+## Read-only setup preflight
+
+For a checkout, run `npm run build && npm run doctor` as the same user and with the same environment as the bot. For an already built release, run `npm run doctor` from that release. Use the normal deployment environment file; do not paste it into chat.
+
+The preflight checks Node 24, in-memory SQLite, native voice and artwork modules, token syntax and runtime configuration, state-directory access, assistant-file presence, FFmpeg, media-route configuration and the updater backend marker when enabled. It creates no state files, opens no Telegram connection and prints no credentials or file paths. A warning is not a verified failure; for example, an assistant session file can exist without having valid authorization. A host reported ready still needs a live check.
+
+## Command-family verification
+
+| Family | Setup or permissions to confirm | Live verification |
+|---|---|---|
+| Menus, help, profiles | Bot accepts group updates and can reply in the same topic. | Run plain and addressed `/ping`, `/grouphelp`, and `/info`. Open a stats card; a tap gets one acknowledgement. |
+| Notes, rules, goodbye, karma | Group Tools SQLite and state directory; current admin where required. | Save and fetch a note, preview a goodbye, and verify a single valid karma vote updates the score once. |
+| Moderation, filters, reports | Check `/fixgroup`, then individual bot/admin rights. A valid report logger must be linked before forwarding. | Use a disposable test group and consenting test members. Verify reply targets, current permissions and topic routing before testing destructive commands. |
+| Setup, FAQ packs, Moment, stickers | Writable state, configured dependencies, matching role/author approvals. | Check that previews do not apply changes and long operations do not send duplicate results. |
+| Music and media | Licensed/available source, assistant authorized, active Voice Chat and FFmpeg. | Follow the playback audit; metadata success is not proof of audible playback. |
+| Owner maintenance | Owner ID, authorized private DM for detailed status/logs/test report, managed updater installed if enabled. | Run `/status`, `/logs file`, and `/updatestatus`. Test upgrade and rollback separately on a test host. |
+
+When a traced Group Tools command cannot read a referenced message or verify permissions, the owner log names the failed check and records a recognized Telegram error or timeout, without exporting command arguments or private chat data. A slow or failed lookup must not be treated as confirmed admin authorization.

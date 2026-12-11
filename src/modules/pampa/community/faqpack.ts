@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
+import { optionalTelegram } from '../diagnostics/telegram-read.js';
 import { reportDiagnostic } from '../diagnostics/runtime-logs.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -56,7 +57,7 @@ function decode(payload: unknown): readonly Note[] | undefined {
 async function authorized(tg: Client, chat: Chat, actor: Message['sender']): Promise<boolean> {
   if (chatMode(chat) !== 'group' || !Number.isSafeInteger(chat.id) || chat.id >= 0 || actor.type !== 'user' ||
       actor.isBot || actor.isDeleted || !Number.isSafeInteger(actor.id) || actor.id <= 0) return false;
-  const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: actor }).catch(() => null);
+  const member = await optionalTelegram('role', () => tg.getChatMember({ chatId: chat.inputPeer, userId: actor }));
   return mayManageRules(member?.status) && !member?.permissions?.anonymous;
 }
 

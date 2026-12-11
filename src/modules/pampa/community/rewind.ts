@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
+import { optionalTelegram } from '../diagnostics/telegram-read.js';
 import { reportDiagnostic } from '../diagnostics/runtime-logs.js';
 import { DatabaseSync } from 'node:sqlite';
 import type { Chat, Message, TelegramClient } from '@mtcute/node';
@@ -155,7 +156,7 @@ export async function rewindCommand(tg: Client, store: RewindStore, chat: Chat, 
   if (arg === 'on' || arg === 'off') {
     const actor = message.sender;
     if (actor.type !== 'user' || actor.isBot || actor.isDeleted) return notice('Use your own admin account, not anonymous mode.');
-    const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }).catch(() => null);
+    const member = await optionalTelegram('role', () => tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }));
     if (!mayManageRules(member?.status)) return notice('Only a verified group admin can change this.');
     store.setEnabled(chat.id, arg === 'on');
     return notice(arg === 'on'

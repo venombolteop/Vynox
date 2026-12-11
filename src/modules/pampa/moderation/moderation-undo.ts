@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
+import { readTelegram } from '../diagnostics/telegram-read.js';
 import { randomBytes } from 'node:crypto';
 import type { Chat, ChatMember, TelegramClient, User } from '@mtcute/node';
 import { mayReplaceEdit } from '../ui/anchored-card.js';
@@ -69,11 +70,11 @@ const allowed = (member: ChatMember | null) => member?.status === 'creator' ||
 const keyFor = (chatId: number, targetId: number) => `${chatId}:${targetId}`;
 
 async function readTarget(tg: Client, chat: Chat, target: User, kind: UndoAction['kind']): Promise<ChatMember | null> {
-  const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: target });
+  const member = await readTelegram('role', () => tg.getChatMember({ chatId: chat.inputPeer, userId: target }));
   if (kind !== 'ban' || (member && member.status !== 'left') || !tg.getChatMembers) return member;
   // A banned peer may be absent from an ordinary participant read. Consult
   // only one bounded page of Telegram's explicit removed-user list.
-  const banned = await tg.getChatMembers(chat.inputPeer, { type: 'banned', limit: 40 });
+  const banned = await readTelegram('role', () => tg.getChatMembers!(chat.inputPeer, { type: 'banned', limit: 40 }));
   const exact = banned.slice(0, 40).filter(({ raw }) => raw._ === 'channelParticipantBanned' &&
     raw.peer._ === 'peerUser' && raw.peer.userId === target.id);
   return exact.length === 1 ? exact[0]! : null;
@@ -202,11 +203,11 @@ export class ModerationUndo {
     if (!release) return notice('Another moderation action is in progress.');
     try {
       const chatId = chat.inputPeer;
-      if (!allowed(await tg.getChatMember({ chatId, userId: actor }))) {
+      if (!allowed(await readTelegram('role', () => tg.getChatMember({ chatId, userId: actor })))) {
         return notice('You need the Telegram permission to restrict members.');
       }
       const action = entry.action;
-      if (action.kind !== 'warn' && !allowed(await tg.getChatMember({ chatId, userId: 'me' }))) {
+      if (action.kind !== 'warn' && !allowed(await readTelegram('role', () => tg.getChatMember({ chatId, userId: 'me' })))) {
         return notice('The bot needs permission to restrict members.');
       }
       const member = await readTarget(tg, chat, entry.target, action.kind);

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
+import { optionalTelegram } from '../diagnostics/telegram-read.js';
 import { randomBytes } from 'node:crypto';
 import type { Chat, Message, TelegramClient, User } from '@mtcute/node';
 import { profileMention, type View } from '../ui/cards.js';
@@ -58,7 +59,7 @@ function planned(snapshot: SetupSnapshot, preset: Preset): SetupChange[] {
 async function authorized(tg: Client, chat: Chat, actor: Message['sender'] | User): Promise<boolean> {
   if (chatMode(chat) !== 'group' || !Number.isSafeInteger(chat.id) || chat.id >= 0 ||
       actor.type !== 'user' || actor.isBot || actor.isDeleted || !Number.isSafeInteger(actor.id) || actor.id <= 0) return false;
-  const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: actor }).catch(() => null);
+  const member = await optionalTelegram('role', () => tg.getChatMember({ chatId: chat.inputPeer, userId: actor }));
   return mayManageRules(member?.status) && !member?.permissions?.anonymous;
 }
 

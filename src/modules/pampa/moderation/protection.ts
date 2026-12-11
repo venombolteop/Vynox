@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
+import { optionalTelegram, readTelegram } from '../diagnostics/telegram-read.js';
 import { randomInt } from 'node:crypto';
 import { bounded } from '../../../bot/time.js';
 import type { Chat, ChatMember, InputPeerLike, Message, TelegramClient, User } from '@mtcute/node';
@@ -112,7 +113,7 @@ function hasRight(member: Member, right: Right) {
   return member?.status === 'creator' || (member?.status === 'admin' && member.permissions?.[right] === true);
 }
 async function lookup(tg: Client, chat: Chat, user: User | 'me') {
-  return tg.getChatMember({ chatId: chat.inputPeer, userId: user }).catch(() => null);
+  return optionalTelegram('role', () => tg.getChatMember({ chatId: chat.inputPeer, userId: user }));
 }
 
 /**
@@ -136,7 +137,7 @@ async function lookupCached(tg: Client, chatId: InputPeerLike, user: User | 'me'
   const cache = memberCacheFor(tg);
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < ttl) return hit.member;
-  const member = await tg.getChatMember({ chatId, userId: user }).catch(() => null);
+  const member = await optionalTelegram('role', () => tg.getChatMember({ chatId, userId: user }));
   cache.set(key, { member, at: Date.now() });
   if (cache.size > 1024) {
     const oldest = cache.keys().next().value;
@@ -151,7 +152,7 @@ function actorOf(message: Message) {
 async function repliedUser(tg: Client, chat: Chat, message: Message) {
   const reply = explicitReply(message);
   if (reply?.origin !== 'same_chat' || !reply.id || reply.isScheduled) return null;
-  const original = await tg.getReplyTo(message).catch(() => null);
+  const original = await optionalTelegram('source', () => tg.getReplyTo(message));
   return original?.chat.id === chat.id && original.id === reply.id && !original.isService &&
     original.sender.type === 'user' && !original.sender.isBot && !original.sender.isDeleted
     ? original.sender as User : null;
@@ -545,7 +546,7 @@ async function findLogger(tg: Client, peer: InputPeerLike, expectedId?: number):
 }
 
 async function loggerRole(tg: Client, chat: Chat, userId: User | 'me'): Promise<Member | undefined> {
-  try { return await tg.getChatMember({ chatId: chat.inputPeer, userId }); }
+  try { return await readTelegram('role', () => tg.getChatMember({ chatId: chat.inputPeer, userId })); }
   catch { return undefined; }
 }
 
@@ -556,7 +557,7 @@ async function localReply(tg: Client, chat: Chat, message: Message): Promise<Mes
       !Number.isSafeInteger(reply.id) || !reply.id || reply.id <= 0 || reply.id === message.id) return null;
   const valid = (target: Message | null | undefined): target is Message =>
     target?.id === reply.id && target.chat.id === chat.id && !target.isService && !target.isScheduled;
-  const fromReply = await tg.getReplyTo(message).catch(() => null);
+  const fromReply = await optionalTelegram('source', () => tg.getReplyTo(message));
   if (fromReply) return valid(fromReply) ? fromReply : null;
   // Older or quoted reply headers can fail the by-reply lookup. Try the exact
   // verified target ID only in the same group; never follow a cross-chat quote.
@@ -683,7 +684,7 @@ export async function protectionCommand(tg: Client, state: GroupState, chat: Cha
         if (reference.origin !== 'same_chat' || reference.isScheduled || !reference.id) {
           return box('Filter not saved', 'Reply to a regular message in this group.');
         }
-        const original = await tg.getReplyTo(message).catch(() => null);
+        const original = await optionalTelegram('source', () => tg.getReplyTo(message));
         if (!validFilterSource(original, chat, reference.id)) {
           return box('Filter not saved', 'The replied message is protected, temporary or unavailable.');
         }
@@ -793,7 +794,7 @@ export async function protectionCommand(tg: Client, state: GroupState, chat: Cha
       if (!resolved || resolved.type !== 'chat' || resolved.chatType !== 'channel' || !resolved.username) {
         return box('Force-subscribe', 'Telegram did not resolve that public channel.');
       }
-      const botMember = await tg.getChatMember({ chatId: resolved.inputPeer, userId: 'me' }).catch(() => null);
+      const botMember = await optionalTelegram('role', () => tg.getChatMember({ chatId: resolved.inputPeer, userId: 'me' }));
       if (!botMember || !admin(botMember)) {
         return box('Channel admin needed', `Add the bot as an admin in @${resolved.username}.`);
       }

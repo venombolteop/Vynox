@@ -11,6 +11,7 @@ import type { CommandArt } from '../../ui/command-art.js';
 import { styleRichUi } from '../../ui/small-caps.js';
 import { replyScope } from '../../bot/reply-anchors.js';
 import { bounded } from '../../bot/time.js';
+import { optionalTelegram, traceTelegramReads } from './diagnostics/telegram-read.js';
 import { themedGroupReply } from './ui/replies.js';
 import { botDisplayCell, deliverView, rulesView } from './ui/cards.js';
 import type { Card, View } from './ui/cards.js';
@@ -102,6 +103,23 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
     runtimeLogs = new RuntimeLogs(resolve(rulesDir, 'bot-diagnostics.sqlite'));
     setRuntimeLogSink(runtimeLogs);
   } catch { console.warn('Group tools runtime diagnostic storage unavailable.'); }
+  const groupSettingsCard = (chatId: number) => {
+    const flood = state.setting(chatId, 'flood.limit');
+    return settingsView({
+      goodbye: state.greeting(chatId, 'goodbye').enabled,
+      fsub: state.setting(chatId, 'fsub.channel') ?? undefined,
+      locks: state.locks(chatId).length,
+      flood: flood && Number(flood) > 0 ? flood : undefined,
+      blacklist: state.blacklist(chatId).length,
+      filters: state.listFilters(chatId).length,
+      approved: state.approvedUsers(chatId).length,
+      karma: state.karmaOn(chatId),
+      rewind: rewind.enabled(chatId),
+      reports: state.setting(chatId, 'reports') === 'on',
+      log: state.setting(chatId, 'log.channel.verified') ? 'Linked' :
+        state.setting(chatId, 'log.channel') ? 'Re-link required' : undefined,
+    });
+  };
   const recordKarma: KarmaObserver = (chatId, voter, member, delta) => {
     rewind.record(chatId, { id: voter.id, displayName: voter.displayName },
       { id: member.id, displayName: member.displayName }, delta);
@@ -220,7 +238,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
     return PropagationAction.Stop;
   }, -1);
 
-  dispatcher.onNewMessage(async (message) => {
+  dispatcher.onNewMessage(message => traceTelegramReads(message.raw, async () => {
     if (message.isOutgoing || message.isService) return;
     const input = readBotCommand(message.text, handles);
     if (!input || !groupCommands.has(input.word)) return;
@@ -269,7 +287,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
           const filename = 'bot-diagnostics.txt';
           const file = diagnosticsFile(entries, updater, Date.now(), runtimeLogs?.retainedCommands() ?? []);
           await deliverReply(target, reply => tg.sendMedia(chat.inputPeer, { type: 'document', file,
-            fileName: filename, fileMime: 'text/plain' }, { ...reply, silent: true }));
+            fileName: filename, fileMime: 'text/plain' }, { ...reply, silent: true, abortSignal: AbortSignal.timeout(15_000) }));
         } else {
           const view = request === undefined ? diagnosticsView([], 'usage') :
             diagnosticsView(entries.slice(0, request), runtimeLogs ? 'ok' : entries.length ? 'ok' : 'unavailable');
@@ -352,22 +370,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
           return;
         }
         if (cmd === 'groupsettings') {
-          const goodbye = state.greeting(chat.id, 'goodbye');
-          const fsub = state.setting(chat.id, 'fsub.channel');
-          await send(settingsView({
-            goodbye: goodbye.enabled,
-            fsub: fsub ?? undefined,
-            locks: state.locks(chat.id).length,
-            flood: state.setting(chat.id, 'flood.limit'),
-            blacklist: state.blacklist(chat.id).length,
-            filters: state.listFilters(chat.id).length,
-            approved: state.approvedUsers(chat.id).length,
-            karma: state.karmaOn(chat.id),
-            rewind: rewind.enabled(chat.id),
-            reports: state.setting(chat.id, 'reports') === 'on',
-            log: state.setting(chat.id, 'log.channel.verified') ??
-              (state.setting(chat.id, 'log.channel') ? 'Re-link required' : undefined),
-          }));
+          await send(groupSettingsCard(chat.id));
           return;
         }
         await send(await groupAdmins(tg, chat));
@@ -390,7 +393,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         case 'alive': await send({ title: 'Bot online', quote: 'Connected over MTProto.', icon: 'signal', iconEmoji: '⚡',
           rows: [['Bot', botDisplayCell(self)], ['Connection', 'MTProto'], ['This chat', group ? 'Group reply' : 'Direct message']] }); return;
         case 'stats': {
-          const info = await collectSystemInfo(stateDir);
+          const info = await bounded(collectSystemInfo(stateDir), 6000);
           await send(statsView(info, {
             ...state.stats(),
             username: self.username ?? undefined, displayName: self.displayName, botId: self.id,
@@ -418,7 +421,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
           if (sender.type !== 'user' || sender.isBot) {
             await notice('Send from your own admin account, not anonymously or as a channel.'); return;
           }
-          const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: sender.inputPeer }).catch(() => null);
+          const member = await optionalTelegram('role', () => tg.getChatMember({ chatId: chat.inputPeer, userId: sender.inputPeer }));
           if (!mayManageRules(member?.status)) { await notice('Only a verified group admin can change rules.'); return; }
           if (setting) {
             const value = normalizeRules(arg);
@@ -433,7 +436,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         }
       }
     } finally { active--; }
-  }, 8);
+  }), 8);
 
   // Ordinary group messages: explicit #note lookups and opt-in member service events.
   dispatcher.onNewMessage(async (message) => {
@@ -443,7 +446,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
     const send = (view: View) => sendCard(chat.id, chat.inputPeer,
       view, target, { silent: true });
     if (!message.isService) {
-      if (!message.text.startsWith('/')) {
+      if (!message.text.trimStart().startsWith('/')) {
         const guard = await guardMessage({ tg, state, chat, message, flood, moderationUndo })
           .catch(() => null);
         if (guard?.delete) await tg.deleteMessagesById(chat.id, [message.id]).catch(() => undefined);
@@ -520,7 +523,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
     const chat = query.chat;
     const data = query.dataStr ?? '';
     const answer = async (text?: string) => {
-      try { await query.answer(text ? { text } : undefined); }
+      try { await bounded(query.answer(text ? { text } : undefined), 5000); }
       catch { reportDiagnostic('callback'); console.warn('Could not acknowledge a callback'); }
     };
     if (!supportsChat(chat) || query.user.isBot || query.user.isDeleted ||
@@ -653,35 +656,24 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
       if (action === 'menu' || action.startsWith('page:')) {
         view = helpMenuView(Number(action.split(':')[1] ?? 0) || 0);
       } else if (action === 'stats') {
-        await answer('Loading stats…');
-        const info = await collectSystemInfo(stateDir);
-        view = statsView(info, {
-          ...state.stats(),
-          username: self.username ?? undefined, displayName: self.displayName, botId: self.id,
-          uptimeMs: Date.now() - startedAt,
-          rssMb: Math.round(process.memoryUsage().rss / 1_048_576),
-        });
+        if (!taps.tryEnter(chat.id)) { await answer('One tap at a time.'); return; }
+        try {
+          await answer('Loading stats…');
+          const info = await bounded(collectSystemInfo(stateDir), 6000);
+          await editCard(query, statsView(info, {
+            ...state.stats(),
+            username: self.username ?? undefined, displayName: self.displayName, botId: self.id,
+            uptimeMs: Date.now() - startedAt,
+            rssMb: Math.round(process.memoryUsage().rss / 1_048_576),
+          }));
+        } finally { taps.leave(chat.id); }
+        return;
       } else if (action === 'settings') {
         if (chat.type !== 'chat' || chatMode(chat) !== 'group') {
           await answer('Group settings live in a group chat.');
           return;
         }
-        const goodbye = state.greeting(chat.id, 'goodbye');
-        const fsub = state.setting(chat.id, 'fsub.channel');
-        view = settingsView({
-          goodbye: goodbye.enabled,
-          fsub: fsub ?? undefined,
-          locks: state.locks(chat.id).length,
-          flood: state.setting(chat.id, 'flood.limit'),
-          blacklist: state.blacklist(chat.id).length,
-          filters: state.listFilters(chat.id).length,
-          approved: state.approvedUsers(chat.id).length,
-          karma: state.karmaOn(chat.id),
-          rewind: rewind.enabled(chat.id),
-          reports: state.setting(chat.id, 'reports') === 'on',
-          log: state.setting(chat.id, 'log.channel.verified') ??
-              (state.setting(chat.id, 'log.channel') ? 'Re-link required' : undefined),
-        });
+        view = groupSettingsCard(chat.id);
       } else if (action.startsWith('module:')) {
         view = helpModuleView(action.slice('module:'.length));
       } else {

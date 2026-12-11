@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
+import { optionalTelegram } from '../diagnostics/telegram-read.js';
 import type { Chat, Message, TelegramClient } from '@mtcute/node';
 import type { View } from '../ui/cards.js';
 import { profileMention } from '../ui/cards.js';
@@ -18,8 +19,8 @@ const box = (title: string, quote: string, featured: string, lines?: readonly st
 
 async function isAdmin(tg: CommunityClient, chat: Chat, message: Message) {
   const actor = message.sender;
-  if (actor.type !== 'user' || actor.isBot) return false;
-  const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: actor }).catch(() => null);
+  if (actor.type !== 'user' || actor.isBot || actor.isDeleted) return false;
+  const member = await optionalTelegram('role', () => tg.getChatMember({ chatId: chat.inputPeer, userId: actor }));
   return mayManageRules(member?.status);
 }
 
@@ -44,7 +45,7 @@ export async function noteCommand(tg: CommunityClient, state: GroupState, chat: 
   const parts = /^(\S+)(?:\s+([\s\S]*))?$/.exec(args);
   const key = readNoteKey(parts?.[1] ?? '');
   if (!key) return result('Use a note name with 1–32 letters, digits, underscores or hyphens.');
-  if (command === 'get') return getNote(state, chat.id, key);
+  if (command === 'get') return parts?.[2]?.trim() ? result('Use /get name.') : getNote(state, chat.id, key);
   if (!await isAdmin(tg, chat, message)) return result('Only a verified group admin can change notes.');
   if (command === 'clear') {
     if (parts?.[2]?.trim()) return result('Use /clear name.');
@@ -53,7 +54,7 @@ export async function noteCommand(tg: CommunityClient, state: GroupState, chat: 
   let text = parts?.[2] ?? '';
   const reply = explicitReply(message);
   if (!text && reply?.origin === 'same_chat' && reply.id && !reply.isScheduled) {
-    const original = await tg.getReplyTo(message).catch(() => null);
+    const original = await optionalTelegram('source', () => tg.getReplyTo(message));
     if (original?.chat.id === chat.id && original.id === reply.id && !original.isService &&
         !original.isContentProtected && !chat.hasContentProtection) text = original.text;
   }
@@ -93,7 +94,8 @@ export async function greetingCommand(tg: CommunityClient, state: GroupState, ch
     state.setGreeting(chat.id, kind, args.toLowerCase() === 'on');
     return reply(args.toLowerCase() === 'on' ? 'Enabled' : 'Disabled');
   }
-  if (command.startsWith('reset')) {
+  if (command === 'resetgoodbye') {
+    if (args.trim()) return reply('Send /resetgoodbye without arguments.');
     state.setGreetingText(chat.id, kind, null);
     return reply('Default text restored.');
   }
@@ -106,8 +108,7 @@ export async function greetingCommand(tg: CommunityClient, state: GroupState, ch
 
 export async function groupAdmins(tg: Pick<TelegramClient, 'getChatMembers'>, chat: Chat): Promise<View> {
   // For basic groups mtcute returns regular participants too and slices before filtering.
-  const members = await tg.getChatMembers(chat.inputPeer, { type: 'admins', limit: chat.chatType === 'group' ? 0 : 100 })
-    .catch(() => null);
+  const members = await optionalTelegram('group', () => tg.getChatMembers(chat.inputPeer, { type: 'admins', limit: chat.chatType === 'group' ? 0 : 100 }));
   const visible = members?.filter(member =>
     (member.status === 'admin' || member.status === 'creator') && !member.permissions?.anonymous);
   return {
