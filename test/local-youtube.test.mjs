@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDecoder } from '../dist/media/ffmpeg-stream.js';
 import { Media } from '../dist/media/provider.js';
+import { LocalYoutube } from '../dist/media/platforms/youtube.js';
 import { mediaTimeouts } from '../dist/media/timeouts.js';
 import { mediaDiagnostic } from '../dist/media/failure.js';
 import { config } from '../dist/config/env.js';
@@ -122,11 +123,11 @@ test('local download routes audio and video into the existing FFmpeg playback ou
       assert.ok(output.seconds >= 0.99);
       assert.equal(!!output.video, video);
       if (output.video) {
-        assert.deepEqual([output.video.width, output.video.height], [1280, 720]);
+        assert.deepEqual([output.video.width, output.video.height], [64, 64]);
         assert.equal((await stat(output.video.path)).size, (await stat(path)).size);
       }
       const { a } = JSON.parse(await readFile(capture, 'utf8'));
-      assert.equal(a[a.indexOf('--format') + 1], video ? 'bv[height>=1080][height<=2160]+bestaudio/b[height>=1080][height<=2160]' : 'bestaudio/best');
+      assert.equal(a[a.indexOf('--format') + 1], video ? 'bv[height<=1080][height>720]+ba/b[height<=1080][height>720]/bv[height<=720][height>480]+ba/b[height<=720][height>480]/bv[height<=480][height>360]+ba/b[height<=480][height>360]/bv[height<=360]+ba/b[height<=360]' : 'bestaudio/best');
       assert.equal(a[a.indexOf('--proxy') + 1], '');
       assert.equal(a[a.indexOf('--concurrent-fragments') + 1], '4');
       assert.equal(a.includes('--downloader'), false);
@@ -146,6 +147,36 @@ test('local download routes audio and video into the existing FFmpeg playback ou
       assert.equal(a.includes('dash,m3u8:native'), expected);
       assert.equal(a.includes(aria2c), expected);
     } finally { await audio.dispose(); }
+  }
+});
+
+test('local /vplay prefers 1080p and falls back through 720p, 480p and 360p without requiring split formats', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'vn-local-low-res-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const bin = join(root, 'yt-dlp');
+  await writeFile(bin, `#!${process.execPath}
+const { writeFileSync } = require('node:fs');
+const args = process.argv.slice(2);
+const value = flag => args[args.indexOf(flag) + 1];
+const output = value('--output');
+const mode = require('node:path').basename(require('node:path').dirname(output));
+const available = { hd: { b: 1080, bv: 720 }, medium: { bv: 720, b: 480 }, split: { bv: 480 }, progressive: { b: 360 }, low: { b: 240 } }[mode];
+const chosen = value('--format').split('/').find(branch => {
+  const role = branch.split('[')[0];
+  const height = available[role];
+  if (!height || (role === 'bv' && !branch.includes('+ba'))) return false;
+  return [...branch.matchAll(/height(<=|>)([0-9]+)/g)]
+    .every(([, op, bound]) => op === '<=' ? height <= +bound : height > +bound);
+});
+if (!chosen) process.exit(1);
+writeFileSync(output.replace('%(ext)s', 'mkv'), String(available[chosen.split('[')[0]]));
+`, { mode: 0o700 });
+  const local = new LocalYoutube({ bin, ffmpeg, maxHeight: 2160 });
+  for (const [mode, height] of [['hd', 1080], ['medium', 720], ['split', 480], ['progressive', 360], ['low', 240]]) {
+    const dir = join(root, mode);
+    await mkdir(dir);
+    const actual = await local.download(id, true, dir, false);
+    assert.equal(await readFile(actual, 'utf8'), String(height));
   }
 });
 

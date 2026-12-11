@@ -9,11 +9,23 @@ const limits = ['-protocol_whitelist', 'file,pipe', '-format_whitelist', decodeF
 const environment = { PATH: '/usr/bin:/bin', LC_ALL: 'C' };
 export type DecodeSource = { ffmpeg: string; duration: number; limit: number; clip?: true };
 export type VideoProfile = { width: number; height: number; fps: number };
+export const playableVideoHeight = 1080;
+
+export function playbackVideoProfile(size?: { width?: number; height?: number }): VideoProfile {
+  const { width, height } = size ?? {};
+  if (typeof width !== 'number' || typeof height !== 'number' ||
+    !Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 2 || height < 2)
+    return { width: 1920, height: playableVideoHeight, fps: 15 };
+  const scale = Math.min(1, 1920 / width, playableVideoHeight / height);
+  const even = (value: number) => Math.max(2, 2 * Math.floor(value / 2));
+  return { width: even(width * scale), height: even(height * scale), fps: 15 };
+}
+
 export type DecodeInput = { path: string; offset: number; decoder: DecodeSource; video?: VideoProfile };
 
 export async function probeFile(ffmpeg: string, path: string, signal?: AbortSignal) {
   const probe = isAbsolute(ffmpeg) ? join(dirname(ffmpeg), 'ffprobe') : '/usr/bin/ffprobe';
-  const args = ['-v', 'error', ...limits, '-show_entries', 'format=duration:stream=codec_type,duration',
+  const args = ['-v', 'error', ...limits, '-show_entries', 'format=duration:stream=codec_type,duration,width,height',
     '-of', 'json', '-i', path];
   const run = (bin: string) => exec(bin, args, { signal, env: environment, maxBuffer: 16384, timeout: 5000, killSignal: 'SIGKILL' });
   let output;
@@ -22,10 +34,11 @@ export async function probeFile(ffmpeg: string, path: string, signal?: AbortSign
     if (probe === '/usr/bin/ffprobe' || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     output = await run('/usr/bin/ffprobe');
   }
-  const data: { streams?: { codec_type?: string; duration?: number | string }[]; format?: { duration?: number | string } } = JSON.parse(output.stdout);
+  const data: { streams?: { codec_type?: string; duration?: number | string; width?: number; height?: number }[]; format?: { duration?: number | string } } = JSON.parse(output.stdout);
   const audio = data.streams?.find(s => s.codec_type === 'audio');
   const seconds = (v: unknown) => (typeof v === 'string' || typeof v === 'number') && Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : undefined;
-  return { audio: !!audio, video: data.streams?.some(s => s.codec_type === 'video') === true,
+  const video = data.streams?.find(s => s.codec_type === 'video');
+  return { audio: !!audio, video,
     duration: seconds(audio?.duration) ?? seconds(data.format?.duration) };
 }
 

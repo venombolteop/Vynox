@@ -12,13 +12,11 @@ import { mediaTimeouts } from './timeouts.js';
 import { mediaApiFailureFields, retryableMediaApiFailure } from './api-failure.js';
 import { boundedJson } from './json-response.js';
 import { catalogQueries, catalogTrack, rankCatalogTracks, type CatalogTrack } from './platforms/catalogs.js';
-import { probeFile, type DecodeSource } from './ffmpeg-stream.js';
+import { playbackVideoProfile, playableVideoHeight, probeFile, type DecodeSource } from './ffmpeg-stream.js';
 import type { Track, VoiceClip } from '../playback/rooms.js';
 
 const limitSeconds = 12 * 60;
 const videoSeconds = 180;
-const videoProfile = { width: 320, height: 180, fps: 15 } as const;
-const hdProfile = { width: 1280, height: 720, fps: 15 } as const;
 const sampleBytes = 64 * 1024 * 1024;
 const videoId = /^[a-zA-Z0-9_-]{11}$/;
 const object = (v: unknown): Record<string, unknown> => v && typeof v === 'object' ? v as Record<string, unknown> : {};
@@ -113,7 +111,7 @@ export class Media {
     this.base = url;
     if (!this.local && options.fallbackYoutube) this.fallback = new LocalYoutube(options.fallbackYoutube, shutdown, fetcher);
   }
-  private async request(endpoint: Endpoint, body: object, timeout: number, cancelled?: AbortSignal) {
+  private async request(endpoint: Endpoint, body: object, timeout: number, cancelled?: AbortSignal, allowLowerVideo = true): Promise<Response> {
     if (!this.base) throw new Error('Media API is not configured. An operator can set VM_MEDIA_URL.');
     const canFallback = !!this.fallback && endpoint !== 'lyrics';
     const backoff = canFallback ? this.apiUnavailableUntil.get(endpoint) : undefined;
@@ -123,6 +121,7 @@ export class Media {
       throw new MediaApiUnavailable(incident);
     };
     const headers = { 'content-type': 'application/json', ...(this.options.mediaKey ? { 'x-api-key': this.options.mediaKey } : {}) };
+    const started = performance.now();
     const deadline = AbortSignal.timeout(timeout);
     let response: Response;
     try {
@@ -136,9 +135,14 @@ export class Media {
     }
     if (response.ok) return response;
     const status = response.status;
-    const fields = await mediaApiFailureFields(response);
+    const { videoPlan, ...fields } = await mediaApiFailureFields(response);
     this.shutdown?.throwIfAborted();
     cancelled?.throwIfAborted();
+    const remaining = Math.floor(timeout - (performance.now() - started));
+    if (allowLowerVideo && endpoint === 'download' && status === 403 && videoPlan && remaining > 0 &&
+      'type' in body && body.type === 'video' && 'height' in body && body.height === videoPlan.requested &&
+      videoPlan.max >= 144 && videoPlan.max < videoPlan.requested)
+      return this.request(endpoint, { ...body, height: videoPlan.max }, remaining, cancelled, false);
     const incident: ApiIncident = { stage: endpoint, reason: 'http', status, ...fields };
     if (retryableMediaApiFailure(status, fields.serverCode)) {
       // A track-specific 400 must not sideline healthy requests for other tracks.
@@ -237,7 +241,7 @@ export class Media {
   private async apiDownload(track: Track, path: string, clip: boolean, signal?: AbortSignal) {
     if (!videoId.test(track.id)) throw new Error('Invalid track ID.');
     const response = await this.request('download', { url: 'https://www.youtube.com/watch?v=' + track.id,
-      type: track.video ? 'video' : 'audio', ...(track.video ? { height: 360, convert: 'mp4' } : {}) },
+      type: track.video ? 'video' : 'audio', ...(track.video ? { height: playableVideoHeight, convert: 'mp4' } : {}) },
       this.fallback ? (clip ? mediaTimeouts.apiClipBeforeFallback : mediaTimeouts.apiDownloadBeforeFallback) :
         (clip ? mediaTimeouts.apiClip : mediaTimeouts.apiDownload), signal);
     const size = Number(response.headers.get('content-length'));
@@ -316,7 +320,7 @@ export class Media {
         { stage: 'decode', reason: 'invalid-output', decoderInput });
       const decoder: DecodeSource = { ffmpeg: this.options.ffmpeg, duration, limit: clip?.seconds ?? max, ...(clip ? { clip: true } : {}) };
       return { path: input, seconds, decoder, ...(track.video ? { video: {
-        path: input, ...(playedLocally && track.source === 'api' ? hdProfile : videoProfile),
+        path: input, ...playbackVideoProfile(measured.video),
       } } : {}), dispose };
     } catch (error) {
       await dispose().catch(() => {});

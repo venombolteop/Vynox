@@ -21,7 +21,7 @@ export const mediaApiCodes = {
   bad_scheme: 'Provider rejected the URL scheme',
 } as const;
 export type MediaApiCode = keyof typeof mediaApiCodes;
-export type ApiFailureFields = { serverCode?: MediaApiCode; serverRef?: string };
+export type ApiFailureFields = { serverCode?: MediaApiCode; serverRef?: string; videoPlan?: { max: number; requested: number } };
 export const isServerRef = (value: unknown): value is string => typeof value === 'string' && /^err_[a-f0-9]{12}$/.test(value);
 
 const asObject = (value: unknown) => value && typeof value === 'object' ? value as Record<string, unknown> : {};
@@ -35,7 +35,10 @@ export async function mediaApiFailureFields(response: Response): Promise<ApiFail
       json: () => response.json() }, 16 * 1024, AbortSignal.timeout(1000)));
     const reason = asObject(body.error);
     const code = reason.code;
+    const cap = response.status === 403 && typeof body.detail === 'string'
+      ? /^Your plan caps video at (\d{3,4})p\. Requested (\d{3,4})p\.$/.exec(body.detail) : null;
     return {
+      ...(cap ? { videoPlan: { max: Number(cap[1]), requested: Number(cap[2]) } } : {}),
       ...(typeof code === 'string' && Object.hasOwn(mediaApiCodes, code) ? { serverCode: code as MediaApiCode } : {}),
       ...(isServerRef(reason.error_id) ? { serverRef: reason.error_id } : {}),
     };

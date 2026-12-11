@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { openDecoder } from '../dist/media/ffmpeg-stream.js';
+import { openDecoder, playbackVideoProfile } from '../dist/media/ffmpeg-stream.js';
 import { Media } from '../dist/media/provider.js';
 
 test('provider uses the existing API contracts and never turns user URLs into arbitrary requests', async () => {
@@ -56,7 +56,7 @@ test('bounded video preparation keeps one compact source and streams whole I420 
     const bytes = await readFile(input);
     const media = new Media({ mediaBase: 'http://127.0.0.1:3200', ffmpeg: '/usr/bin/ffmpeg' }, async (url, opts) => {
       assert.equal(url.pathname, '/v1/download');
-      assert.deepEqual(JSON.parse(opts.body), { url: 'https://www.youtube.com/watch?v=abcdefghijk', type: 'video', height: 360, convert: 'mp4' });
+      assert.deepEqual(JSON.parse(opts.body), { url: 'https://www.youtube.com/watch?v=abcdefghijk', type: 'video', height: 1080, convert: 'mp4' });
       return new Response(bytes);
     });
     const prepared = await media.audio({ source: 'api', id: 'abcdefghijk', title: 'Fixture', seconds: 1, video: true });
@@ -67,7 +67,8 @@ test('bounded video preparation keeps one compact source and streams whole I420 
       assert.equal((await stat(prepared.path)).size, bytes.length);
       const stream = openDecoder({ ...prepared, offset: 0 }, 'video');
       try {
-        const frame = 320 * 180 * 3 / 2;
+        assert.deepEqual([prepared.video.width, prepared.video.height], [96, 64]);
+        const frame = 96 * 64 * 3 / 2;
         assert.equal((await stream.read(frame * 2)).length, frame * 2);
       } finally { await stream.close(); }
     } finally { await prepared.dispose(); }
@@ -130,5 +131,32 @@ test('oversized and hostile error bodies do not become operational fallback or l
     await assert.rejects(media.audio({ source: 'api', id: 'abcdefghijk', title: 'song' }), e =>
       e.diagnostic.api.status === 400 && e.diagnostic.fallback === 'rejection' &&
       !e.diagnostic.api.serverCode && !e.diagnostic.api.serverRef);
+  }
+});
+
+
+test('video output caps 4K input at 1080p and does not upscale smaller sources', () => {
+  assert.deepEqual(playbackVideoProfile({ width: 3840, height: 2160 }), { width: 1920, height: 1080, fps: 15 });
+  assert.deepEqual(playbackVideoProfile({ width: 854, height: 480 }), { width: 854, height: 480, fps: 15 });
+  assert.deepEqual(playbackVideoProfile({ width: 1279, height: 721 }), { width: 1278, height: 720, fps: 15 });
+});
+
+test('video retries an explicit plan cap once on the same API but not generic or mismatched denials', async () => {
+  const track = { source: 'api', id: 'abcdefghijk', title: 'Fixture', seconds: 1, video: true };
+  for (const [detail, heights] of [
+    ['Your plan caps video at 720p. Requested 1080p.', [1080, 720]],
+    ['Your plan caps video at 720p. Requested 2160p.', [1080]],
+    ['Forbidden', [1080]],
+  ]) {
+    const seen = [];
+    const m = new Media({ mediaBase: 'https://media.example', ffmpeg: '/usr/bin/ffmpeg', mediaKey: 'test-key', fallbackYoutube: {} },
+      async (url, options) => {
+        assert.equal(url.origin, 'https://media.example');
+        assert.equal(options.headers['x-api-key'], 'test-key');
+        seen.push(JSON.parse(options.body).height);
+        return Response.json({ detail: seen.length === 1 ? detail : 'Your plan caps video at 480p. Requested 720p.' }, { status: 403 });
+      });
+    await assert.rejects(m.audio(track), e => e.diagnostic.api.status === 403);
+    assert.deepEqual(seen, heights);
   }
 });
