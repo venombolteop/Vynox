@@ -279,6 +279,7 @@ const mediaStatus = () => ({
   mediaConfigured: !!cfg.mediaBase,
   localYoutube: !!localYoutube,
   fallbackYoutube: !!fallbackYoutube,
+  fastYoutubeSearch: localYoutube?.fastSearch ? 'local' as const : fallbackYoutube?.fastSearch ? 'fallback' as const : undefined,
   mediaTools: inspectMediaTools(cfg.stateDir, cfg.ffmpeg, !!(localYoutube ?? fallbackYoutube)?.wpc),
   autoMediaStage,
 });

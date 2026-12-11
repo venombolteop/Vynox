@@ -41,7 +41,7 @@ const pages = {
 type Topic = HelpTopic;
 export type MenuPage = Topic | DetailPage | 'home' | 'help' | 'status' | 'grouphelp';
 export type MenuContext = {
-  botUsername?: string; assistantOnline: boolean; mediaConfigured: boolean; localYoutube?: boolean; fallbackYoutube?: boolean; mediaTools?: MediaToolsStatus; autoMediaStage?: AutoMediaStage; owner: boolean; inGroup: boolean; privateStatus?: boolean;
+  botUsername?: string; assistantOnline: boolean; mediaConfigured: boolean; localYoutube?: boolean; fallbackYoutube?: boolean; fastYoutubeSearch?: 'local' | 'fallback'; mediaTools?: MediaToolsStatus; autoMediaStage?: AutoMediaStage; owner: boolean; inGroup: boolean; privateStatus?: boolean;
   welcome?: {
     actor: Pick<StartupIdentity, 'id' | 'displayName'>;
     bot: Pick<StartupIdentity, 'id' | 'displayName'>;
@@ -95,6 +95,8 @@ export function statusCard(ctx: MenuContext, ids: EmojiPalette, token?: string) 
       tools?.wpc === 'setup incomplete' ? 'Enabled · setup incomplete' : 'Not detected';
   const diagnostics = tools ? quote('Local media tools · host checks', ids, 'SOURCE') + table([
     ['yt-dlp', detected(tools.ytDlp), 'SOURCE'],
+    ...(ctx.fastYoutubeSearch ? [['Key-free search', ctx.fastYoutubeSearch === 'local'
+      ? 'Enabled for public keywords' : 'Enabled on local fallback', 'SOURCE'] as const] : []),
     ['JS runtimes', tools.runtimes.join(' · '), 'SETTINGS'],
     ['FFmpeg', detected(tools.ffmpeg), 'SETTINGS'],
     ['aria2c', detected(tools.aria2), 'SOURCE'],

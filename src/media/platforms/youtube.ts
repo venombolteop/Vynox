@@ -1,13 +1,14 @@
 import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, mkdtemp, open, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdtemp, open, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { PublicYoutubeSearch, rankPublicSearch } from './youtube-public-search.js';
 import { mediaTimeouts } from '../timeouts.js';
 import { classifyYoutubeFailure, LocalYoutubeError, type LocalReason } from '../failure.js';
 
 export type LocalYoutubeConfig = { bin: string; cookies?: string; proxy?: string; cookieFile?: string; proxyFile?: string;
-  migrateCredentials?: boolean; ffmpeg: string; fragments?: number; aria2c?: string; maxHeight?: number;
+  migrateCredentials?: boolean; fastSearch?: boolean; ffmpeg: string; fragments?: number; aria2c?: string; maxHeight?: number;
   runtimes?: Partial<Record<'deno' | 'quickjs' | 'bun', string>>; playerClients?: string[];
   wpc?: { bin: string; browser: string; plugins: string; display: string } };
 const cap = 64 * 1024 * 1024;
@@ -47,7 +48,21 @@ function validateProxy(value: string) {
 export class LocalYoutube {
   private active = 0;
   private wpcActive = false;
-  constructor(private readonly config: LocalYoutubeConfig, private readonly shutdown?: AbortSignal) {}
+  private readonly publicSearch?: PublicYoutubeSearch;
+  constructor(private readonly config: LocalYoutubeConfig, private readonly shutdown?: AbortSignal, fetcher: typeof fetch = fetch) {
+    if (config.fastSearch) this.publicSearch = new PublicYoutubeSearch(fetcher, shutdown);
+  }
+
+  async canUsePublicSearch(): Promise<boolean> {
+    if (!this.publicSearch || this.config.migrateCredentials || this.config.cookies || this.config.proxy) return false;
+    const files = [this.config.cookieFile, this.config.proxyFile].filter((path): path is string => !!path);
+    const clean = await Promise.all(files.map(async path => {
+      // An invalid, symlinked, inaccessible, or nonempty private config is not permission to go direct.
+      try { const file = await lstat(path); return file.isFile() && file.size === 0 && !(file.mode & 0o077); }
+      catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT'; }
+    }));
+    return clean.every(Boolean);
+  }
 
   private async run(args: string[], input: string, timeout: number, outer?: AbortSignal, outputDir?: string, fileCap = cap) {
     const signal = AbortSignal.any([AbortSignal.timeout(timeout), ...(this.shutdown ? [this.shutdown] : []), ...(outer ? [outer] : [])]);
@@ -184,8 +199,23 @@ export class LocalYoutube {
   async search(query: string, limit: number) {
     if (query.length < 2 || query.length > 200 || !Number.isInteger(limit) || limit < 1 || limit > 25)
       throw error('invalid search.');
-    return this.entries((await this.metadata(['--flat-playlist', '--playlist-end', String(limit)],
+    const useFast = await this.canUsePublicSearch();
+    if (useFast) {
+      const publicMatches = await this.publicSearch!.search(query, limit);
+      if (publicMatches !== undefined) return publicMatches;
+    }
+    const entries = this.entries((await this.metadata(['--flat-playlist', '--playlist-end', String(limit)],
       'ytsearch' + limit + ':' + query, mediaTimeouts.localSearch)).entries).slice(0, limit);
+    if (!useFast) return entries;
+    // An unavailable web page must not turn into unfiltered autoplay of yt-dlp guesses.
+    const rows = entries.flatMap(row => {
+      if (!row || typeof row !== 'object') return [];
+      const item = row as Record<string, unknown>;
+      if (typeof item.id !== 'string' || !videoId.test(item.id) || typeof item.title !== 'string') return [];
+      const channel = item.channel ?? item.uploader;
+      return [{ ...item, id: item.id, title: item.title, channel: typeof channel === 'string' ? channel : undefined }];
+    });
+    return rankPublicSearch(query, rows, limit);
   }
   async resolve(id: string) {
     if (!videoId.test(id)) throw error('invalid video ID.');

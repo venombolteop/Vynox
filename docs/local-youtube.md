@@ -34,6 +34,15 @@ After setup, the bot owner’s DM `/status` shows the selected YouTube source se
 
 In auto mode, search allows up to 12 seconds for the API and 25 seconds for local yt-dlp if needed. Link lookup uses 15/25 seconds and playlists 20/35 seconds. Downloads and clips have separate bounded deadlines. If both search providers time out, try a known public YouTube link to distinguish search from direct track lookup. Failed `/play` attempts are in the owner’s `/logs file` even when Telegram playback logging is disabled.
 
+## Optional key-free keyword search
+
+In the bot's existing `VM_STATE_DIR/youtube/settings.json`, add `"fastSearch": true` (preserve the other settings), then restart the test bot or let the next managed release reload its configuration. To turn it off, set it to `false` or remove it. Managed provisioning preserves this field. No extra Python package, API key, or account is required. yt-dlp is still required for playback.
+
+- In local mode, keyword searches try YouTube's public web search page before yt-dlp. In auto mode with a configured Media API, that API still goes first; key-free search only runs if the existing local fallback is selected. API-only mode never calls it.
+- With a cookie or proxy file containing data, or an invalid private file, the existing downloader path is used instead. The public request does not read or forward cookies, proxy credentials, API keys, or other chat metadata.
+- Requests have a 4.5-second deadline, a 4 MiB response limit, limited concurrency, an in-memory 90-second cache, and backoff for blocked or unavailable pages. No retry loop or page-script execution. If the page fails or yields no supported videos, the existing yt-dlp lookup runs. Low-confidence matches do not autoplay; try a more precise title/artist or a direct link. This check is heuristic, not proof that a match is correct or playable.
+- Direct links, playlist lookup, download, and lyrics do not use this feature. Owner-DM `/status` shows the configured mode, not a live connectivity test.
+
 ## Managed bot updates
 
 On the managed systemd updater, both a Telegram `/update` that installs a new release and an automatic release update start the same provisioner after Telegram readiness. It runs as the bot user, verifies tools in the service's persistent state directory, and refreshes local playback configuration in the running bot. The Media API remains the primary YouTube source in `auto` mode if configured. A verified local install can become available as its fallback without another restart. Cookies, proxy and existing settings are retained.

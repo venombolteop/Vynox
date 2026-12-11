@@ -97,7 +97,7 @@ export class Media {
   }
   constructor(private readonly options: { mediaBase?: string; mediaKey?: string; ffmpeg: string; sample?: string; localYoutube?: LocalYoutubeConfig; fallbackYoutube?: LocalYoutubeConfig },
     private readonly fetcher = fetch, private readonly telegram?: (track: Track, signal?: AbortSignal) => AsyncIterable<Uint8Array>, private readonly shutdown?: AbortSignal) {
-    if (options.localYoutube) this.local = new LocalYoutube(options.localYoutube, shutdown);
+    if (options.localYoutube) this.local = new LocalYoutube(options.localYoutube, shutdown, fetcher);
     if (!options.mediaBase) return;
     const url = new URL(options.mediaBase);
     if (url.username || url.password || url.search || url.hash || url.pathname !== '/' ||
@@ -105,7 +105,7 @@ export class Media {
       throw new Error('VM_MEDIA_URL must be an HTTPS origin or loopback HTTP origin.');
     }
     this.base = url;
-    if (!this.local && options.fallbackYoutube) this.fallback = new LocalYoutube(options.fallbackYoutube, shutdown);
+    if (!this.local && options.fallbackYoutube) this.fallback = new LocalYoutube(options.fallbackYoutube, shutdown, fetcher);
   }
   private async request(endpoint: Endpoint, body: object, timeout: number, cancelled?: AbortSignal) {
     if (!this.base) throw new Error('Media API is not configured. An operator can set VM_MEDIA_URL.');
