@@ -24,14 +24,24 @@ export function mayReplaceEdit(error: unknown) {
 
 /** For a reply, try existing same-topic targets only. No direct-send fallback. */
 export async function deliverReply<T>(target: Target, send: (target: Target) => Promise<T>,
-  alternatives: readonly number[] = []): Promise<T> {
+  alternatives: readonly number[] = [],
+  recover?: (attempted: readonly number[]) => Promise<readonly number[]>): Promise<T> {
   if (target.replyTo === undefined) return send(target);
   let last: unknown;
-  const ids = [...new Set([target.replyTo, ...alternatives])].slice(0, 4);
-  for (const replyTo of ids) {
-    if (!Number.isSafeInteger(replyTo) || replyTo < 1) continue;
-    try { return await send({ ...target, replyTo, mustReply: true }); }
-    catch (error) { if (!isReplyMissing(error)) throw error; last = error; }
+  const attempted = new Set<number>();
+  const attempt = async (choices: readonly number[], max: number): Promise<{ value: T } | undefined> => {
+    for (const replyTo of [...new Set(choices)].filter(id => Number.isSafeInteger(id) && id > 0 && !attempted.has(id)).slice(0, max)) {
+      attempted.add(replyTo);
+      const { threadId, ...base } = target;
+      try { return { value: await send({ ...base, replyTo, ...(threadId && threadId !== replyTo ? { threadId } : {}), mustReply: true }) }; }
+      catch (error) { if (!isReplyMissing(error)) throw error; last = error; }
+    }
+  };
+  const first = await attempt([target.replyTo, ...alternatives], 4);
+  if (first) return first.value;
+  if (recover) {
+    const second = await attempt(await recover([...attempted]), 2);
+    if (second) return second.value;
   }
   throw last ?? new Error('No live Telegram reply target remained.');
 }

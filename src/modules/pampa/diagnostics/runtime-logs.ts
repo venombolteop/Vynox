@@ -81,7 +81,13 @@ function safeError(error: unknown) {
   const code = error && typeof error === 'object' && 'text' in error && typeof error.text === 'string' ? error.text : '';
   if (knownRpc.has(code) || timedRpc.test(code)) return code;
   if (error instanceof Error && (error.name === 'TimeoutError' || /^(Operation timed out\.|Telegram read timed out\.|MTProto (?:request )?timed out)$/i.test(error.message))) return 'Timeout';
-  if (error instanceof Error && error.message === 'No live Telegram reply target remained.') return 'No live reply target';
+  if (error instanceof Error && error.message === 'No live Telegram reply target remained.') {
+    const { precheck, rejected } = error as Error & { precheck?: number; rejected?: number };
+    return typeof precheck === 'number' && Number.isInteger(precheck) && precheck >= 0 && precheck <= 7 &&
+      typeof rejected === 'number' && Number.isInteger(rejected) && rejected >= 0 && rejected <= 7
+      ? 'No live reply target; mtcute precheck missing: ' + precheck + ', Telegram rejected: ' + rejected : 'No live reply target';
+  }
+  if (error instanceof Error && error.constructor.name === 'MtMessageNotFoundError') return 'mtcute precheck could not read the reply target';
   if (error instanceof Error && error.name === 'AbortError') return 'Cancelled or deadline reached';
   return error === undefined ? '' : 'Unclassified error';
 }

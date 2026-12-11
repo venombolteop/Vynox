@@ -10,6 +10,7 @@ import type { CallbackQuery, Chat, Message, User } from '@mtcute/node';
 import type { CommandArt } from '../../ui/command-art.js';
 import { styleRichUi } from '../../ui/small-caps.js';
 import { replyScope } from '../../bot/reply-anchors.js';
+import { explicitSameChatTarget, type RecoveryContext } from '../../bot/recover-reply.js';
 import { bounded } from '../../bot/time.js';
 import { LookupCache } from '../../media/lookup-cache.js';
 import { optionalTelegram, traceTelegramReads } from './diagnostics/telegram-read.js';
@@ -74,10 +75,11 @@ export const pampaCommands = ['grouphelp', 'groupsettings', 'rewind', 'setup', '
 
 const groupCommands = new Set<string>(pampaCommands);
 
-export async function installPampa({ tg, dispatcher, self, stateDir, owner, emojiCatalog, commandArt, replyAlternates, updateStatus, updating }: {
+export async function installPampa({ tg, dispatcher, self, stateDir, owner, emojiCatalog, commandArt, replyAlternates, recoverReply, updateStatus, updating }: {
   tg: TelegramClient; dispatcher: Dispatcher; self: User; stateDir: string; owner?: number;
   emojiCatalog?: unknown; commandArt?: Pick<CommandArt, 'take'>;
   replyAlternates?: (chatId: number, threadId: number | undefined, command: number) => readonly number[];
+  recoverReply?: (context: RecoveryContext, attempted: readonly number[]) => Promise<readonly number[]>;
   updateStatus: () => Promise<string>; updating: () => Promise<boolean>;
 }) {
   const botId = self.id;
@@ -180,7 +182,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
       return waifuView(type, null);
     }
   };
-  type ReplyTarget = Partial<Reply> & { anchorScope?: number };
+  type ReplyTarget = Partial<Reply> & { anchorScope?: number; alternateReplyTo?: number };
   const sendRich = (peer: InputPeerLike, view: View, target: Partial<Reply>, deadline: ImageDeadline, silent?: boolean, keepEmoji = true) =>
     deliverView(themedGroupReply(view), emblems, async (card) => tg.sendRichMessage(peer, {
       content: await richContent(card, peer, deadline), ...target, silent,
@@ -205,11 +207,14 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
     const deadline = options.imageDeadline ?? new ImageDeadline();
     const prepared = await prepareArt(view, chatId, peer);
     options.onPrepared?.(prepared);
-    const { anchorScope, ...telegramTarget } = target;
-    const scope = anchorScope ?? telegramTarget.threadId ?? (options.inspectFallback === false ? undefined : 0);
-    const alternatives = target.replyTo === undefined || scope === undefined ? [] :
-      replyAlternates?.(chatId, scope, target.replyTo);
-    return deliverReply(telegramTarget, reply => sendRich(peer, prepared, reply, deadline, options.silent), alternatives);
+    const { anchorScope, alternateReplyTo, ...telegramTarget } = target;
+    const scope = Object.hasOwn(target, 'anchorScope') ? anchorScope : telegramTarget.threadId;
+    const command = target.replyTo;
+    const alternatives = command === undefined || scope === undefined ? [] : replyAlternates?.(chatId, scope, command);
+    const recovery = recoverReply && options.inspectFallback !== false && scope !== undefined && command !== undefined
+      ? (attempted: readonly number[]) => recoverReply({ chatId, peer, scope, command, explicit: alternateReplyTo }, attempted)
+      : undefined;
+    return deliverReply(telegramTarget, reply => sendRich(peer, prepared, reply, deadline, options.silent), alternatives, recovery);
   };
 
   const sendGreeting = async (chat: Chat, kind: Greeting, date: Date, users: readonly User[],
@@ -252,7 +257,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
       (message.sender.type !== 'user' || message.sender.id !== chat.id))) return;
     const group = mode === 'group';
     const anchorScope = replyScope(message);
-    const target = { ...commandTarget(mode, message.id, anchorScope), anchorScope };
+    const target = { ...commandTarget(mode, message.id, anchorScope), anchorScope, alternateReplyTo: explicitSameChatTarget(message) };
     const { args: arg, word: cmd } = input;
     markCommandTrace(message.raw, 'tools');
     const respond: typeof sendCard = (...params) => sendCard(...params).then(sent => {
@@ -290,7 +295,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
             .catch(() => 'Could not read local updater status.');
           const filename = 'bot-diagnostics.txt';
           const file = diagnosticsFile(entries, updater, Date.now(), runtimeLogs?.retainedCommands() ?? []);
-          await deliverReply(target, reply => tg.sendMedia(chat.inputPeer, { type: 'document', file,
+          await deliverReply(commandTarget(mode, message.id, anchorScope), reply => tg.sendMedia(chat.inputPeer, { type: 'document', file,
             fileName: filename, fileMime: 'text/plain' }, { ...reply, silent: true, abortSignal: AbortSignal.timeout(15_000) }));
         } else {
           const view = request === undefined ? diagnosticsView([], 'usage') :
@@ -313,7 +318,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
           try {
             const media = 'type' in result.media && (result.media.type === 'photo' || result.media.type === 'video')
               ? { ...result.media, spoiler: true } : result.media;
-            await deliverReply(target, reply => tg.sendMedia(chat.inputPeer, media, { ...reply, silent: true }));
+            await deliverReply(commandTarget(mode, message.id, anchorScope), reply => tg.sendMedia(chat.inputPeer, media, { ...reply, silent: true }));
           } catch {
             await send({ title: 'Sticker toolkit', iconEmoji: '🎨',
               featured: 'Telegram did not confirm the media send. Check this chat before retrying.' });

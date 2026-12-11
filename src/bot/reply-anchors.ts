@@ -18,6 +18,8 @@ export function replyScope(message: Pick<AnchorMessage, 'chat' | 'isTopicMessage
 
 /** Recent real messages only. Keep IDs, never the text or sender. */
 export class ReplyAnchors {
+  private readonly waiting = new Map<string, Set<(id?: number) => void>>();
+  private pendingWaits = 0;
   private readonly entries = new Map<string, Entry[]>();
   constructor(private readonly now = Date.now) {}
 
@@ -34,6 +36,7 @@ export class ReplyAnchors {
     this.entries.delete(key);
     if (this.entries.size >= 256) this.entries.delete(this.entries.keys().next().value!);
     this.entries.set(key, [{ id, expires, stable }, ...previous].slice(0, 8));
+    if (stable) for (const offer of this.waiting.get(key) ?? []) offer(id);
   }
 
   /** Only ordinary, recent anchors eligible to outlive command cleanup. */
@@ -57,7 +60,34 @@ export class ReplyAnchors {
     return [...list.filter(entry => entry.stable), ...list.filter(entry => !entry.stable)].slice(0, 5).map(entry => entry.id);
   }
 
+  waitFor(chatId: number, scope: number, excluded: readonly number[], ms: number, signal?: AbortSignal) {
+    const key = chatId + ':' + scope;
+    if (signal?.aborted) return Promise.resolve(undefined);
+    const cached = this.entries.get(key)?.find(entry => entry.stable && !excluded.includes(entry.id) && entry.expires > this.now());
+    if (cached) return Promise.resolve(cached.id);
+    const waiting = this.waiting.get(key) ?? new Set<(id?: number) => void>();
+    if (this.pendingWaits >= 32 || waiting.size >= 2) return Promise.resolve(undefined);
+    return new Promise<number | undefined>(resolve => {
+      const stop = () => offer();
+      const timer = setTimeout(stop, ms);
+      const offer = (id?: number) => {
+        if (id !== undefined && excluded.includes(id)) return;
+        if (!waiting.delete(offer)) return;
+        this.pendingWaits--;
+        if (!waiting.size) this.waiting.delete(key);
+        signal?.removeEventListener('abort', stop);
+        clearTimeout(timer);
+        resolve(id);
+      };
+      waiting.add(offer);
+      this.waiting.set(key, waiting);
+      this.pendingWaits++;
+      signal?.addEventListener('abort', stop, { once: true });
+    });
+  }
+
   leave(chatId: number) {
     for (const key of this.entries.keys()) if (key.startsWith(chatId + ':')) this.entries.delete(key);
+    for (const [key, waits] of this.waiting) if (key.startsWith(chatId + ':')) for (const offer of waits) offer();
   }
 }

@@ -11,6 +11,7 @@ import { bounded } from './time.js';
 import { lookupWithReceipt } from './lookup-receipt.js';
 import { botCommandHandles, readBotCommand } from './command-input.js';
 import { ReplyAnchors, replyScope } from './reply-anchors.js';
+import { explicitSameChatTarget, recoverGroupReply, replyThreadId } from './recover-reply.js';
 import { maintainPlayerReply } from './player-reply.js';
 import { richReceiptIssue } from './rich-receipts.js';
 import { resolveMixtape } from './resolve-mixtape.js';
@@ -103,9 +104,8 @@ const playerCard = (view: PlayView, ids: typeof emoji, queue = false) => renderP
 const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, original?: number, _quick = false, strict = false) => {
   const peer = m.chat.inputPeer;
   const scope = replyScope(m);
-  const threadId = scope && scope > 1 ? scope : undefined;
   const options = (replyTo: number) => ({
-    replyTo, mustReply: true as const, threadId, silent: true,
+    replyTo, mustReply: true as const, threadId: replyThreadId(scope, replyTo), silent: true,
     abortSignal: AbortSignal.timeout(8000),
   });
   replyAnchors.remember(m);
@@ -117,7 +117,10 @@ const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, ori
     return bounded(strict || group(m.chat) ? renderPlayerUi(markup, emit, artwork, emoji) :
       render(markup, emit, text => tg.sendText(peer, text, options(replyTo)), artwork, emoji), 18000);
   }, group(m.chat) || strict ? replyAnchors.recent(m.chat.id, scope, [m.id, ...(original ? [original] : [])]) :
-    replyAnchors.before(m.chat.id, scope, m.id)).catch((error: unknown) => {
+    replyAnchors.before(m.chat.id, scope, m.id), group(m.chat) && scope !== undefined
+    ? attempted => recoverGroupReply(tg, replyAnchors, { chatId: m.chat.id, peer, scope, command: m.id,
+      explicit: explicitSameChatTarget(m) }, attempted, shutdown.signal)
+    : undefined).catch((error: unknown) => {
       markCommandTrace(m.raw, 'reply-failed', error);
       throw error;
     });
@@ -338,7 +341,8 @@ let requestingUpdate = false;
 const pampa = await installPampa({
   tg, dispatcher, self: me, stateDir: cfg.stateDir, owner: cfg.ownerId,
   emojiCatalog, commandArt,
-  replyAlternates: (chatId, threadId, command) => replyAnchors.recent(chatId, threadId ?? 0, [command]),
+  replyAlternates: (chatId, threadId, command) => replyAnchors.recent(chatId, threadId, [command]),
+  recoverReply: (context, attempted) => recoverGroupReply(tg, replyAnchors, context, attempted, shutdown.signal),
   updating: async () => requestingUpdate || await updater.waiting() || requestingUpdate,
   updateStatus: async () => (await updater.status(cfg.ownerId
     ? { mode: 'dm', userId: cfg.ownerId } : undefined, revision)) ?? 'Updater status unavailable.',

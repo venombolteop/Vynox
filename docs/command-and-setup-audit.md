@@ -26,3 +26,9 @@ When a traced Group Tools command cannot read a referenced message or verify per
 On a test bot, send `/ping`, then `/play <track>` in an active Voice Chat and export `/logs file` from the owner DM. Match the numbered entries in **GROUP COMMAND TRACE**. Compare the elapsed time for Telegram's first confirmed reply, source lookup start/finish, media download plus FFmpeg preparation, and Voice Chat lookup/connect. “Voice transport ready” is a transport milestone, not proof sound reached a listener. A catalog selection records when the button was pressed, so the gap before that is not provider latency.
 
 Compare the same track and chat across releases, with cold and repeated requests separate. Keep track of API/local mode, and don't compare metadata-only lookup timing to first audible playback. Telegram delivery, upstream downloads and decoding can dominate the total regardless of the bot's implementation language.
+
+### If a group command was received but no card appears
+
+If the owner trace says “No live reply target,” the command parser already accepted the update. This is not a provider lookup failure. The newer trace distinguishes mtcute failing to read a target before sending from Telegram rejecting a reply attempt. Neither proves who deleted a message.
+
+Reply delivery tries the observed command and same-topic anchors first. After an explicit missing-target failure it can verify a small set of nearby messages in the same supergroup, consider the verified topic root, or wait briefly for a new same-topic message. Basic groups do not use adjacent IDs because their ID space is shared. No retry is made after an ambiguous send, and there is no standalone-card fallback. To test manually, first reply to a normal message in that same topic and then compare with a standalone command.

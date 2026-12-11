@@ -100,3 +100,17 @@ test('image upload passes a remote URL to MTProto, not a local file or server fe
   assert.equal(await handler(url, peer), ref);
   assert.deepEqual(request, [{ type: 'photo', file: url }, { peer }]);
 });
+
+test('Group Tools uses a verified topic root after a definite missing reply without repeating the top ID', async () => {
+  const calls = [];
+  const value = await deliverReply({ replyTo: 24, mustReply: true, threadId: 18 }, async options => {
+    calls.push(options);
+    if (options.replyTo === 24) throw new Error('REPLY_MESSAGE_ID_INVALID');
+    return 'sent';
+  }, [], async attempted => {
+    assert.deepEqual(attempted, [24]);
+    return [18];
+  });
+  assert.equal(value, 'sent');
+  assert.deepEqual(calls[1], { replyTo: 18, mustReply: true });
+});
