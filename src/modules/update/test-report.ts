@@ -93,18 +93,19 @@ export function formatTestReport(data: unknown, revision?: string): Buffer | und
     '',
     'FULL RESULTS',
   ];
+  let item = 0;
   for (const {label, rows} of groups) {
     output.push('', label.toUpperCase() + ' (' + breakdown(rows) + ')');
     const byFile = Map.groupBy(rows, row => row.file);
     for (const file of [...byFile.keys()].sort()) {
       const tests = byFile.get(file)!;
-      output.push('', file + ' (' + breakdown(tests) + ')');
+      output.push('', file + ' (' + breakdown(tests) + ')', '');
       for (const row of [...tests].sort((a,b) => detailOrder[a.status] - detailOrder[b.status])) {
-        output.push('  [' + row.status + '] ' + row.name + ' · ' + row.ms + ' ms');
+        output.push(++item + '. ' + row.name, '   Result: ' + row.status + ' | Duration: ' + row.ms + ' ms', '');
       }
     }
   }
-  return Buffer.from(output.join('\n') + '\n', 'utf8');
+  return Buffer.from(output.join('\n').trimEnd() + '\n', 'utf8');
 }
 
 export async function readTestReport(revision?: string, path: string | URL = reportUrl) {

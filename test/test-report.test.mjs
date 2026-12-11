@@ -33,7 +33,7 @@ test('formats every validated row in IST and rejects partial reports and injecte
   assert.match(out,/Total: 1 \| Passed: 1/);
   assert.match(out,/GROUP TOOLS AND MODERATION \(1\/1 passed\)/);
   assert.match(out,/test\/pampa\/pack.test.mjs \(1\/1 passed\)/);
-  assert.match(out,/\[PASS\] Synthetic check · 14 ms/);
+  assert.match(out,/1\. Synthetic check\n   Result: PASS \| Duration: 14 ms/);
   assert.equal(formatTestReport({...source,counts:{...source.counts,tests:2}}),undefined);
   assert.equal(formatTestReport({...source,tests:[{...source.tests[0],file:'/run/secrets/app'}]}),undefined);
   assert.equal(formatTestReport({...source,tests:[{...source.tests[0],name:'Injected\nLine'}]}),undefined);
@@ -71,7 +71,7 @@ test('Node reporter records the real PASS/FAIL/SKIP/TODO rows without raw test o
     {cwd:dir,env,timeout:5000}),{code:1});
   const data=(await readTestReport(undefined,join(dir,'dist','.vm-test-report.json'))).toString();
   assert.match(data,/Total: 4 \| Passed: 1 \| Failed: 1 \| Skipped: 1 \| TODO: 1/);
-  for(const state of ['PASS','FAIL','SKIP','TODO']) assert.ok(data.includes('['+state+']'));
+  for(const state of ['PASS','FAIL','SKIP','TODO']) assert.ok(data.includes('Result: '+state+' | Duration:'));
   assert.doesNotMatch(data,/raw-output-not-for-report|exception-text-not-for-report|vm-test-report-real/);
 });
 
@@ -92,6 +92,7 @@ test('mixed reporter events are organized by category and file with failures sum
   assert.match(summary,/Playback, Voice Chat and music features: 1\/2 passed · 1 failed/);
   assert.match(summary,/NEEDS ATTENTION\n  \[FAIL\] voice disconnected · test\/voice.test.mjs/);
   assert.ok(details.indexOf('test/media.test.mjs') < details.indexOf('test/voice.test.mjs'));
-  assert.ok(details.indexOf('[FAIL] voice disconnected') < details.indexOf('[PASS] voice baseline'));
-  assert.equal(details.split('\n').filter(x => /^  \[(?:PASS|SKIP|FAIL)\]/.test(x)).length,5);
+  assert.ok(details.indexOf('3. voice disconnected') < details.indexOf('4. voice baseline'));
+  assert.deepEqual([...details.matchAll(/^(\d+)\. /gm)].map(m => Number(m[1])), [1,2,3,4,5]);
+  assert.match(details,/1\. optional network check\n   Result: SKIP \| Duration: 0 ms\n\n2\. media baseline/);
 });
