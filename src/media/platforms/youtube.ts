@@ -1,3 +1,4 @@
+import { playableVideoHeight } from '../ffmpeg-stream.js';
 import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, lstat, mkdtemp, open, readdir, rm, stat, writeFile } from 'node:fs/promises';
@@ -16,14 +17,52 @@ const cap = 64 * 1024 * 1024;
 const playlistId = /^[A-Za-z0-9_-]{8,64}$/;
 const videoId = /^[A-Za-z0-9_-]{11}$/;
 const watch = (id: string) => 'https://www.youtube.com/watch?v=' + id;
-const error = (message: string, reason: LocalReason = 'unknown') => new LocalYoutubeError(message, reason);
+const error = (message: string, reason: LocalReason = 'unknown', cause?: unknown) => new LocalYoutubeError(message, reason, undefined, cause);
 const executable = (file: string) => access(file, constants.X_OK).then(() => true, () => false);
 class SolverFailure extends Error {}
+
+const queueWaitMs = 2_000;
+const maxPendingPerLane = 8;
+
+class YtDlpLane {
+  private active = 0;
+  private readonly pending = new Set<() => void>();
+
+  async run<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+    signal.throwIfAborted();
+    if (this.active < 2) {
+      this.active++;
+    } else {
+      if (this.pending.size >= maxPendingPerLane) throw error('queue is full. Try again shortly.', 'busy');
+      await new Promise<void>((resolve, reject) => {
+        const clear = () => {
+          this.pending.delete(grant);
+          signal.removeEventListener('abort', cancel);
+          clearTimeout(timer);
+        };
+        const grant = () => { clear(); resolve(); }; // Takes ownership of the just-released slot.
+        const cancel = () => { clear(); reject(signal.reason); };
+        const timer = setTimeout(() => { clear(); reject(error('queue wait timed out. Try again shortly.', 'busy')); }, queueWaitMs);
+        this.pending.add(grant);
+        signal.addEventListener('abort', cancel, { once: true });
+      });
+    }
+
+    try {
+      signal.throwIfAborted();
+      return await work();
+    } finally {
+      const next = this.pending.values().next().value;
+      if (next) next();
+      else this.active--;
+    }
+  }
+}
 
 async function privateText(path: string, max: number, label: string, optional: boolean) {
   const fd = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((e: NodeJS.ErrnoException) => {
     if (optional && e.code === 'ENOENT') return undefined;
-    throw error(label + ' cannot be opened.', 'credentials');
+    throw error(label + ' cannot be opened.', 'credentials', e);
   });
   if (!fd) return '';
   try {
@@ -47,7 +86,8 @@ function validateProxy(value: string) {
 }
 
 export class LocalYoutube {
-  private active = 0;
+  private readonly metadataLane = new YtDlpLane();
+  private readonly downloadLane = new YtDlpLane();
   private wpcActive = false;
   private readonly publicSearch?: PublicYoutubeSearch;
   constructor(private readonly config: LocalYoutubeConfig, private readonly shutdown?: AbortSignal, fetcher: typeof fetch = fetch) {
@@ -75,6 +115,11 @@ export class LocalYoutube {
 
   private async run(args: string[], input: string, timeout: number, outer?: AbortSignal, outputDir?: string, fileCap = cap) {
     const signal = AbortSignal.any([AbortSignal.timeout(timeout), ...(this.shutdown ? [this.shutdown] : []), ...(outer ? [outer] : [])]);
+    return (outputDir ? this.downloadLane : this.metadataLane).run(signal,
+      () => this.runWithSolvers(args, input, signal, outputDir, fileCap));
+  }
+
+  private async runWithSolvers(args: string[], input: string, signal: AbortSignal, outputDir: string | undefined, fileCap: number) {
     const runtimes = new Map<string, string>([['node', process.execPath]]);
     for (const [name, path] of Object.entries(this.config.runtimes ?? {}))
       if (path && await executable(path)) runtimes.set(name, path);
@@ -95,8 +140,6 @@ export class LocalYoutube {
 
   private async attempt(args: string[], input: string, signal: AbortSignal, runtimes: ReadonlyMap<string, string>, outputDir?: string, fileCap = cap) {
     signal.throwIfAborted();
-    if (this.active >= 4) throw error('busy. Try again shortly.', 'busy');
-    this.active++;
     let scratch: string | undefined;
     let claimedWpc = false;
     try {
@@ -180,8 +223,8 @@ export class LocalYoutube {
           if (size > 2 * 1024 * 1024) { chunks = []; stop(error('response exceeded the size limit.')); }
           else chunks.push(chunk);
         });
-        child.stdout.on('error', () => stop(error('could not read downloader output.')));
-        child.on('error', () => stop(error('yt-dlp is unavailable. Run npm run setup:youtube.', 'runtime')));
+        child.stdout.on('error', cause => stop(error('could not read downloader output.', 'unknown', cause)));
+        child.on('error', cause => stop(error('yt-dlp is unavailable. Run npm run setup:youtube.', 'runtime', cause)));
         child.once('close', code => {
           signal.removeEventListener('abort', abort);
           if (monitor) clearInterval(monitor);
@@ -195,7 +238,6 @@ export class LocalYoutube {
       });
     } finally {
       if (claimedWpc) this.wpcActive = false;
-      this.active--;
       if (scratch) await rm(scratch, { recursive: true, force: true }).catch(() => {});
     }
   }
@@ -257,8 +299,13 @@ export class LocalYoutube {
   async download(id: string, video: boolean, dir: string, clip: boolean, signal?: AbortSignal) {
     if (!videoId.test(id)) throw error('invalid video ID.');
     const bound = video ? 180 : 720;
-    const height = this.config.maxHeight ?? 2160;
-    const format = video ? 'bv[height>=1080][height<=' + height + ']+bestaudio/b[height>=1080][height<=' + height + ']' : 'bestaudio/best';
+    const height = Math.min(this.config.maxHeight ?? playableVideoHeight, playableVideoHeight);
+    const tiers = [...new Set([height, 720, 480, 360].filter(cap => cap <= height))];
+    const format = video ? tiers.flatMap((cap, index) => {
+      const next = tiers[index + 1];
+      const filter = `[height<=${cap}]${next ? `[height>${next}]` : ''}`;
+      return [`bv${filter}+ba`, `b${filter}`];
+    }).join('/') : 'bestaudio/best';
     const fileCap = (video ? 384 : 64) * 1024 * 1024;
     await this.run(['--no-playlist', '--no-simulate', '--max-filesize', video ? '384M' : '64M',
       '--concurrent-fragments', String(this.config.fragments ?? 4), '--abort-on-unavailable-fragments',

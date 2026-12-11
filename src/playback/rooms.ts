@@ -1,4 +1,6 @@
+import { logFailure } from '../log.js';
 import { randomInt, randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { PlaybackPreparationCancelled } from './admission.js';
 import { mediaDiagnostic, type MediaDiagnostic, type PlaybackTrace } from '../media/failure.js';
 
@@ -18,8 +20,26 @@ export type RoomEvent = {
     'call-native-failed' | 'call-muted' | 'call-retry-exhausted' | 'media-prepare-failed';
 };
 type RoomObserver = (event: RoomEvent) => void;
+const maxAdvanceFailures = 3;
+const advanceRetryMs = 300;
+class SkipPreparation extends PlaybackPreparationCancelled {}
+class SlotsFull extends Error {}
+
+function unavailableTrack(error: unknown) {
+  const failure = mediaDiagnostic(error);
+  const apiCode = failure?.api?.serverCode;
+  return failure?.stage === 'download' &&
+    (failure.local === 'private' || !!apiCode && ['private', 'unavailable', 'not_found', 'too_long'].includes(apiCode));
+}
+
+function cannotAdvance(error: unknown) {
+  // TelegramVoice alone decides whether the call can be rejoined safely.
+  // In particular, an unconfirmed join must not lead to another join.
+  return error instanceof PlaybackPreparationCancelled || error instanceof SlotsFull ||
+    startFailure(error).startsWith('call-');
+}
 export class VoiceStartError extends Error {
-  constructor(readonly reason: Extract<NonNullable<RoomEvent['cause']>, `call-${string}`>, message: string) { super(message); }
+  constructor(readonly reason: Extract<NonNullable<RoomEvent['cause']>, `call-${string}`>, message: string, cause?: unknown) { super(message, { cause }); }
 }
 function startFailure(error: unknown): NonNullable<RoomEvent['cause']> {
   if (error instanceof VoiceStartError) return error.reason;
@@ -39,7 +59,7 @@ function startFailure(error: unknown): NonNullable<RoomEvent['cause']> {
 export type VoiceClip = { seconds: 7; signal: AbortSignal };
 export type PreviewOutcome = 'completed' | 'busy' | 'cancelled' | 'no-call' | 'media' | 'join' | 'muted' | 'stream-ended-early' | 'stream-failed' | 'stream-timeout';
 export class PreviewStartError extends Error {
-  constructor(readonly stage: 'no-call' | 'media' | 'join' | 'muted') { super(stage); }
+  constructor(readonly stage: 'no-call' | 'media' | 'join' | 'muted', cause?: unknown) { super(stage, { cause }); }
 }
 type Preview = { abort: AbortController; settle: (outcome: PreviewOutcome) => void;
   timer?: ReturnType<typeof setTimeout>; detach?: () => void };
@@ -48,6 +68,11 @@ export interface VoicePort {
   pause(chat: number): Promise<boolean>;
   resume(chat: number): Promise<boolean>;
   stop(chat: number): Promise<void>;
+  /** Session-capable transports detach a track without leaving the voice call. */
+  detachTrack?(chat: number): Promise<void>;
+  endSession?(chat: number): Promise<void>;
+  hasSession?(chat: number): boolean;
+  prepareNext?(chat: number, track?: Track): void;
 }
 type Interrupted = { token: string; track: Request; offset: number; paused: boolean; unstarted?: true };
 type Session = { current?: Request; interrupted?: Interrupted; pending: Request[]; paused: boolean; run?: string;
@@ -58,13 +83,51 @@ export class Rooms {
   private readonly rooms = new Map<number, Session>();
   private readonly work = new Map<number, Promise<unknown>>();
   private readonly slots = new Set<number>();
+  private readonly idle = new Map<number, ReturnType<typeof setTimeout>>();
   private readonly previews = new Map<number, Preview>();
   private readonly starting = new Map<number, { controller: AbortController; run: string; requestedBy: number }>();
   private readonly cancelling = new Map<number, string>();
   private readonly departing = new Map<number, Promise<void>>();
   private closing = false;
   constructor(private readonly voice: VoicePort, private readonly changed: (id: number, view: PlayView) => void = () => {},
-    private readonly now = () => performance.now(), private readonly maxGroups: number = 16, private readonly onEvent: (event: RoomEvent) => void = () => {}) {}
+    private readonly now = () => performance.now(), private readonly maxGroups: number = 16, private readonly onEvent: (event: RoomEvent) => void = () => {},
+    private readonly idleLeaveMs = 60_000) {}
+
+  private clearIdle(id: number) {
+    const timer = this.idle.get(id);
+    if (timer) clearTimeout(timer);
+    this.idle.delete(id);
+  }
+  private async endSession(id: number) {
+    this.clearIdle(id);
+    try {
+      if (this.voice.endSession) await this.voice.endSession(id);
+      else await this.voice.stop(id);
+    } finally { this.slots.delete(id); }
+  }
+  private async idleSession(id: number) {
+    this.clearIdle(id);
+    this.voice.prepareNext?.(id);
+    if (this.closing || this.departing.has(id) || !this.voice.hasSession?.(id)) {
+      this.slots.delete(id);
+      return;
+    }
+    if (this.idleLeaveMs <= 0) { await this.endSession(id); return; }
+    const timer = setTimeout(() => {
+      void this.serial(id, async () => {
+        if (this.idle.get(id) !== timer || this.rooms.get(id)?.current || this.starting.has(id) || this.previews.has(id)) return;
+        await this.endSession(id);
+      }).catch(() => {});
+    }, this.idleLeaveMs);
+    timer.unref?.();
+    this.idle.set(id, timer);
+  }
+  private reapDeadIdle() {
+    for (const id of this.idle.keys()) if (!this.voice.hasSession?.(id)) {
+      this.clearIdle(id);
+      this.slots.delete(id);
+    }
+  }
   private room(id: number) {
     let r = this.rooms.get(id);
     if (!r) {
@@ -123,6 +186,7 @@ export class Rooms {
         queue: r.pending.length - (willStart ? 1 : 0), added: tracks.length - (willStart ? 1 : 0),
       }, onRequest);
       if (willStart) await this.next(id, r, true, undefined, onRequest);
+      this.warmNext(id, r);
       return this.view(id);
     });
   }
@@ -154,6 +218,18 @@ export class Rooms {
       if (this.cancelling.get(id) === run) this.cancelling.delete(id);
     });
   }
+  skipPreparation(id: number, run: string): Promise<boolean> {
+    const task = this.starting.get(id);
+    if (this.closing || this.departing.has(id) || this.rooms.get(id)?.run !== run ||
+        !task || task.run !== run || task.controller.signal.aborted) return Promise.resolve(false);
+    // The owning serial operation advances the queue after disposing this run;
+    // do not enqueue another action that could skip its successor.
+    task.controller.abort(new SkipPreparation());
+    return Promise.resolve(true);
+  }
+  private reportPreparationSkip(id: number, r: Session, track: Request, elapsed = 0) {
+    this.event(id, { phase: 'skipped', track, elapsed, queue: r.pending.length });
+  }
   control(id: number, op: Operation, expectedRun?: string | null, interruption?: string) {
     return this.serial(id, async () => {
       const r = this.rooms.get(id);
@@ -165,7 +241,7 @@ export class Rooms {
       if (op === 'stop') {
         const cleared = r.pending.length;
         r.run = undefined; this.rooms.delete(id);
-        try { await this.voice.stop(id); } finally { this.slots.delete(id); }
+        await this.endSession(id);
         this.event(id, { phase: 'ended', track, elapsed, queue: 0, cleared });
       } else if (op === 'skip') {
         if (!r.current && !r.interrupted && !r.pending.length) return false;
@@ -231,6 +307,12 @@ export class Rooms {
       const track = r.current, paused = r.paused, previousPosition = this.position(r);
       await this.retire(id, r);
       try { await this.begin(id, r, track, seconds, paused, 'seeked', previousPosition); }
+      catch (error) {
+        if (!(error instanceof SkipPreparation)) throw error;
+        this.reportPreparationSkip(id, r, track, previousPosition);
+        await this.next(id, r, false);
+        return false;
+      }
       finally { this.emit(id); }
       return true;
     });
@@ -241,43 +323,70 @@ export class Rooms {
       const saved = r?.interrupted;
       if (this.closing || !r || r.current || !saved || saved.token !== token) return false;
       try { await this.begin(id, r, saved.track, saved.offset, saved.paused, 'reconnected'); }
+      catch (error) {
+        if (!(error instanceof SkipPreparation)) throw error;
+        this.reportPreparationSkip(id, r, saved.track, saved.offset);
+        await this.next(id, r, false);
+        return false;
+      }
       finally { this.emit(id); }
       return true;
     });
   }
+  private warmNext(id: number, room: Session) {
+    if (room.current && this.voice.hasSession?.(id))
+      this.voice.prepareNext?.(id, room.loop === 'track' ? undefined : room.pending[0]);
+  }
   private emit(id: number) {
     // UI delivery must never turn an already-applied control into a failure.
+    const room = this.rooms.get(id);
+    if (room) this.warmNext(id, room);
     try { this.changed(id, this.view(id)); }
-    catch { console.warn('Playback status observer failed.'); }
+    catch (error) { logFailure('playback', 'Playback status observer failed.', error, id); }
   }
   private async retire(id: number, r: Session) {
     const playing = !!r.current;
     r.run = undefined; r.current = undefined; r.paused = false; r.elapsed = 0; r.voters.clear();
     if (playing) {
-      try { await this.voice.stop(id); } finally { this.slots.delete(id); }
+      if (this.voice.detachTrack) await this.voice.detachTrack(id);
+      else await this.endSession(id);
     }
   }
   private async next(id: number, r: Session, initial: boolean, fromLoop?: Request, onRequest?: RoomObserver) {
     await this.retire(id, r);
     r.interrupted = undefined;
-    for (let checked = 0; checked < 3; checked++) {
-      const track = (checked === 0 ? fromLoop : undefined) ?? r.pending.shift();
-      if (!track || this.closing || this.departing.has(id)) return;
-      try { await this.begin(id, r, track, 0, false, 'started', undefined, onRequest); return; }
-      catch (error) {
-        const failure = mediaDiagnostic(error);
-        const apiCode = failure?.api?.serverCode;
-        const unplayable = failure?.stage === 'download' &&
-          (failure.local === 'private' || !!apiCode && ['private', 'unavailable', 'not_found', 'too_long'].includes(apiCode));
-        // A bad playlist item is not a broken voice call or a host outage.
-        // Move to a different queued track, never retry that rejected item.
-        if (unplayable && checked < 2) {
-          const remaining = r.pending.filter(next => next.id !== track.id || next.source !== track.source || next.video !== track.video);
-          if (remaining.length) {
-            r.pending = remaining;
-            r.interrupted = undefined;
-            continue;
-          }
+    let failures = 0;
+    while (failures < maxAdvanceFailures) {
+      if (this.closing || this.departing.has(id)) return;
+      const track = fromLoop ?? r.pending.shift();
+      fromLoop = undefined;
+      if (!track) { await this.idleSession(id); return; }
+      try {
+        const retryable = (error: unknown) => !initial && !cannotAdvance(error) && !unavailableTrack(error);
+        try { await this.begin(id, r, track, 0, false, 'started', undefined, onRequest, retryable); }
+        catch (error) {
+          if (this.closing || this.departing.has(id) || !retryable(error)) throw error;
+          await this.begin(id, r, track, 0, false, 'started', undefined, onRequest, undefined, advanceRetryMs);
+        }
+        return;
+      } catch (error) {
+        if (error instanceof SkipPreparation) {
+          this.reportPreparationSkip(id, r, track);
+          initial = false;
+          continue;
+        }
+        if (this.closing || this.departing.has(id) || cannotAdvance(error)) {
+          if (initial) throw error;
+          return;
+        }
+        failures++;
+        const unplayable = unavailableTrack(error);
+        if (unplayable && r.pending.length > 0) {
+          r.pending = r.pending.filter(next => next.id !== track.id || next.source !== track.source || next.video !== track.video);
+        }
+        if (failures < maxAdvanceFailures && r.pending.length && (!initial || unplayable)) {
+          r.interrupted = undefined;
+          continue;
         }
         if (initial) throw error;
         return;
@@ -285,13 +394,16 @@ export class Rooms {
     }
   }
   private async begin(id: number, r: Session, track: Request, offset: number, paused: boolean,
-    phase: 'started' | 'seeked' | 'reconnected' = 'started', previousPosition?: number, onRequest?: RoomObserver) {
+    phase: 'started' | 'seeked' | 'reconnected' = 'started', previousPosition?: number, onRequest?: RoomObserver,
+    suppressFailure?: (error: unknown) => boolean, retryDelayMs = 0) {
     if (this.closing || this.departing.has(id)) throw new Error('Playback preparation was cancelled.');
     const startedAt = this.now();
+    this.clearIdle(id);
+    this.reapDeadIdle();
     if (!this.slots.has(id) && Number.isFinite(this.maxGroups) && this.slots.size >= this.maxGroups) {
       r.interrupted = { token: randomUUID(), track, offset, paused, ...(phase === 'started' ? { unstarted: true } : {}) };
       this.event(id, { phase: 'failed', track, elapsed: offset, queue: r.pending.length, cause: 'slots-full' }, onRequest);
-      throw new Error('All playback slots are busy. Use /reconnect when a group finishes.');
+      throw new SlotsFull('All playback slots are busy. Use /reconnect when a group finishes.');
     }
     this.slots.add(id);
     const key = randomUUID().replaceAll('-', '').slice(0, 16);
@@ -304,6 +416,7 @@ export class Rooms {
         timings[stage] = (timings[stage] ?? 0) + duration;
     };
     try {
+      if (retryDelayMs) await delay(retryDelayMs, undefined, { signal: controller.signal });
       const seconds = await this.voice.start(id, track, failed => {
         void this.serial(id, async () => {
           if (this.closing || this.rooms.get(id) !== r || r.run !== key || !r.current) return;
@@ -313,14 +426,15 @@ export class Rooms {
             this.event(id, { phase: 'interrupted', track: current, elapsed: position, queue: r.pending.length, cause: 'voice-interrupted' });
             r.interrupted = { token: randomUUID(), track: current, offset: current.seconds ? Math.min(position, current.seconds - 1) : 0, paused: r.paused };
             r.failed = true;
-            await this.retire(id, r);
+            try { await this.retire(id, r); }
+            finally { if (this.voice.detachTrack) await this.endSession(id); }
           } else {
             this.event(id, { phase: 'finished', track: current, elapsed: this.position(r), queue: r.pending.length, loop: r.loop });
             if (r.loop === 'queue' && r.pending.length < 30) r.pending.push(current);
             await this.next(id, r, false, r.loop === 'track' ? current : undefined);
           }
           this.emit(id);
-        }).catch(() => {});
+        }).catch(error => logFailure('playback', 'Stream-end transition failed', error, id));
       }, offset, undefined, controller.signal, record);
       controller.signal.throwIfAborted();
       // A paused seek/reconnect must not silently resume audio if the engine refuses pause.
@@ -331,14 +445,19 @@ export class Rooms {
       this.event(id, { phase, track: r.current, elapsed: offset, queue: r.pending.length, startedMs: this.now() - startedAt, timings, loop: r.loop, previousPosition }, onRequest);
     } catch (error) {
       r.run = undefined; r.current = undefined; r.paused = false;
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && !suppressFailure?.(error)) {
+        logFailure('playback', 'Playback startup failed: ' + startFailure(error), error, id);
         this.event(id, { phase: 'failed', track, elapsed: offset, queue: r.pending.length, startedMs: this.now() - startedAt, timings, cause: startFailure(error), ...(mediaDiagnostic(error) ? { media: mediaDiagnostic(error) } : {}) }, onRequest);
         r.interrupted = { token: randomUUID(), track, offset, paused, ...(phase === 'started' ? { unstarted: true } : {}) };
         r.failed = true;
       }
-      try { await this.voice.stop(id); }
-      catch { /* Preserve the primary failure or cancellation. */ }
-      finally { this.slots.delete(id); }
+      try {
+        const keepSession = !controller.signal.aborted || controller.signal.reason instanceof SkipPreparation;
+        if (keepSession && !this.closing && !this.departing.has(id) && this.voice.hasSession?.(id)) {
+          await this.voice.detachTrack?.(id);
+          await this.idleSession(id);
+        } else await this.endSession(id);
+      } catch (cleanupError) { logFailure('playback', 'Voice cleanup after startup failed', cleanupError, id); }
       throw controller.signal.aborted ? controller.signal.reason : error;
     } finally {
       if (this.starting.get(id)?.controller === controller) this.starting.delete(id);
@@ -349,17 +468,20 @@ export class Rooms {
     if (this.closing || this.departing.has(id) || signal?.aborted) return Promise.resolve('cancelled');
     if (!Number.isSafeInteger(id) || id >= 0 || track.source !== 'api' || track.video ||
         !Number.isInteger(offset) || offset < 0 || offset > 713) return Promise.resolve('media');
+    this.reapDeadIdle();
     const room = this.rooms.get(id);
     if (this.previews.has(id) || this.work.has(id) || room?.current || room?.interrupted || room?.pending.length ||
-        Number.isFinite(this.maxGroups) && this.slots.size >= this.maxGroups) return Promise.resolve('busy');
+        !this.slots.has(id) && Number.isFinite(this.maxGroups) && this.slots.size >= this.maxGroups) return Promise.resolve('busy');
     const { promise, resolve } = Promise.withResolvers<PreviewOutcome>();
     const preview: Preview = { abort: new AbortController(), settle: resolve };
     const stopSignal = signal ? AbortSignal.any([signal, preview.abort.signal]) : preview.abort.signal;
     this.previews.set(id, preview);
+    this.clearIdle(id);
     this.slots.add(id);
     void this.serial(id, async () => {
       let readyAt: number | undefined;
-      const stop = (outcome: PreviewOutcome) => void this.serial(id, () => this.finishPreview(id, preview, outcome)).catch(() => {});
+      const stop = (outcome: PreviewOutcome) => void this.serial(id, () => this.finishPreview(id, preview, outcome))
+        .catch(error => logFailure('playback', 'Preview stream-end transition failed', error, id));
       try {
         stopSignal.throwIfAborted();
         const duration = await this.voice.start(id, track, failed => {
@@ -380,10 +502,11 @@ export class Rooms {
         stopSignal.addEventListener('abort', cancel, { once: true });
         preview.detach = () => stopSignal.removeEventListener('abort', cancel);
       } catch (error) {
+        if (!stopSignal.aborted) logFailure('playback', 'Preview startup failed', error, id);
         await this.finishPreview(id, preview, stopSignal.aborted ? 'cancelled' :
           error instanceof PreviewStartError ? error.stage : 'join');
       }
-    }).catch(() => preview.settle('join'));
+    }).catch(error => { logFailure('playback', 'Preview worker failed', error, id); preview.settle('join'); });
     return promise;
   }
   previewing(id: number) { return this.previews.has(id); }
@@ -391,16 +514,18 @@ export class Rooms {
     if (this.previews.get(id) !== preview) return;
     if (preview.timer) clearTimeout(preview.timer);
     preview.detach?.();
-    try { await this.voice.stop(id); }
-    catch { if (outcome === 'completed') outcome = 'stream-failed'; }
-    finally {
-      this.previews.delete(id);
-      this.slots.delete(id);
-      preview.settle(outcome);
-    }
+    try {
+      if (this.voice.hasSession?.(id) && !this.departing.has(id) && !this.closing &&
+          outcome !== 'stream-failed' && outcome !== 'stream-timeout') {
+        await this.voice.detachTrack?.(id);
+        await this.idleSession(id);
+      } else await this.endSession(id);
+    } catch (error) { logFailure('playback', 'Preview voice cleanup failed', error, id); if (outcome === 'completed') outcome = 'stream-failed'; }
+    finally { this.previews.delete(id); preview.settle(outcome); }
   }
   occupied() {
-    return this.previews.size > 0 || this.work.size > 0 || [...this.rooms.values()].some(r => !!r.current || (!!r.interrupted && !r.interrupted.unstarted) || r.pending.length > 0);
+    this.reapDeadIdle();
+    return this.slots.size > 0 || this.previews.size > 0 || this.work.size > 0 || [...this.rooms.values()].some(r => !!r.current || (!!r.interrupted && !r.interrupted.unstarted) || r.pending.length > 0);
   }
   /** Release just this chat when Telegram confirms bot membership was lost. */
   leave(id: number) {
@@ -412,10 +537,9 @@ export class Rooms {
       const preview = this.previews.get(id);
       if (preview) await this.finishPreview(id, preview);
       const r = this.rooms.get(id);
-      if (!r) return;
-      r.run = undefined;
+      if (r) r.run = undefined;
       this.rooms.delete(id);
-      try { await this.voice.stop(id); } finally { this.slots.delete(id); }
+      if (this.slots.has(id) || r && !this.voice.endSession) await this.endSession(id);
     }).finally(() => this.departing.delete(id));
     this.departing.set(id, departure);
     return departure;
@@ -425,9 +549,12 @@ export class Rooms {
     for (const { controller } of this.starting.values()) controller.abort(new Error('Player is shutting down.'));
     for (const preview of this.previews.values()) preview.abort.abort();
     const previews = [...this.previews].map(([id, preview]) => this.serial(id, () => this.finishPreview(id, preview)));
-    await Promise.allSettled([...previews, ...[...this.rooms].map(([id, r]) => this.serial(id, async () => {
-      r.run = undefined; this.rooms.delete(id);
-      try { await this.voice.stop(id); } finally { this.slots.delete(id); }
+    const ids = new Set([...this.rooms.keys(), ...this.slots]);
+    await Promise.allSettled([...previews, ...[...ids].map(id => this.serial(id, async () => {
+      const room = this.rooms.get(id);
+      if (room) room.run = undefined;
+      this.rooms.delete(id);
+      if (this.slots.has(id) || room && !this.voice.endSession) await this.endSession(id);
     }))]);
   }
 }

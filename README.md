@@ -8,7 +8,7 @@
 
 A private TypeScript rebuild of [VenomMusic](https://github.com/venombolteop/VenomMusic) with PampaRobot group tools built in. **mtcute** handles Telegram over MTProto; a separate Telegram assistant uses **NTgCalls** to play audio and short videos in Voice Chat. No HTTP Bot API or Python playback worker is used.
 
-[Quick start](#quick-start) · [Music commands](#music-commands) · [Group tools](#group-tools) · [Telegram UI](#telegram-ui) · [Deployment](#deployment-and-updates)
+[Quick start](#quick-start) · [Music commands](#music-commands) · [Group tools](#group-tools) · [Telegram UI](#telegram-ui) · [Deployment](#deployment-and-updates) · [Architecture](#architecture)
 
 ## What you get
 
@@ -57,7 +57,10 @@ See [`.env.example`](.env.example) for the full template. Keep tokens, login cod
 | `VM_MEDIA_URL`, `VM_MEDIA_KEY` | Optional [Venom media API](https://github.com/venombolteop/venom-media-api) for search, playback, playlists and lyrics. HTTP is loopback-only; other hosts require HTTPS. |
 | `VM_STATE_DIR` | Persistent state directory. Standalone YouTube tools, quality settings and optional credentials live in its private `youtube/` subdirectory. |
 | `VM_TEST_AUDIO`, `VM_FFMPEG` | Local smoke-test file and FFmpeg executable path. |
-| `VM_STATE_DIR`, `VM_MAX_ACTIVE_GROUPS` | Dedicated persistent state; the default simultaneous Voice Chat cap is four. `0` removes the configurable cap. |
+| `VM_MAX_ACTIVE_GROUPS` | Simultaneous Voice Chat sessions, default `4`. `0` removes the configurable cap. |
+| `VM_IDLE_LEAVE_SECONDS` | Keep the Voice Chat session available after the queue empties, default `60`. Range: `0`–`600` seconds; `0` leaves immediately. |
+| `VM_LOG_LEVEL` | Level for structured host diagnostics: `debug`, `info` (default), `warn`, or `error`. Use `debug` to see successful native-worker handshake checks. |
+| `VM_NTGCALLS_LOG` | Native worker verbosity: `DEBUG`, `INFO`, `WARNING`, `ERROR` (default), or `SILENT`. Native stderr is redacted in host logs; use both log levels to enable native debug output. |
 | `VM_SMART_EMOJI_FILE`, `VM_CLEAN_COMMANDS` | Local PampaRobot-format emoji catalogue; set cleanup to `0` to keep every command message. |
 | `VM_LOGGER_CHAT_ID` (or `LOGGER_ID`), `VM_START_LOGGER` | Explicit logger group/channel; set the second variable to `0` to turn off DM start logging. |
 | `VM_OWNER_PROFILE`, `VM_SUPPORT_CHANNEL`, `VM_SUPPORT_GROUP` | Override the public Telegram links on `/start`. |
@@ -72,7 +75,7 @@ Start with `/help`, or open an exact guide such as `/help seek`. The bot works a
 | Play a song | `/play <title or YouTube link>`; reply with `/play` to accessible Telegram audio or a voice note (up to 64 MiB / 12 minutes). |
 | Pick a search result | `/search <title>`, then tap a numbered choice. |
 | Add a YouTube playlist | `/playlist <link>` queues up to 15 playable tracks from the first page. |
-| Play a short video | `/vplay <title or YouTube link>`; up to 3 minutes at 320×180, 15 fps. |
+| Play a short video | `/vplay <title or YouTube link>`; up to 3 minutes at up to 1080p, 15 fps. Lower resolutions are accepted without upscaling. |
 | See what’s playing | `/now` or `/np`; `/queue` or `/q`. |
 | Control the current track | `/pause`, `/resume` (`/unpause`), `/skip` (`/next`), `/seek 0:45`, `/end`. These controls are for the requester or eligible admins. |
 | Manage the queue | `/loop track`, `/loop queue`, `/loop off`, `/shuffle`, `/remove <position>`, `/clearqueue`. Manual Skip advances even when loop is on. |
@@ -123,11 +126,56 @@ Next does not import the standalone PampaRobot database, permissions, sessions o
 | Your setup | Use this path |
 | --- | --- |
 | Throwaway test host | Follow [Quick start](#quick-start); no systemd updater needed. |
+| Docker on Linux (amd64 or arm64) | Use the [Docker setup](#docker) with a state volume and separate temp media storage. |
 | First managed Next deployment | Follow the [one-time Next test VPS setup](docs/update.md#one-time-setup-on-the-next-test-vps). |
 | Existing Next service using Ubuntu/NVM | Follow the [standalone migration](docs/update.md#migrate-the-existing-ubuntunvm-vps-once), not the first-deployment instructions. |
 | Bot cannot answer | Use [Next-only recovery](docs/update.md#recover-when-the-bot-cannot-answer); don’t reset the working tree or restart the original bot. |
 
 After setup, the owner can use `/update` and `/updatestatus`. Check the exact running revision in the bot’s DM. The updater builds and tests before promoting, waits for Telegram readiness, and rolls back if the new release cannot start. Active, queued or interrupted playback blocks updates. The [optional timer](docs/update.md#enable-automatic-checks) checks private `main` and requests an update only when idle. The bot process does not need sudo or a GitHub deploy key.
+
+### Docker
+
+The image bundles the same checksum-pinned yt-dlp release as the Linux installer
+and uses its existing Node 24 runtime for YouTube extraction. You don't need to
+install a second JavaScript runtime for the image. Optional yt-dlp cookie/proxy and player
+settings remain private under `/state/youtube/`.
+
+Build and authorize the separate test assistant once. Use the same named state
+volume for login and the bot so their sessions survive a container replacement.
+
+```sh
+docker build -t venommusic-next:test .
+docker volume create venommusic-next-state
+docker run --rm -it --env-file .env -e VM_STATE_DIR=/state \
+  --mount source=venommusic-next-state,target=/state \
+  venommusic-next:test node dist/tools/login.js
+```
+
+Start the bot with an explicit temp mount. `TMPDIR` is
+`/tmp/venommusic-media` in this image. Use a volume for disk-backed storage or
+a size-limited tmpfs when the host has enough RAM; don't omit the mount if you
+want downloads kept off the container layer.
+
+```sh
+docker run -d --name venommusic-next --init --restart unless-stopped \
+  --env-file .env -e VM_STATE_DIR=/state -e TMPDIR=/tmp/venommusic-media \
+  --mount source=venommusic-next-state,target=/state \
+  --tmpfs /tmp/venommusic-media:rw,nosuid,nodev,mode=0700,uid=1000,gid=1000,size=2g \
+  venommusic-next:test
+```
+
+For disk-backed temp storage, replace the `--tmpfs` line with
+`--mount source=venommusic-next-media,target=/tmp/venommusic-media` and
+monitor free space. Media is cleaned up when released; after an unclean shutdown
+check for stale files in that temp volume before reusing it. Do not remove state.
+The image runs as the unprivileged `node` user (UID/GID 1000); any bind mount
+must allow that user access.
+
+`docker inspect --format '{{.State.Health.Status}}' venommusic-next` reports
+whether the initialized bot is still writing its private readiness heartbeat.
+The health check runs locally and does not contact Telegram. It is not an assistant
+login or playback check: use `/ping` and a test Voice Chat for that. The managed
+systemd updater is not a Docker dependency.
 
 ### Logging and troubleshooting
 
@@ -136,9 +184,31 @@ After setup, the owner can use `/update` and `/updatestatus`. Check the exact ru
 | Check bot vs. assistant readiness | Use `/ping`. The bot owner can use `/status` in DM for detailed host checks. The startup card reports both identities separately; bot commands can still work if the playback assistant is offline. |
 | Enable playback logging | Use `/logger enable`, `/logger disable`, or the buttons on `/logger`. It defaults to off and requires the configured verified private logger with no public username or linked discussion. Reports cover /play source failures, startup and queue outcomes only, including a track picked from a /play result. Playback controls and automatic track changes do not post to the logger. Reports include verified source group name/ID, public track metadata, outcomes and timing, not private requesters, invite links or message contents. |
 | Manage startup, DM start or group report logs | The service startup diagnostic uses the configured destination. The separate DM start logger records each `/start` and basic Telegram profile fields only in a verified private logger. If Telegram exposes a separately set **public** profile photo or video, it may be sent as a spoiler. Set `VM_START_LOGGER=0` to disable DM start logging. Group reports use their own `/setlog`. |
-| Investigate an update or native failure | In the owner’s DM, use `/updatestatus` or `/logs file`. On Linux, check `venommusic-next.service` logs for Telegram readiness, not just the systemd “active” state. Native dependencies must be built with the same Node 24 runtime the service uses. |
+| Investigate an update or playback failure | In the owner’s DM, use `/updatestatus` or `/logs file`. Match its playback reference and timing to the service logs. The updater's Telegram readiness marker is more specific than systemd “active.” |
+| Investigate a native worker startup failure | Use `journalctl -u venommusic-next.service -n 100 --no-pager` or `docker logs --tail 100 venommusic-next`. Look for `"scope":"ntgcalls"`: an enum mismatch or missing handshake rejects that worker before playback. Use the pinned dependencies and run `npm run smoke:native` under the same Node 24 runtime. |
 
-Logger event cards use Telegram-native date/time when supported. Plain-text and exported timestamps use **IST**.
+Logger event cards use Telegram-native date/time when supported. Plain-text
+Telegram cards and exports use **IST**; JSON host diagnostics use UTC ISO timestamps.
+Do not post raw system journals, credentials, or state files in a public chat.
+
+## Architecture
+
+**Voice session lifecycle.** The mtcute bot receives commands; the separate
+assistant account joins the group's existing Telegram Voice Chat. Each active
+group has its own queue and isolated NTgCalls worker. The worker verifies its
+native enum contract before the parent sends an operation. Queue advance, loop,
+and seek swap streams inside the same healthy Voice Chat session. The worker
+and session are released on `/end`, departure, shutdown, fatal failure, or an
+empty queue reaching the idle timeout. Late stream-end events from an old track
+cannot advance the current one.
+
+**Media pipeline.** A YouTube request resolves through the configured API or
+local yt-dlp route. Telegram audio is read from the accessible original message.
+Playback downloads a bounded source file and probes it with FFprobe before
+starting FFmpeg. PCM streams to the worker; short video is fed over a FIFO on
+Linux rather than written as raw frames to disk. Seeking reopens FFmpeg on the
+retained source instead of downloading it again while it remains available.
+Download limits, preview duration, and source access checks still apply.
 
 ## Project map
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Rooms } from '../dist/playback/rooms.js';
+import { Rooms, VoiceStartError } from '../dist/playback/rooms.js';
 import { mayControl, parseCommand } from '../dist/modules/music/access.js';
 import { playerCard, searchCard } from '../dist/ui/cards.js';
 
@@ -358,6 +358,7 @@ test('automatic advance reports the queued request’s input platform and refere
   await rooms.enqueue(-1, { ...track('broken'), diagnosticTrace });
   finish(false);
   await tick();
+  await rooms.change(-1, { type: 'loop', mode: 'off' });
   const failed = events.find(e => e.phase === 'failed');
   assert.equal(failed?.cause, 'media-prepare-failed');
   assert.deepEqual(failed?.track.diagnosticTrace, diagnosticTrace);
@@ -435,4 +436,158 @@ test('a failed first track does not pin idle host updates, but a pending playlis
   await assert.rejects(rooms.enqueueMany(-2, [track('failed'), track('waiting')]));
   assert.equal(rooms.occupied(), true);
   await rooms.close();
+});
+
+
+test('a transient automatic advance failure retries once, skips exhausted tracks and reaches the next song', async () => {
+  const attempts = [];
+  const events = [];
+  const ready = Promise.withResolvers();
+  let ended;
+  const rooms = new Rooms({
+    async start(_chat, song, finish) {
+      attempts.push(song.id);
+      if (song.id === 'b' || song.id === 'c' && attempts.filter(id => id === 'c').length === 1)
+        throw new Error('downloader timed out');
+      ended = finish;
+    },
+    async stop() {}, async pause() { return true; }, async resume() { return true; },
+  }, undefined, undefined, 2, event => {
+    events.push(event);
+    if (event.phase === 'started' && event.track.id === 'c') ready.resolve();
+  });
+  try {
+    await rooms.enqueueMany(-1, [track('a'), track('b'), track('c')]);
+    ended(false);
+    await ready.promise;
+    assert.deepEqual(attempts, ['a', 'b', 'b', 'c', 'c']);
+    assert.deepEqual(events.filter(e => e.phase === 'failed').map(e => e.track.id), ['b']);
+    assert.equal(rooms.view(-1).current.id, 'c');
+    assert.equal(rooms.view(-1).interrupted, undefined);
+  } finally { await rooms.close(); }
+});
+
+test('three exhausted automatic advances preserve the failed song and remaining queue for reconnect', async () => {
+  const attempts = [];
+  const events = [];
+  let ended;
+  const rooms = new Rooms({
+    async start(_chat, song, finish) {
+      attempts.push(song.id);
+      if (['b', 'c', 'd'].includes(song.id)) throw new Error('downloader timed out');
+      ended = finish;
+    },
+    async stop() {}, async pause() { return true; }, async resume() { return true; },
+  }, undefined, undefined, 2, event => events.push(event));
+  try {
+    await rooms.enqueueMany(-1, [track('a'), track('b'), track('c'), track('d'), track('e')]);
+    ended(false);
+    await rooms.change(-1, { type: 'loop', mode: 'off' });
+    assert.deepEqual(attempts, ['a', 'b', 'b', 'c', 'c', 'd', 'd']);
+    assert.deepEqual(events.filter(e => e.phase === 'failed').map(e => e.track.id), ['b', 'c', 'd']);
+    const view = rooms.view(-1);
+    assert.equal(view.failed, true);
+    assert.equal(view.current, undefined);
+    assert.equal(view.interrupted.id, 'd');
+    assert.ok(view.interruption);
+    assert.deepEqual(view.pending.map(t => t.id), ['e']);
+  } finally { await rooms.close(); }
+});
+
+test('skip aborts exactly the preparing track and acknowledges before the replacement is ready', async () => {
+  const first = Promise.withResolvers(), second = Promise.withResolvers(), release = Promise.withResolvers();
+  let ended;
+  let joined = true, leaves = 0, detaches = 0;
+  const events = [];
+  const rooms = new Rooms({
+    async start(_chat, song, finish, _offset, _clip, signal) {
+      if (song.id === 'a') {
+        ended = finish;
+        await new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          first.resolve();
+        });
+      } else if (song.id === 'b') {
+        second.resolve();
+        await release.promise;
+      }
+      return 90;
+    },
+    async stop() { throw new Error('session transport should use endSession'); },
+    hasSession: () => joined,
+    async detachTrack() { detaches++; },
+    async endSession() { leaves++; joined = false; },
+    async pause() { return true; }, async resume() { return true; },
+  }, undefined, undefined, 2, event => events.push(event));
+  try {
+    const ticket = new AbortController();
+    const request = rooms.enqueueMany(-1, [track('a'), track('b'), track('c')], undefined, ticket.signal);
+    await first.promise;
+    const run = rooms.preparing(-1).run;
+    assert.equal(await rooms.skipPreparation(-1, 'stale'), false);
+    assert.equal(await rooms.skipPreparation(-1, run), true);
+    await second.promise;
+    assert.equal(await rooms.skipPreparation(-1, run), false);
+    assert.equal(ticket.signal.aborted, false);
+    assert.equal(detaches, 1);
+    assert.equal(leaves, 0);
+    ended(false);
+    release.resolve();
+    assert.equal((await request).current.id, 'b');
+    await tick();
+    assert.deepEqual(rooms.view(-1).pending.map(t => t.id), ['c']);
+    assert.deepEqual(events.filter(e => ['failed', 'skipped', 'started'].includes(e.phase)).map(e => [e.phase, e.track.id]), [
+      ['skipped', 'a'], ['started', 'b'],
+    ]);
+    assert.equal(await rooms.control(-1, 'stop', rooms.view(-1).run), true);
+    assert.equal(leaves, 1);
+  } finally { release.resolve(); await rooms.close(); }
+});
+
+test('stop cancels the retry delay and prevents advancing the queue after cancellation', async () => {
+  const attempts = [];
+  const failed = Promise.withResolvers();
+  let ended;
+  const rooms = new Rooms({
+    async start(_chat, song, finish) {
+      attempts.push(song.id);
+      if (song.id === 'b') { failed.resolve(); throw new Error('downloader timed out'); }
+      ended = finish;
+    },
+    async stop() {}, async pause() { return true; }, async resume() { return true; },
+  });
+  try {
+    await rooms.enqueueMany(-1, [track('a'), track('b'), track('c')]);
+    ended(false);
+    await failed.promise;
+    await tick();
+    assert.equal(await rooms.cancelPreparation(-1, rooms.preparing(-1).run), true);
+    assert.deepEqual(attempts, ['a', 'b']);
+    assert.deepEqual(rooms.view(-1).pending, []);
+    assert.equal(rooms.view(-1).interrupted, undefined);
+  } finally { await rooms.close(); }
+});
+
+
+test('automatic advance does not start another join after an unconfirmed Telegram join', async () => {
+  const attempts = [];
+  const events = [];
+  let ended;
+  const rooms = new Rooms({
+    async start(_chat, song, finish) {
+      attempts.push(song.id);
+      if (song.id === 'b') throw new VoiceStartError('call-join-unconfirmed', 'Join outcome unknown');
+      ended = finish;
+    },
+    async stop() {}, async pause() { return true; }, async resume() { return true; },
+  }, undefined, undefined, 2, event => events.push(event));
+  try {
+    await rooms.enqueueMany(-1, [track('a'), track('b'), track('c')]);
+    ended(false);
+    await rooms.change(-1, { type: 'loop', mode: 'off' });
+    assert.deepEqual(attempts, ['a', 'b']);
+    assert.deepEqual(events.filter(e => e.phase === 'failed').map(e => e.cause), ['call-join-unconfirmed']);
+    assert.equal(rooms.view(-1).interrupted.id, 'b');
+    assert.deepEqual(rooms.view(-1).pending.map(t => t.id), ['c']);
+  } finally { await rooms.close(); }
 });

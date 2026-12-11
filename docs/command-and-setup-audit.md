@@ -47,3 +47,96 @@ On a test bot, use standalone `/play <song>` in a group and a forum topic with n
 prior ordinary reply anchors. Verify that only the card remains and that two
 progress updates retain the premium icons. Telegram controls whether the quote
 header remains visible after the temporary message is deleted.
+
+### Host failure logs
+
+The bot writes one JSON object per diagnostic line. Each includes a UTC
+timestamp, severity, scope, and message. When known it includes the Telegram
+chat ID and a sanitized error name, message, code and stack. Native worker
+stderr is captured under `ntgcalls`; syscall errors, unexpected disconnects,
+and exit codes/signals are visible there. These records stay in the host
+journal; they are not added to the Telegram `/logs file` export.
+
+- `VM_LOG_LEVEL`: `debug`, `info` (default), `warn`, or `error`.
+- `VM_NTGCALLS_LOG`: `DEBUG`, `INFO`, `WARNING`, `ERROR` (default), or
+  `SILENT`. To see native debug messages, enable both debug levels.
+
+Read the latest host diagnostics with
+`sudo journalctl -u venommusic-next.service -n 150 -o cat --no-pager`.
+Compare the stage and Telegram RPC code before retrying; expected end-of-track
+events are debug messages, not failures. Logs include chat IDs, so keep the
+journal private. URLs, credential values, and state paths are redacted; the
+bot never logs cookies, session-file contents, or full subprocess arguments.
+
+### Reused Voice Chat sessions
+
+Audio track changes, seek, and repeat swap capture without restarting the
+assistant's group call. The worker sends PCM using the pinned NTgCalls external
+capture API and owns the track EOF. NTgCalls 3.0.7's native reader EOF has no
+source identity, so it cannot advance a track. Video is piped to the native camera as I420;
+seeking starts a new decoder for the same downloaded source.
+
+The idle timer `VM_IDLE_LEAVE_SECONDS` defaults to 60 (0–600 allowed; 0 leaves
+when the queue empties). A waiting session still counts toward the voice slot
+limit. A healthy session can accept new tracks until it expires. Explicit
+`/end`, group departure and shutdown release it immediately; an interrupted
+session cannot be reused. One upcoming audio track can be prepared per chat
+with at most two speculative preparations across the bot. Cold media downloads
+and decode time can still dominate the gap; there is no network latency bound.
+
+On the separate test VPS, queue three public audio tracks, skip the first and
+seek within the second. Check that the assistant joins once, stays connected,
+that a track finishing cannot advance a newer track, and that `/end` leaves
+once. Measure the audible gap on Telegram, not the IPC acknowledgement. Also
+check idle expiry, an interrupted reconnect, Blindbeat, and audio/video
+transitions in the same group.
+
+### Streaming decode and seek
+
+Playback downloads the bounded source before opening it; it does not decode a
+whole raw track to disk or decode partially downloaded files. A bounded
+ffprobe check reads stream metadata and FFmpeg produces raw PCM only as it is
+consumed. The first frame is checked before the worker acknowledges playback.
+Seek passes a fresh `-ss` to FFmpeg against the retained source and keeps the
+same Telegram call. Pause backpressure stops decode from accumulating output.
+
+Video feeds are capped at 1920×1080 at 15 fps, with no upscaling of lower-resolution sources. On Linux, FFmpeg video stdout goes to an unlinked FIFO for the native
+camera reader. This uses system `mkfifo`, `cat`, and `/proc`; the native command
+contains only a constant command name and worker-owned numeric FD. Paths and
+FFmpeg flags are passed as argv, not shell input. No raw video is written to
+disk. The existing provider time, size and duration caps still apply.
+
+For live acceptance, use a roughly ten-minute audio track and measure elapsed
+time from completed download to first audible sound in a test group. Also
+check disk use while it plays, seek forward and backward through the same
+track, and verify the assistant never leaves. Compare warm call and fresh join
+separately. Repeat with a seven-second Blindbeat preview and a short video.
+
+### Playback recovery and load limits
+
+- `/vplay` prefers the best available source up to 1080p (1080 → 720 → 480 →
+  360 or lower). Both split and progressive files are supported locally. The
+  Media API receives a 1080p ceiling and can retry once at its explicit plan
+  cap. Existing size and duration limits stay.
+- yt-dlp keeps two metadata and two download slots, with bounded, cancellable
+  FIFO waiting. Saturating downloads does not take the metadata slots.
+- Auto-advance retries a transient track startup once, then moves on. Three
+  failed tracks stop the advance and keep the interrupted track and rest of
+  the queue for recovery. A rejected or unconfirmed call join is not retried
+  by the queue, and a known inaccessible source is not retried.
+- During preparation, `/skip` cancels only the captured run and advances the
+  queue; `/pause` and `/resume` report that playback is still starting.
+- The assistant retries boot authorization with backoff capped at five
+  minutes. It never opens a second client on the same SQLite session while
+  the failed client is closing. `/ping` uses current connection state.
+- Voice lookup does one exact-ID retry and can scan more (including archived)
+  dialogs within a deadline. Cached peers are verified to match the exact
+  group and cleared when the bot leaves.
+- Progress edits skip identical cards, slow down as active groups increase,
+  and honor Telegram's exact FLOOD_WAIT deadline before sending again.
+
+On the isolated test VPS, try a low-resolution-only video, queue two good
+tracks around a failing one, and use `/skip` and `/pause` during startup.
+Then check a late assistant connection, a long dialog list, and simultaneous
+searches/downloads. Verify the existing card updates without a burst after a
+FLOOD_WAIT; don't deliberately flood the live bot to test this.

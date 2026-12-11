@@ -12,6 +12,9 @@ export function config(env = process.env) {
     throw new Error('Set VM_API_ID and VM_API_HASH in the local environment.');
   }
   const scope = chatConfig(env);
+  const idleLeave = env.VM_IDLE_LEAVE_SECONDS?.trim() || '60';
+  if (!/^\d{1,3}$/.test(idleLeave) || Number(idleLeave) > 600) throw new Error('VM_IDLE_LEAVE_SECONDS must be an integer from 0 to 600.');
+  const idleLeaveMs = Number(idleLeave) * 1000;
   const sample = env.VM_TEST_AUDIO?.trim() || undefined;
   const ffmpeg = env.VM_FFMPEG?.trim() || '/usr/bin/ffmpeg';
   if ((sample && !isAbsolute(sample)) || !isAbsolute(ffmpeg)) throw new Error('Test audio and FFmpeg paths must be absolute.');
@@ -82,5 +85,5 @@ export function config(env = process.env) {
     try { fallbackYoutube = readLocalYoutube(); } catch { /* keep the API available */ }
   }
   return { apiId, apiHash, ownerId, welcome: welcomeLinks(env, ownerId), enableUpdates, autoUpdate, scope, ffmpeg, sample, emoji, emojiFile: env.VM_SMART_EMOJI_FILE?.trim(), mediaBase, localYoutube, fallbackYoutube, mediaKey: env.VM_MEDIA_KEY?.trim(),
-    botToken: env.VM_BOT_TOKEN?.trim(), stateDir };
+    botToken: env.VM_BOT_TOKEN?.trim(), stateDir, idleLeaveMs };
 }

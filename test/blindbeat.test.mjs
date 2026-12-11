@@ -5,6 +5,7 @@ import { stat } from 'node:fs/promises';
 import { _normalizeInputRichMessage } from '../node_modules/@mtcute/core/highlevel/methods/messages/normalize-rich-message.js';
 import { Blindbeat, blindbeatPlay, blindbeatSelection } from '../dist/modules/blindbeat/game.js';
 import { Rooms } from '../dist/playback/rooms.js';
+import { openDecoder } from '../dist/media/ffmpeg-stream.js';
 import { Media } from '../dist/media/provider.js';
 
 const tracks = ['First Song <mix>', 'Second Song', 'Third Song', 'Fourth Song'].map((title, n) => ({
@@ -158,7 +159,10 @@ test('FFmpeg mystery preview is capped to seven seconds of PCM, from an approved
   const clip = await media.audio(tracks[0], 5, { seconds: 7, signal: new AbortController().signal });
   try {
     assert.equal(clip.seconds, 7);
-    assert.equal((await stat(clip.path)).size, 7 * 192_000);
+    assert.equal((await stat(clip.path)).size, tone.length);
+    const stream = openDecoder({ ...clip, offset: 5 }, 'audio');
+    try { assert.equal((await stream.read(1_500_000)).length, 7 * 192_000); }
+    finally { await stream.close(); }
   } finally { await clip.dispose(); }
 });
 
