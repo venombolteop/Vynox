@@ -1,6 +1,8 @@
 import type { PlaybackFile } from './frame-pump.js';
 import { fork } from 'node:child_process';
-import { logVoiceCheck, nativeLogLevel } from './log-config.js';
+import { nativeLogLevel } from './log-config.js';
+import { StringDecoder } from 'node:string_decoder';
+import { log, safeError } from '../log.js';
 import type { NTgCalls, ConnectionInfo, StreamType, StreamDevice } from 'ntgcalls';
 
 export type Engine = Pick<NTgCalls, 'createCall' | 'connect' | 'onConnectionChange' | 'onStreamEnd' | 'setStreamSources' | 'stop' | 'pause' | 'resume'> & {
@@ -16,10 +18,17 @@ export const operations = ['createCall', 'connect', 'setStreamSources', 'stop', 
 type Method = typeof operations[number];
 type Connection = (id: bigint, info: ConnectionInfo) => void;
 type End = (id: bigint, type: StreamType, device: StreamDevice) => void;
-type Pending = { resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout>; dispatch(): void };
+type Pending = { op: Method; resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout>; dispatch(): void };
+
+function operationError(op: Method, cause: unknown) {
+  const detail = safeError(cause, false);
+  return Object.assign(new Error(op + ': ' + detail.message), {
+    name: detail.name, ...(detail.code ? { code: detail.code } : {}),
+  });
+}
 
 export function isolatedEngine(chat: number, worker = new URL('./native-worker.js', import.meta.url), timeoutMs = 10_000): Engine {
-  const child = fork(worker, [], { serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  const child = fork(worker, [], { serialization: 'advanced', stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     execArgv: ['--max-old-space-size=96'], env: { PATH: '/usr/bin:/bin', LC_ALL: 'C', VM_NTGCALLS_LOG: nativeLogLevel() } });
   const pending = new Map<number, Pending>();
   let seq = 0, ready = false, intentional = false;
@@ -27,20 +36,48 @@ export function isolatedEngine(chat: number, worker = new URL('./native-worker.j
   let onConnection: Connection | undefined, onEnd: End | undefined;
   let onTrackEnd: ((generation: number, failed: boolean) => void) | undefined;
   const key = BigInt(chat);
+  // Bound unfinished lines. Never log partial lines that could split a sensitive value.
+  const decoder = new StringDecoder('utf8');
+  let stderr = '', dropping = false;
+  const writeStderr = (part: string, end = false) => {
+    const lines = part.split('\n');
+    if (end) lines.push('');
+    for (const [index, line] of lines.entries()) {
+      if (stderr.length + line.length > 8192) { stderr = ''; dropping = true; }
+      if (!dropping) stderr += line;
+      if (index === lines.length - 1) continue;
+      const message = stderr.trim();
+      if (!dropping && message) {
+        const prefix = /^(?:\[[^\]]{1,60}\]\s*)?\[?(DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL)\b/i.exec(message)?.[1]?.toLowerCase();
+        log(prefix === 'debug' || prefix === 'info' ? prefix : prefix === 'error' || prefix === 'fatal' ? 'error' : 'warn',
+          'ntgcalls', message, chat);
+      }
+      stderr = ''; dropping = false;
+    }
+  };
+  child.stderr?.on('data', (chunk: Buffer) => writeStderr(decoder.write(chunk)));
+  child.stderr?.once('end', () => writeStderr(decoder.end(), true));
+  child.stderr?.on('error', error => log('warn', 'ntgcalls', 'Worker stderr read failed', chat, error));
   const fail = (error = new Error('Native Voice Chat worker unavailable.')) => {
     if (closed) return;
     closed = error;
     for (const item of pending.values()) {
       clearTimeout(item.timer);
-      item.reject(error);
+      item.reject(operationError(item.op, error));
     }
     pending.clear();
     if (!intentional) onConnection?.(key, { kind: native.kindNormal, state: native.failed });
   };
   const kill = () => { if (!child.killed) child.kill('SIGKILL'); };
-  child.once('error', () => { fail(); kill(); });
-  child.once('exit', () => fail());
-  child.once('disconnect', () => { fail(); kill(); });
+  child.once('error', error => { log('error', 'ntgcalls', 'Worker process error', chat, error); fail(); kill(); });
+  child.once('exit', (code, signal) => {
+    log(intentional ? 'debug' : 'error', 'ntgcalls', 'Worker exited: code=' + code + ', signal=' + signal, chat);
+    fail();
+  });
+  child.once('disconnect', () => {
+    if (!intentional && !closed) log('error', 'ntgcalls', 'Worker IPC disconnected unexpectedly', chat);
+    fail(); kill();
+  });
   child.on('message', (input: unknown) => {
     if (closed || !input || typeof input !== 'object' || !('kind' in input)) return;
     if (input.kind === 'native-enums') {
@@ -55,13 +92,13 @@ export function isolatedEngine(chat: number, worker = new URL('./native-worker.j
           const value = typeof actual === 'number' && Number.isSafeInteger(actual) ? actual : 'missing or invalid';
           return `${name}: expected ${native[name]}, got ${value}`;
         }).join('; ');
-        logVoiceCheck('error', 'Worker enum mismatch; refusing to start Voice Chat: ' + detail);
+        log('error', 'ntgcalls', 'Worker enum mismatch; refusing to start Voice Chat: ' + detail, chat);
         fail(new Error('Native Voice Chat worker enum mismatch.'));
         kill();
         return;
       }
       ready = true;
-      logVoiceCheck('debug', 'Worker enums match the pinned Voice Chat ABI.');
+      log('debug', 'ntgcalls', 'Worker enums match the pinned Voice Chat ABI.', chat);
       for (const item of pending.values()) item.dispatch();
       return;
     }
@@ -86,7 +123,8 @@ export function isolatedEngine(chat: number, worker = new URL('./native-worker.j
     pending.delete(input.id);
     clearTimeout(item.timer);
     if ('ok' in input && input.ok === true) item.resolve('value' in input ? input.value : undefined);
-    else item.reject(new Error('Native Voice Chat operation failed.'));
+    else item.reject(operationError(item.op, 'error' in input && input.error && typeof input.error === 'object'
+      ? input.error : new Error('Native Voice Chat operation failed.')));
   });
   function call<T>(op: Method, dest: bigint, ...args: unknown[]): Promise<T> {
     if (dest !== key || pending.size >= 4) return Promise.reject(new Error('Native Voice Chat worker unavailable.'));
@@ -94,13 +132,15 @@ export function isolatedEngine(chat: number, worker = new URL('./native-worker.j
     const id = ++seq;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (!ready) logVoiceCheck('error', 'Worker did not report native enums before the startup deadline.');
-        fail(); kill();
+        if (!ready) log('error', 'ntgcalls', 'Worker did not report native enums before the startup deadline.', chat);
+        fail(new Error('Native Voice Chat worker unavailable: ' + op + ' timed out.')); kill();
       }, timeoutMs);
       const dispatch = () => {
-        if (!closed) child.send({ id, chat, op, args }, error => { if (error) { fail(); kill(); } });
+        if (!closed) child.send({ id, chat, op, args }, error => {
+          if (error) { log('error', 'ntgcalls', 'Worker IPC send failed: ' + op, chat, error); fail(); kill(); }
+        });
       };
-      pending.set(id, { timer, resolve: value => resolve(value as T), reject, dispatch });
+      pending.set(id, { op, timer, resolve: value => resolve(value as T), reject, dispatch });
       if (ready) dispatch();
     });
   }
@@ -111,7 +151,7 @@ export function isolatedEngine(chat: number, worker = new URL('./native-worker.j
     pause: id => call<boolean>('pause', id),
     resume: id => call<boolean>('resume', id),
     async stop(id) {
-      intentional = true;
+      if (!closed) intentional = true;
       try { if (!closed) await call<void>('stop', id); }
       finally { fail(); kill(); }
     },

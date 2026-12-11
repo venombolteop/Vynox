@@ -20,6 +20,7 @@ test('worker holds the real native library and accepts an offline local audio so
     await writeFile(audio, Buffer.alloc(19_200));
     const payload = JSON.parse(await engine.createCall(key));
     assert.ok(payload.ssrc);
+    await assert.rejects(engine.createCall(key), /createCall: Connection cannot be initialized more than once/);
     await engine.setStreamSources(key, native.capture, {
       microphone: { mediaSource: native.file, input: audio, sampleRate: 48_000, channelCount: 2, keepOpen: false },
     });

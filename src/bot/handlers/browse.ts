@@ -1,3 +1,4 @@
+import { logMediaFailure } from '../../media/failure.js';
 import { type Message } from '@mtcute/node';
 import { mayReadPrivateStatus } from '../../config/scope.js';
 import { type Track } from '../../playback/rooms.js';
@@ -27,6 +28,7 @@ export function createBrowseHandler(deps: {
         tracks = name === 'playlist' ? await mediaState.current.playlist(args) : (await mediaState.current.candidates(args, ownerPreview)).tracks;
         if (name === 'vplay') tracks = tracks.filter(t => t.source === 'api' && !!t.seconds && t.seconds <= 180);
       } catch (error) {
+        logMediaFailure('Preview lookup failed', error, m.chat.id);
         const reason = error instanceof Error && /^(?:Give |Use |Media API|Local YouTube:|Spotify did not|Apple Music did not|SoundCloud did not|JioSaavn did not|Resso did not)/.test(error.message) ?
           error.message : 'The source did not return usable tracks. Try another name or link.';
         await send(m, info('Preview unavailable', reason, emoji));

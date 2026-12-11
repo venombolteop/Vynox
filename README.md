@@ -60,7 +60,7 @@ See [`.env.example`](.env.example) for the full template. Keep tokens, login cod
 | `VM_MAX_ACTIVE_GROUPS` | Simultaneous Voice Chat sessions, default `4`. `0` removes the configurable cap. |
 | `VM_IDLE_LEAVE_SECONDS` | Keep the Voice Chat session available after the queue empties, default `60`. Range: `0`–`600` seconds; `0` leaves immediately. |
 | `VM_LOG_LEVEL` | Level for structured host diagnostics: `debug`, `info` (default), `warn`, or `error`. Use `debug` to see successful native-worker handshake checks. |
-| `VM_NTGCALLS_LOG` | Native worker verbosity: `DEBUG`, `INFO`, `WARNING`, `ERROR` (default), or `SILENT`. Raw native output is not forwarded. |
+| `VM_NTGCALLS_LOG` | Native worker verbosity: `DEBUG`, `INFO`, `WARNING`, `ERROR` (default), or `SILENT`. Native stderr is redacted in host logs; use both log levels to enable native debug output. |
 | `VM_SMART_EMOJI_FILE`, `VM_CLEAN_COMMANDS` | Local PampaRobot-format emoji catalogue; set cleanup to `0` to keep every command message. |
 | `VM_LOGGER_CHAT_ID` (or `LOGGER_ID`), `VM_START_LOGGER` | Explicit logger group/channel; set the second variable to `0` to turn off DM start logging. |
 | `VM_OWNER_PROFILE`, `VM_SUPPORT_CHANNEL`, `VM_SUPPORT_GROUP` | Override the public Telegram links on `/start`. |

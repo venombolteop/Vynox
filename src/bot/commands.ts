@@ -1,3 +1,4 @@
+import { logFailure } from '../log.js';
 import { Dispatcher } from '@mtcute/dispatcher';
 import { commandContext, mayReadPrivateStatus } from '../config/scope.js';
 import { readBotCommand } from './command-input.js';
@@ -51,7 +52,7 @@ export function registerMusicCommands(deps: {
       markCommandTrace(m.raw, 'sender-blocked');
       reportDiagnostic('music-anonymous-sender');
       void send(m, info('Send as yourself', 'Switch from the group identity to your personal account, then try the command again.', emoji))
-        .catch(recordCommandDeliveryFailure);
+        .catch(error => recordCommandDeliveryFailure(error, m.chat.id));
       return;
     }
     const scope = commandContext(chat, actor);
@@ -60,7 +61,7 @@ export function registerMusicCommands(deps: {
       markCommandTrace(m.raw, 'owner-only');
       return;
     }
-    const quiet = () => console.warn('A command response could not be delivered.');
+    const quiet = (error: unknown) => logFailure('telegram', 'Command delivery failed', error instanceof CommandDeliveryError ? error.failure : error, m.chat.id);
     if (scope === 'channel') {
       const ctx: MenuContext = { assistantOnline: assistant.online, mediaConfigured: false, owner: false, inGroup: false };
       if (parsed.name === 'help') void send(m, helpForInput(emoji, ctx, parsed.args)).catch(quiet);
@@ -109,7 +110,8 @@ export function registerMusicCommands(deps: {
       if (error instanceof CommandDeliveryError) return;
       markCommandTrace(m.raw, 'handler-failed', error);
       reportDiagnostic('music-command-failed');
-      return send(m, info('Request not completed', 'Check /now before retrying.', emoji)).catch(recordCommandDeliveryFailure);
+      logFailure('bot', 'Music command handler failed: ' + parsed.name, error, chat.id);
+      return send(m, info('Request not completed', 'Check /now before retrying.', emoji)).catch(error => recordCommandDeliveryFailure(error, m.chat.id));
     });
   });
 }

@@ -1,3 +1,4 @@
+import { logFailure } from '../../log.js';
 import { readBotCommand } from '../../bot/command-input.js';
 import { bounded } from '../../bot/time.js';
 import type { Chat, TelegramClient, User } from '@mtcute/node';
@@ -31,7 +32,7 @@ export function parseCommand(value: string | Uint8Array, username?: string | rea
 }
 export async function isAdmin(tg: Pick<TelegramClient, 'getChatMember'>, actor: User, chat: Chat) {
   if (actor.isBot || actor.isDeleted) return false;
-  const member = await bounded(tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }), 8000).catch(() => null);
+  const member = await bounded(tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }), 8000).catch(error => { logFailure('telegram', 'Group admin lookup failed', error, chat.id); return null; });
   return member?.status === 'creator' || member?.status === 'admin';
 }
 

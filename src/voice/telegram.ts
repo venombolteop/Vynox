@@ -1,3 +1,4 @@
+import { inLogChat, log, logFailure } from '../log.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { getMarkedPeerId, type TelegramClient, type tl } from '@mtcute/node';
 import { native, isolatedEngine, type Engine } from './engine.js';
@@ -21,8 +22,8 @@ const knownRejection = new Set(['GROUPCALL_SSRC_DUPLICATE_MUCH', 'GROUPCALL_INVA
   'JOIN_AS_PEER_INVALID', 'CHAT_ADMIN_REQUIRED', 'CHAT_WRITE_FORBIDDEN', 'DATA_JSON_INVALID', 'PUBLIC_KEY_INVALID']);
 const rpcText = (error: unknown) => error && typeof error === 'object' && 'text' in error ? String(error.text) : '';
 class JoinFailure extends VoiceStartError {
-  constructor(reason: VoiceStartError['reason'], message: string, readonly retryable: boolean, readonly source: number) {
-    super(reason, message);
+  constructor(reason: VoiceStartError['reason'], message: string, readonly retryable: boolean, readonly source: number, cause?: unknown) {
+    super(reason, message, cause);
   }
 }
 export function sourceId(payload: string) {
@@ -48,7 +49,7 @@ export class TelegramVoice implements VoicePort {
     if (!track || track.video || this.preparingCount >= 2 || this.prefetch.size >= 2) return;
     const cancel = new AbortController();
     this.preparingCount++;
-    const result = Promise.resolve().then(() => this.media.audio(track, 0, undefined, cancel.signal))
+    const result = Promise.resolve().then(() => inLogChat(chat, () => this.media.audio(track, 0, undefined, cancel.signal)))
       .then(audio => ({ audio }), error => ({ error })).finally(() => { this.preparingCount--; });
     this.prefetch.set(chat, { track, cancel, result });
   }
@@ -78,7 +79,7 @@ export class TelegramVoice implements VoicePort {
         throw result.error;
       } finally { signal?.removeEventListener('abort', abort); }
     }
-    return this.media.audio(track, offset, clip, signal);
+    return inLogChat(chat, () => this.media.audio(track, offset, clip, signal));
   }
   hasSession(chat: number) {
     const active = this.calls.get(chat);
@@ -217,13 +218,17 @@ export class TelegramVoice implements VoicePort {
         ? delay(150, undefined, { signal: AbortSignal.any([signal, hintCancel.signal]) })
           .then(() => exact(hint, groupLookup.exactMs - 150))
         : undefined;
+      let lookupCause: unknown;
       try { return accept(await (hinted ? Promise.any([direct, hinted]) : direct)); }
-      catch { signal.throwIfAborted(); }
+      catch (error) {
+        signal.throwIfAborted();
+        lookupCause = error instanceof AggregateError ? error.errors.find(e => rpcText(e)) ?? error.errors[0] ?? error : error;
+      }
       finally { hintCancel.abort(); }
       if (cached && this.groupPeers.get(chat) === cached) this.groupPeers.delete(chat);
       try { return accept(await exact(chat, groupLookup.exactMs)); }
-      catch { signal.throwIfAborted(); }
-      if (!this.assistant.iterDialogs) return null;
+      catch (error) { signal.throwIfAborted(); if (rpcText(error) || !lookupCause) lookupCause = error; }
+      if (!this.assistant.iterDialogs) throw lookupCause;
 
       // Paginate additional dialogs (including archived ones), but stop at a
       // single deadline even if an individual page RPC is stuck.
@@ -243,7 +248,7 @@ export class TelegramVoice implements VoicePort {
         // Async generator return may itself await an outstanding page.
         void dialogs.return?.().catch(() => {});
       }
-      return null;
+      throw lookupCause;
     } finally {
       controller.abort();
       signal.removeEventListener('abort', cancel);
@@ -264,8 +269,10 @@ export class TelegramVoice implements VoicePort {
       return measure('voice-connect', () => this.play(existing, chat, track, finish, offset, clip, preparation));
     if (existing && !existing.dead) throw new Error('Close the current stream before opening another.');
     if (existing) await this.endSession(chat);
+    let lookupError: unknown;
     const lookup = async () => {
-      const target = await this.findGroup(chat, preparation).catch(() => null);
+      lookupError = undefined;
+      const target = await this.findGroup(chat, preparation).catch(error => { lookupError = error; return null; });
       preparation?.throwIfAborted();
       const full = target?.full;
       if (!target || target.id !== chat || (target.raw && 'left' in target.raw && target.raw.left) || !full || !('call' in full)) return;
@@ -273,11 +280,14 @@ export class TelegramVoice implements VoicePort {
     };
     let call = await measure('call-lookup', lookup);
     if (!call) {
-      if (clip) throw new PreviewStartError('no-call');
-      throw new VoiceStartError('call-not-available', 'Open Voice Chat first. The assistant could not verify an active call in this group.');
+      const cause = lookupError ?? new Error('No active Voice Chat was verified for this group.');
+      logFailure('voice', 'Voice Chat lookup failed', cause, chat);
+      if (clip) throw new PreviewStartError('no-call', cause);
+      throw new VoiceStartError('call-not-available', 'Open Voice Chat first. The assistant could not verify an active call in this group.', cause);
     }
     const audio = await measure('prepare-media', () => this.audioFor(chat, track, offset, clip, preparation)).catch((error: unknown) => {
-      throw clip ? new PreviewStartError('media') : error;
+      if (!preparation?.aborted) logFailure('voice', 'Media preparation failed', error, chat);
+      throw clip ? new PreviewStartError('media', error) : error;
     });
     let transferred = false;
     let priorSource = 0;
@@ -291,11 +301,11 @@ export class TelegramVoice implements VoicePort {
           return audio.seconds;
         } catch (error) {
           preparation?.throwIfAborted();
-          if (clip) throw error instanceof PreviewStartError ? error : new PreviewStartError('join');
+          if (clip) throw error instanceof PreviewStartError ? error : new PreviewStartError('join', error);
           if (!(error instanceof JoinFailure)) throw error;
           if (!error.retryable || attempt > 0) {
             if (attempt > 0 && error.retryable) throw new VoiceStartError('call-retry-exhausted',
-              'Voice Chat connection failed after an automatic retry. Use /reconnect to try again.');
+              'Voice Chat connection failed after an automatic retry. Use /reconnect to try again.', error);
             throw error;
           }
           priorSource = error.source;
@@ -304,12 +314,16 @@ export class TelegramVoice implements VoicePort {
             return lookup();
           });
           // Do not jump to a replacement call after the original one ends.
-          if (!fresh || fresh.id !== call.id) throw new VoiceStartError('call-not-available', 'The original Voice Chat is no longer available.');
+          if (!fresh || fresh.id !== call.id) {
+            const cause = lookupError ?? new Error('The original call ended or was replaced.');
+            logFailure('voice', 'Voice Chat retry lookup failed', cause, chat);
+            throw new VoiceStartError('call-not-available', 'The original Voice Chat is no longer available.', cause);
+          }
           call = fresh;
         }
       }
     } finally {
-      if (!transferred) await audio.dispose().catch(() => {});
+      if (!transferred) await audio.dispose().catch(error => logFailure('voice', 'Audio disposal failed', error, chat));
     }
   }
   private async ensureSession(chat: number, call: tl.TypeInputGroupCall, audio: Audio, track: Track, offset: number, finish: (failed: boolean) => void,
@@ -318,6 +332,7 @@ export class TelegramVoice implements VoicePort {
     let active: Active | undefined;
     let stage: 'native' | 'join' | 'answer' | 'transport' = 'native';
     let duplicate = false;
+    let transportEnded: string | undefined;
     try {
       const engine = this.openEngine(chat);
       const reusable = !!engine.playFile && !!engine.detachTrack && !!engine.onTrackEnd;
@@ -333,6 +348,9 @@ export class TelegramVoice implements VoicePort {
         if (state.state === native.connected) opened.resolve(true);
         if (state.state === native.failed || state.state === native.closed || state.state === native.timedOut) {
           terminal = true; opened.resolve(false);
+          const stateName = state.state === native.timedOut ? 'TIMEOUT' : state.state === native.closed ? 'CLOSED' : 'FAILED';
+          transportEnded = 'Native transport state ' + stateName;
+          if (running && !finished) logFailure('voice', 'Voice stream interrupted', new Error(transportEnded), chat);
           if (active) active.dead = true;
           if (running) {
             if (!reusable) done(true);
@@ -346,8 +364,9 @@ export class TelegramVoice implements VoicePort {
       });
       engine.onStreamEnd((id, type, device) => {
         if (reusable || id !== key || type !== native.audio || device !== native.microphone || active?.closing) return;
-        if (running) done(false);
+        if (running) { if (!finished) log('debug', 'voice', 'Voice stream reached end of audio', chat); done(false); }
         else {
+          transportEnded ??= 'Audio stream ended before playback became ready.';
           // Don't mark an already-drained source as playing; it has no later EOF to free the slot.
           terminal = true;
           opened.resolve(false);
@@ -357,6 +376,8 @@ export class TelegramVoice implements VoicePort {
         dead: false, reusable, video: !!audio.video, generation: 1, preview: !!clip, finish };
       engine.onTrackEnd?.((generation, failed) => {
         if (!active || active.closing || !active.reusable || active.generation !== generation || !active.finish) return;
+        if (failed) logFailure('voice', 'Voice stream interrupted', new Error('Native media stream failed.'), chat);
+        else log('debug', 'voice', 'Voice stream reached end of audio', chat);
         if (!running) { terminal = true; return; }
         const notify = active.finish;
         active.finish = undefined;
@@ -420,16 +441,17 @@ export class TelegramVoice implements VoicePort {
       const connected = !signal.aborted && await Promise.race([opened.promise, new Promise<boolean>(resolve =>
         signal.addEventListener('abort', () => resolve(false), { once: true }))]);
       preparation?.throwIfAborted();
-      if (!connected || terminal) throw new Error('Voice Chat connection did not become ready.');
+      if (!connected || terminal) throw new Error(transportEnded ?? 'Voice Chat connection did not become ready.');
       if (reusable) {
         await engine.playFile!(key, { generation: active.generation, path: audio.path, offset: audio.decoder ? offset : 0, video: audio.video, decoder: audio.decoder });
         preparation?.throwIfAborted();
-        if (terminal) throw new Error('Voice Chat connection did not become ready.');
+        if (terminal) throw new Error(transportEnded ?? 'Voice Chat connection did not become ready.');
       }
       running = true;
     } catch (error) {
       const cleaned = active ? await this.release(chat, active) : true;
       preparation?.throwIfAborted();
+      logFailure('voice', 'Voice Chat ' + stage + ' failed', error, chat);
       if (error instanceof PreviewStartError || error instanceof VoiceStartError) throw error;
       const retryable = cleaned && (duplicate || stage === 'native' || stage === 'answer' || stage === 'transport');
       const reason = stage === 'join' ? (active?.joinAttempted ? 'call-join-unconfirmed' : 'call-connection-failed')
@@ -439,7 +461,7 @@ export class TelegramVoice implements VoicePort {
         : stage === 'join' ? 'Voice Chat connection failed: Telegram rejected the join.'
         : stage === 'answer' ? 'Voice Chat connection failed: no audio connection was returned.'
         : 'Voice Chat connection failed: the voice engine did not become ready.';
-      throw new JoinFailure(reason, message, retryable, active?.source ?? 0);
+      throw new JoinFailure(reason, message, retryable, active?.source ?? 0, error);
     }
   }
   async pause(chat: number) { return await this.calls.get(chat)?.engine.pause(BigInt(chat)) ?? false; }
@@ -450,7 +472,7 @@ export class TelegramVoice implements VoicePort {
     const active = this.calls.get(chat);
     if (!active) return;
     await this.release(chat, active);
-    await active.audio.dispose().catch(() => {});
+    await active.audio.dispose().catch(error => logFailure('voice', 'Audio disposal failed', error, chat));
   }
   private async release(chat: number, active: Active) {
     active.closing = true;
@@ -458,6 +480,8 @@ export class TelegramVoice implements VoicePort {
     const results = await Promise.allSettled([Promise.resolve().then(() => active.engine.stop(BigInt(chat))),
       ...(active.joinAttempted && active.source ? [Promise.resolve().then(() =>
         this.assistant.call({ _: 'phone.leaveGroupCall', call: active.call, source: active.source }, rpc))] : [])]);
+    for (const [index, result] of results.entries()) if (result.status === 'rejected')
+      logFailure('voice', index ? 'Telegram Voice Chat leave failed' : 'Native voice worker stop failed', result.reason, chat);
     return results.every(result => result.status === 'fulfilled');
   }
 }

@@ -1,3 +1,4 @@
+import { logFailure } from '../../log.js';
 import { Dispatcher, PropagationAction } from '@mtcute/dispatcher';
 import { TelegramClient } from '@mtcute/node';
 import { bindOwnerCommand } from '../owner-command-routing.js';
@@ -32,7 +33,7 @@ export function registerOwnerCommands(deps: {
     if (!scope || scope.userId !== cfg.ownerId) { markCommandTrace(m.raw, 'owner-only'); return; }
     markCommandTrace(m.raw, 'owner');
     void playbackLogger.command({ chatId: m.chat.id, actorId: scope.userId }, input.args,
-      async markup => (await send(m, markup)).id).catch(() => console.warn('Playback logger control failed.'));
+      async markup => (await send(m, markup)).id).catch(error => logFailure('logger', 'Playback logger control failed', error, m.chat.id));
     return PropagationAction.Stop;
   });
   bindOwnerCommand(dispatcher, botHandles, ['update', 'updatestatus'], (m, input) => {
@@ -53,12 +54,12 @@ export function registerOwnerCommands(deps: {
         if (state === 'queued') pampa.updateRequested();
         if (state) await send(m, updateCard(state, emoji));
       } finally { updates.requesting = false; }
-    })().catch(() => console.error('Update command response could not be delivered.'));
+    })().catch(error => logFailure('update', 'Update command delivery failed', error, m.chat.id));
     return PropagationAction.Stop;
   });
   dispatcher.onNewMessage(m => {
     if (m.chat.type === 'chat' && m.chat.id === cfg.scope.loggerId) {
-      void announce(m.chat.id).catch(() => console.warn('The startup log was not delivered.'));
+      void announce(m.chat.id).catch(error => logFailure('logger', 'Startup log delivery failed', error, m.chat.id));
     }
   }, -3);
   let sendingTestReport = false;
@@ -79,7 +80,7 @@ export function registerOwnerCommands(deps: {
         const fileName = 'venommusic-tests' + (revision ? '-' + revision.slice(0, 12) : '') + '.txt';
         await tg.sendMedia(m.chat.inputPeer, { type: 'document', file, fileName, fileMime: 'text/plain' },
           { replyTo: m.id, mustReply: true, silent: true, abortSignal: AbortSignal.timeout(15_000) });
-      })().catch(() => console.warn('Test report could not be delivered.')).finally(() => { sendingTestReport = false; });
+      })().catch(error => logFailure('telegram', 'Test report delivery failed', error, m.chat.id)).finally(() => { sendingTestReport = false; });
     }
     return PropagationAction.Stop;
   });

@@ -1,3 +1,5 @@
+import { logMediaFailure } from '../../media/failure.js';
+import { logFailure } from '../../log.js';
 import { randomBytes } from 'node:crypto';
 import { TelegramClient, type Chat, type Message, type User } from '@mtcute/node';
 import { bounded } from '../time.js';
@@ -55,9 +57,9 @@ export function createMusicHandler(deps: {
   const { add, admissions, assistant, blocked, boot, busy, busyLimit, editPanel, emoji, expire, logPlay, mediaState, mountPanel, playbackLogger, playerCard, roomBusy, rooms, selections, settings, shutdown, tg, updatePanel, updater, updates } = deps;
   async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, args: string, reply: MusicReply) {
     const status = async (heading: string, body: string) => { await reply(info(heading, body, emoji)); };
-    const report = (markup: string) => reply(markup).catch(() => {
+    const report = (markup: string) => reply(markup).catch(error => {
       // An unconfirmed receipt is not a failed playback action. Never resend blindly.
-      console.warn('A music result card could not be confirmed.');
+      logFailure('telegram', 'Music result card was not confirmed', error instanceof CommandDeliveryError ? error.failure : error, chat.id);
     });
     if (name === 'ping') { await reply(botHealth(emoji, assistant.online, (performance.now() - boot) / 1000)); return; }
     if (name === 'settings' || name === 'playmode') {
@@ -72,8 +74,10 @@ export function createMusicHandler(deps: {
     }
     if (name === 'lyrics') {
       const current = rooms.view(chat.id);
-      const card = await currentLyrics(mediaState.current, current, emoji).catch(() =>
-        info('Lyrics unavailable', 'The lyrics provider did not answer. Try again shortly.', emoji));
+      const card = await currentLyrics(mediaState.current, current, emoji).catch(error => {
+        logMediaFailure('Lyrics lookup failed', error, chat.id);
+        return info('Lyrics unavailable', 'The lyrics provider did not answer. Try again shortly.', emoji);
+      });
       if (current.run !== rooms.view(chat.id).run) {
         await status('Lyrics', 'The track changed during the lookup. Send /lyrics again.'); return;
       }
@@ -92,7 +96,7 @@ export function createMusicHandler(deps: {
     if (name === 'voteskip') {
       const live = rooms.view(chat.id);
       if (!live.current || !live.run) { await status('Skip vote', 'Nothing is playing.'); return; }
-      const member = await bounded(tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }), 8000).catch(() => null);
+      const member = await bounded(tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }), 8000).catch(error => { logFailure('telegram', 'Group member lookup failed', error, chat.id); return null; });
       if (!member || !['member', 'admin', 'creator'].includes(member.status)) {
         await status('Skip vote', 'Only verified group members can vote.'); return;
       }
@@ -136,7 +140,8 @@ export function createMusicHandler(deps: {
         }
         if (ok) await report(actionReceipt(emoji, name, rooms.view(chat.id), name === 'remove' ? args : undefined));
         else await status('Control unavailable', 'That action is not available for the current queue or playback position.');
-      } catch {
+      } catch (error) {
+        logFailure('playback', 'Music control failed: ' + name, error instanceof CommandDeliveryError ? error.failure : error, chat.id);
         await report(info('Control not completed', name === 'seek' || name === 'reconnect' ?
           'Check Voice Chat and the assistant’s access. Use /now before retrying. Ref: ' + playbackLogger.reference(chat.id) :
           'Check /queue before trying this action again.', emoji));
@@ -237,6 +242,7 @@ export function createMusicHandler(deps: {
           return;
         }
         markCommandTrace(m.raw, 'playback-failed');
+        if (!shutdown.signal.aborted) logMediaFailure('Playback lookup failed', error, chat.id);
         const problem = error instanceof Error ? error.message : '';
         const detail = /^(?:Use |Give |Reply to |Protected audio|Media API|Local YouTube:|Spotify did not|Apple Music did not|SoundCloud did not|JioSaavn did not|Resso did not)/.test(problem)
           ? problem : 'This source could not be read. Try a song name or a supported audio file.';
@@ -252,6 +258,7 @@ export function createMusicHandler(deps: {
         t.source === 'api' && t.seconds && t.seconds <= 180 ? [{ ...t, video: true }] : []) : result.tracks;
       if (!tracks.length) {
         markCommandTrace(m.raw, 'playback-failed');
+        logMediaFailure('Playback lookup failed', new Error('No matching playable tracks.'), chat.id);
         reportPlaybackFailure({ trace, cause: 'source-failed', media: { stage: 'match', reason: 'no-match' } });
         const detail = name === 'vplay' ? 'Try a YouTube video up to three minutes long.' : 'Try a different song or playlist.';
         await show(info('No tracks found', detail + ' · Ref: ' + trace.reference, emoji)); return;
@@ -281,7 +288,7 @@ export function createMusicHandler(deps: {
           markCommandTrace(m.raw, 'playback-failed');
           await show(info('Playback unavailable', (error instanceof Error ? error.message : 'Try again.') +
             ' · Ref: ' + trace.reference, emoji))
-            .catch(() => console.warn('Playback failure card could not be edited.'));
+            .catch(error => logFailure('telegram', 'Playback failure card edit failed', error, chat.id));
           return;
         }
         const started = !!v.current && v.run !== before.run;

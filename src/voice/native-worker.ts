@@ -1,3 +1,4 @@
+import { safeError } from '../log.js';
 import { NTgCalls, ConnectionKind, ConnectionState, LogLevel, MediaSource, StreamDevice, StreamMode, StreamType, setLogLevel, type MediaDescription } from 'ntgcalls';
 import { nativeLogLevel } from './log-config.js';
 import { operations } from './engine.js';
@@ -99,7 +100,7 @@ process.on('message', (message: unknown) => {
           break;
       }
       emit({ kind: 'answer', id, ok: true, value });
-    } catch { emit({ kind: 'answer', id, ok: false }); }
+    } catch (error) { emit({ kind: 'answer', id, ok: false, error: safeError(error, false) }); }
   });
 });
 // Report actual addon exports, not the declaration file's enum ordinals.

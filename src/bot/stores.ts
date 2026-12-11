@@ -1,3 +1,4 @@
+import { logFailure } from '../log.js';
 import { join } from 'node:path';
 import { TelegramClient } from '@mtcute/node';
 import { inspectMediaTools } from '../config/media-status.js';
@@ -25,16 +26,19 @@ export function createBotStores(deps: {
   updatePanel: PlayerPanels['updatePanel'];
 }) {
   const { assistant, cfg, covers, emoji, emojiFor, mediaState, shutdown, tg, updatePanel } = deps;
-  const settings = new Settings(join(cfg.stateDir, 'groups.sqlite'));
+  const settings = (() => {
+    try { return new Settings(join(cfg.stateDir, 'groups.sqlite')); }
+    catch (error) { logFailure('startup', 'Group settings initialization failed', error); throw new Error('Could not initialize group settings.'); }
+  })();
   const playbackLogger = new PlaybackLogger({
     tg, stateDir: cfg.stateDir, ownerId: cfg.ownerId, destination: cfg.scope.loggerId, emoji, signal: shutdown.signal, covers,
   });
   const logPlay: (event: RoomEvent) => void = event => {
-    void playbackLogger.log(event).catch(() => console.warn('A /play log was not delivered.'));
+    void playbackLogger.log(event).catch(error => logFailure('logger', 'Playback logger delivery failed', error, event.chatId));
   };
   const mixtapes = (() => {
     try { return new Mixtapes(join(cfg.stateDir, 'mixtapes.sqlite')); }
-    catch { console.warn('Mixtape storage unavailable; listening history and shared mixes will not survive restart.'); return new Mixtapes(); }
+    catch (error) { logFailure('mixtape', 'Persistent mixtape storage unavailable', error); return new Mixtapes(); }
   })();
   const rooms = new Rooms(assistant.port,
     updatePanel, undefined, cfg.scope.max, event => {
@@ -42,7 +46,7 @@ export function createBotStores(deps: {
       if ((event.phase === 'failed' || event.phase === 'interrupted') && trace)
         reportPlaybackFailure({ trace, cause: event.cause, media: event.media, startedMs: event.startedMs });
       try { mixtapes.observe(event); }
-      catch { console.warn('Mixtape could not store a playback event.'); }
+      catch (error) { logFailure('mixtape', 'Playback event persistence failed', error, event.chatId); }
     }, cfg.idleLeaveMs);
   const blindbeat = new Blindbeat(rooms, emoji);
   const menus = new MenuSessions();

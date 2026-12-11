@@ -1,3 +1,4 @@
+import { log, logFailure } from '../log.js';
 import { Long, TelegramClient, type Chat, type Message, type TextWithEntities, type User } from '@mtcute/node';
 import { bounded } from './time.js';
 import { ReplyAnchors, replyScope } from './reply-anchors.js';
@@ -17,7 +18,8 @@ import { type BotClients, group } from './clients.js';
 export class CommandDeliveryError extends Error {
   constructor(readonly failure: unknown) { super('Telegram command delivery did not complete.'); }
 }
-export function recordCommandDeliveryFailure(error: unknown) {
+export function recordCommandDeliveryFailure(error: unknown, chatId?: number) {
+  logFailure('telegram', 'Music command delivery failed', error, chatId);
   if (error instanceof ReplyTargetMissing) reportDiagnostic('music-no-reply-target');
   else {
     const code = rpcError(error);
@@ -47,7 +49,7 @@ export function createBotReplies(deps: {
       const issue = richReceiptIssue(sent, expected, isGroup);
       if (issue) {
         lastRichWarning = Date.now();
-        console.warn('Next rich card:', issue, 'catalogue entries:', emojiCount);
+        log('warn', 'telegram', 'Rich card receipt: ' + issue + '; catalogue entries=' + emojiCount, sent.chat.id);
       }
     } catch { /* diagnostics should not change a confirmed delivery */ }
   }
@@ -63,11 +65,15 @@ export function createBotReplies(deps: {
     replyAnchors.remember(m);
     // Optional art must not block commands. The shared cache warms in parallel.
     const artwork = commandArt.take(m.chat.id, peer, photo);
+    const rpcReceipt = <T>(pending: Promise<T>) => pending.catch(error => {
+      if (rpcError(error)) logFailure('telegram', 'Telegram reply attempt rejected', error, m.chat.id);
+      throw error;
+    });
     const sendTo = (replyTo: number, quote?: TextWithEntities) => {
       const emit = (content: Parameters<Parameters<typeof renderPlayerUi<Message>>[1]>[0]) =>
-        tg.sendRichMessage(peer, { content, ...options(replyTo), ...(quote ? { quote, quoteOffset: 0 } : {}) });
+        rpcReceipt(tg.sendRichMessage(peer, { content, ...options(replyTo), ...(quote ? { quote, quoteOffset: 0 } : {}) }));
       return bounded(strict || group(m.chat) ? renderPlayerUi(markup, emit, artwork, emoji) :
-        render(markup, emit, text => tg.sendText(peer, text, options(replyTo)), artwork, emoji), 18000);
+        render(markup, emit, text => rpcReceipt(tg.sendText(peer, text, options(replyTo))), artwork, emoji), 18000);
     };
     const remove = (id: number) => bounded(tg.deleteMessagesById(peer, [id]), 4500);
     const tryTemporary = async () => {
@@ -77,8 +83,8 @@ export function createBotReplies(deps: {
       const icon: TextWithEntities = { text: glyph, ...(documentId ? { entities: [{
         _: 'messageEntityCustomEmoji', offset: 0, length: glyph.length, documentId: Long.fromString(documentId),
       }] } : {}) };
-      const sendIcon = (text: TextWithEntities) => bounded(tg.sendText(peer, text,
-        { silent: true, ...(scope > 1 ? { replyTo: scope } : {}), abortSignal: AbortSignal.timeout(6500) }), 8000);
+      const sendIcon = (text: TextWithEntities) => bounded(rpcReceipt(tg.sendText(peer, text,
+        { silent: true, ...(scope > 1 ? { replyTo: scope } : {}), abortSignal: AbortSignal.timeout(6500) })), 8000);
       let quote: TextWithEntities | undefined;
 
       const result = await temporaryPlayReply({
@@ -122,6 +128,7 @@ export function createBotReplies(deps: {
         explicit: explicitSameChatTarget(m) }, attempted, shutdown.signal)
       : undefined))().catch((error: unknown) => {
         markCommandTrace(m.raw, 'reply-failed', error);
+        logFailure('telegram', 'Command reply failed', error, m.chat.id);
         throw error;
       });
     markCommandTrace(m.raw, 'reply-sent');
@@ -141,7 +148,7 @@ export function createBotReplies(deps: {
         // retained an independent native reply target in this same chat.
         const result = await sendCardReply(m, markup, cover, anchor.original, quick, strict, temporary).catch((error: unknown) => {
           if (!group(m.chat)) throw error;
-          recordCommandDeliveryFailure(error);
+          recordCommandDeliveryFailure(error, m.chat.id);
           throw new CommandDeliveryError(error);
         });
         const actualReply = result.sent.replyToMessage;
@@ -163,7 +170,10 @@ export function createBotReplies(deps: {
       editor.editMessage({ chatId: peer, message: id, richMessage });
     return bounded(strict ? renderPlayerUi(markup, emit, artwork, emoji) :
       render(markup, emit, text => editor.editMessage({ chatId: peer, message: id, text }), artwork, emoji), 14000)
-      .then(sent => { checkRichReceipt(sent, markup, false); return sent; });
+      .then(sent => { checkRichReceipt(sent, markup, false); return sent; }, error => {
+        if (rpcError(error) !== 'MESSAGE_NOT_MODIFIED') logFailure('telegram', 'Player card edit failed', error, chatId);
+        throw error;
+      });
   };
   return { replyAnchors, playerCard, temporaryPlayCards, checkRichReceipt, send, commandReply, editPanel };
 }

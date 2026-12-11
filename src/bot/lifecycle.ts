@@ -1,3 +1,4 @@
+import { logFailure } from '../log.js';
 import { Dispatcher } from '@mtcute/dispatcher';
 import { TelegramClient } from '@mtcute/node';
 import { config } from '../config/env.js';
@@ -44,7 +45,7 @@ export async function startBotLifecycle(deps: {
   dispatcher.onError((error, update) => {
     if (update.name === 'new_message') markCommandTrace(update.data.raw, 'handler-failed', error);
     reportDiagnostic('dispatcher');
-    console.error('A Telegram update could not be processed.');
+    logFailure('telegram', 'Dispatcher update failed', error, update.name === 'new_message' ? update.data.chat.id : undefined);
     return true;
   });
   let stopContainerHealth: (() => void) | undefined;
@@ -53,7 +54,8 @@ export async function startBotLifecycle(deps: {
     // Acknowledge this exact process only after bot/assistant authorization
     // and handler installation. An old PID cannot satisfy host verification.
     try { await markReady(cfg.stateDir, revision); }
-    catch {
+    catch (error) {
+      logFailure('startup', 'Release readiness could not be recorded', error);
       await close();
       throw new Error('Could not write managed release readiness.');
     }
@@ -63,8 +65,8 @@ export async function startBotLifecycle(deps: {
     recovery.onOnline = () => {
       recovery.onOnline = undefined;
       if (shutdown.signal.aborted) return;
-      void markReady(cfg.stateDir, revision).catch(async () => {
-        console.error('Could not write managed release readiness after assistant recovery.');
+      void markReady(cfg.stateDir, revision).catch(async error => {
+        logFailure('startup', 'Could not write managed release readiness after assistant recovery.', error);
         await close().catch(() => { process.exitCode = 1; });
       });
     };
@@ -94,20 +96,20 @@ export async function startBotLifecycle(deps: {
             mediaState.localYoutube = local;
             mediaState.fallbackYoutube = fallback;
           }
-        } catch { mediaState.stage = 'partial'; }
+        } catch (error) { mediaState.stage = 'partial'; logFailure('media', 'Managed media refresh failed', error); }
       }, () => {
         const tools = inspectMediaTools(cfg.stateDir, cfg.ffmpeg, false);
         return tools.ytDlp && tools.ffmpeg && tools.aria2 && tools.runtimes.length === 4 && tools.wpc === 'detected';
       });
-    } catch {
+    } catch (error) {
       mediaState.stage = 'unavailable';
-      console.warn('Managed YouTube setup could not be verified.');
+      logFailure('media', 'Managed YouTube setup verification failed', error);
     } finally { mediaProvisionRunning = false; }
   };
   mediaSetupTimer = managedSetup ? setInterval(() => { void provisionMedia(); }, 30 * 60_000) : undefined;
   mediaSetupTimer?.unref();
   void provisionMedia();
-  void announce().catch(() => console.warn('The startup log was not delivered.'));
+  void announce().catch(error => logFailure('logger', 'Startup log delivery failed', error, cfg.scope.loggerId));
   async function close() {
     if (shutdown.signal.aborted) return;
     shutdown.abort();
@@ -126,7 +128,7 @@ export async function startBotLifecycle(deps: {
     await Promise.allSettled([tg.destroy(), assistant.close()]);
     pampa.stop();
   }
-  const terminate = () => { void close().catch(() => { process.exitCode = 1; }); };
+  const terminate = () => { void close().catch(error => { logFailure('shutdown', 'Bot shutdown failed', error); process.exitCode = 1; }); };
   process.once('SIGTERM', terminate);
   process.once('SIGINT', terminate);
 }

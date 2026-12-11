@@ -1,3 +1,4 @@
+import { logFailure } from '../log.js';
 import { type User } from '@mtcute/node';
 import { type PlaybackTrace } from '../media/failure.js';
 import { PlaybackPreparationCancelled } from '../playback/admission.js';
@@ -36,6 +37,8 @@ export function createQueueActions(deps: {
         if (log) logPlay(event);
       } : undefined, admission);
     } catch (error) {
+      if (!recorded && !shutdown.signal.aborted && !(error instanceof PlaybackPreparationCancelled))
+        logFailure('playback', 'Queue admission failed', error, chat);
       if (trace && !recorded && !shutdown.signal.aborted && !(error instanceof PlaybackPreparationCancelled)) {
         const message = error instanceof Error ? error.message : '';
         const reason = message === 'This would exceed the 30-track queue.' ? 'queue-full' :

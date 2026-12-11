@@ -1,3 +1,4 @@
+import { logFailure } from '../log.js';
 import { Dispatcher } from '@mtcute/dispatcher';
 import { type User } from '@mtcute/node';
 import { readBotCommand } from './command-input.js';
@@ -45,10 +46,10 @@ export function registerPresence(deps: {
       assistant.voice?.invalidateGroup(event.chat.id);
       replyAnchors.leave(event.chat.id);
       try { mixtapes.forget(event.chat.id); }
-      catch { console.warn('Mixtape could not clear the departed group’s recent history.'); }
-      void Promise.resolve(blindbeat.leave(event.chat.id)).catch(() => console.warn('Could not release a Blindbeat round.'));
+      catch (error) { logFailure('mixtape', 'Departed group history cleanup failed', error, event.chat.id); }
+      void Promise.resolve(blindbeat.leave(event.chat.id)).catch(error => logFailure('playback', 'Blindbeat group cleanup failed', error, event.chat.id));
       for (const [key, selection] of selections) if (selection.group === event.chat.id) selections.delete(key);
-      void rooms.leave(event.chat.id).catch(() => console.warn('Could not release playback after the bot left a chat.'));
+      void rooms.leave(event.chat.id).catch(error => logFailure('playback', 'Departed group playback cleanup failed', error, event.chat.id));
     }
   }
   dispatcher.onChatMemberUpdate(update => trackPresence(presenceFromMember(update, me.id)), -4);

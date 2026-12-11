@@ -1,3 +1,5 @@
+import { CommandDeliveryError } from './replies.js';
+import { logFailure } from '../log.js';
 import { homeCard, helpForInput, statusCard, type MenuContext } from '../ui/menus.js';
 import { type Chat, type Message, type User } from '@mtcute/node';
 import { mayReadPrivateStatus } from '../config/scope.js';
@@ -30,7 +32,7 @@ export function createBotMenus(deps: {
     if (action === 'status' && !mayReadPrivateStatus(m.chat, actor, cfg.ownerId)) return;
     const groupCommand = arg.trim().replace(/^\//, '').toLowerCase();
     if (action === 'help' && pampaCommands.some(command => command === groupCommand)) {
-      await pampa.sendHelp(m, groupCommand).catch(() => console.warn('A group help card could not be delivered.'));
+      await pampa.sendHelp(m, groupCommand).catch(error => logFailure('telegram', 'Group help delivery failed', error, m.chat.id));
       return;
     }
     const token = menus.open(m.chat.id, actor.id);
@@ -43,7 +45,7 @@ export function createBotMenus(deps: {
       menus.bind(token, sent.id);
       await response.finish();
     }
-    catch { menus.discard(token); console.warn('A music menu could not be delivered.'); }
+    catch (error) { menus.discard(token); logFailure('telegram', 'Music menu delivery failed', error instanceof CommandDeliveryError ? error.failure : error, m.chat.id); }
   }
   return { menuContext, sendMenu };
 }

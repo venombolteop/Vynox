@@ -1,3 +1,4 @@
+import { logFailure } from '../log.js';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { TelegramClient, type Chat, type User } from '@mtcute/node';
@@ -23,13 +24,19 @@ export async function createBotClients(deps: {
 }) {
   const { hints } = deps;
   process.umask(0o077);
-  const cfg = config();
+  const cfg = (() => {
+    try { return config(); }
+    catch (error) { logFailure('startup', 'Bot configuration failed', error); throw new Error('Bot configuration could not be loaded.'); }
+  })();
   const emojiCatalog = await readEmojiCatalog(cfg.emojiFile);
   const { palette: emoji, entries: emojiCount, emojiFor } = makePalette(emojiCatalog, cfg.emoji);
   const updater = new Updater(cfg.ownerId, cfg.enableUpdates);
   const revision = await deployedRevision();
   if (!cfg.botToken || !/^\d+:[A-Za-z0-9_-]{25,}$/.test(cfg.botToken)) throw new Error('Set a dedicated VM_BOT_TOKEN.');
-  await mkdir(cfg.stateDir, { recursive: true, mode: 0o700 });
+  await mkdir(cfg.stateDir, { recursive: true, mode: 0o700 }).catch(error => {
+    logFailure('startup', 'State directory initialization failed', error);
+    throw new Error('Could not initialize bot state.');
+  });
   const client = (name: string) => new TelegramClient({ apiId: cfg.apiId, apiHash: cfg.apiHash,
     storage: join(cfg.stateDir, name + '.session') });
   const tg = client('bot');
@@ -58,11 +65,12 @@ export async function createBotClients(deps: {
       { audio: (...args) => mediaState.current.audio(...args) }, undefined, id => hints.get(id)),
     fallback: unavailable,
     onOnline: () => { recovery.onOnline?.(); },
-    onFailure: () => console.warn('Playback assistant login or cleanup failed. Automatic retry is enabled.'),
+    onFailure: error => logFailure('startup', 'Playback assistant login or cleanup failed. Automatic retry is enabled.', error),
   });
   const boot = performance.now();
   const startedAt = new Date();
-  const me = await tg.start({ botToken: cfg.botToken }).catch(async () => {
+  const me = await tg.start({ botToken: cfg.botToken }).catch(async error => {
+    logFailure('startup', 'Bot authorization failed', error);
     await Promise.allSettled([assistant.close(), tg.destroy()]);
     throw new Error('Bot login failed. Verify the dedicated bot token.');
   });

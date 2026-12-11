@@ -1,3 +1,5 @@
+import { rpcError } from '../ui/telegram-rich.js';
+import { logFailure } from '../log.js';
 import { Dispatcher } from '@mtcute/dispatcher';
 import { TelegramClient, type Message } from '@mtcute/node';
 import { bounded } from './time.js';
@@ -73,9 +75,12 @@ export function registerCallbacks(deps: {
       const art = commandArt.take(chat.id, chat.inputPeer);
       const emit = (richMessage: Parameters<Parameters<typeof renderPlayerUi<Message>>[1]>[0]) => query.editMessage({ richMessage });
       return bounded(group(chat) ? renderPlayerUi(content, emit, art, emoji) :
-        render(content, emit, text => query.editMessage({ text }), art, emoji), 14000);
+        render(content, emit, text => query.editMessage({ text }), art, emoji), 14000).catch(error => {
+        if (rpcError(error) !== 'MESSAGE_NOT_MODIFIED') logFailure('telegram', 'Playback callback card edit failed', error, chat.id);
+        throw error;
+      });
     };
-    const answer = (text?: string) => bounded(Promise.resolve().then(() => query.answer(text ? { text } : undefined)), 4000).catch(() => {});
+    const answer = (text?: string) => bounded(Promise.resolve().then(() => query.answer(text ? { text } : undefined)), 4000).catch(error => logFailure('telegram', 'Callback answer failed', error, chat.id));
     if (data.startsWith('vmlog:')) {
       if (actor.id !== cfg.ownerId) { await answer('Owner only.'); return; }
       const result = await playbackLogger.callback({ chatId: chat.id, actorId: actor.id, messageId: query.messageId },
@@ -130,6 +135,7 @@ export function registerCallbacks(deps: {
           await edit(info('Mixtape queued', tracks.length + ' tracks added.' + (skipped ? ' ' + skipped + ' unavailable.' : ''), emoji));
         }
       } catch (error) {
+        if (!(error instanceof PlaybackPreparationCancelled)) logFailure('playback', 'Mixtape replay failed', error, chat.id);
         await edit(error instanceof PlaybackPreparationCancelled
           ? info('Mixtape cancelled', 'This attempt will not add more tracks.', emoji)
           : info('Mixtape not confirmed', 'Check /queue before trying the share code again.', emoji)).catch(() => {});
@@ -142,7 +148,7 @@ export function registerCallbacks(deps: {
     }
     if (data.startsWith(blindbeatCallback)) {
       if (absent.has(chat.id)) return;
-      const member = await bounded(tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }), 6000).catch(() => null);
+      const member = await bounded(tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }), 6000).catch(error => { logFailure('telegram', 'Group member lookup failed', error, chat.id); return null; });
       if (!member || !(['member', 'admin', 'creator'].includes(member.status) ||
         (member.status === 'restricted' && member.isMember))) { await answer('Only verified group members can join this round.'); return; }
       const play = blindbeatPlay(data);
@@ -166,7 +172,7 @@ export function registerCallbacks(deps: {
           updatePanel(chat.id, next);
           if (!started) await edit(info('Blindbeat track queued', 'The full track was added to this group’s queue.', emoji));
         }
-      } catch { await edit(info('Playback not confirmed', 'Check /queue before retrying.', emoji)).catch(() => {}); }
+      } catch (error) { logFailure('playback', 'Button playback failed', error, chat.id); await edit(info('Playback not confirmed', 'Check /queue before retrying.', emoji)).catch(() => {}); }
       finally { if (play) busy.delete(chat.id); }
       return;
     }
@@ -200,6 +206,7 @@ export function registerCallbacks(deps: {
           await edit(playerCard(rooms.view(chat.id), emoji, true)).catch(() => {});
         }
       } catch (error) {
+        if (!(error instanceof PlaybackPreparationCancelled)) logFailure('playback', 'Selected track failed', error, chat.id);
         await edit(error instanceof PlaybackPreparationCancelled
           ? info('Playback cancelled', 'The requester or an admin ended this attempt.', emoji)
           : info('Playback unavailable', 'Check /now before retrying. Ref: ' + entry.trace.reference, emoji)).catch(() => {});
@@ -238,7 +245,7 @@ export function registerCallbacks(deps: {
         if (target && getPanel(chat.id)?.id !== query.messageId)
           await editPanel(chat.id, chat.inputPeer, query.messageId, playerCard(target.view, emoji), target.photo, true).catch(() => {});
       }
-    } catch { await edit(info('Control not completed', 'Use /now to check the current stream.', emoji)).catch(() => {}); }
+    } catch (error) { logFailure('playback', 'Button control failed: ' + op, error, chat.id); await edit(info('Control not completed', 'Use /now to check the current stream.', emoji)).catch(() => {}); }
     finally { busy.delete(chat.id); }
-  })().catch(() => console.warn('A playback button could not be processed.')); });
+  })().catch(error => logFailure('telegram', 'Playback button failed', error, query.chat.id)); });
 }

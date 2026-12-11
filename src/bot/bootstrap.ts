@@ -1,3 +1,4 @@
+import { logFailure } from '../log.js';
 import { Dispatcher } from '@mtcute/dispatcher';
 import { recoverGroupReply } from './recover-reply.js';
 import { startupAnnouncer } from './startup.js';
@@ -67,7 +68,8 @@ export async function runBot() {
     updating: async () => updates.requesting || await updater.waiting() || updates.requesting,
     updateStatus: async () => (await updater.status(cfg.ownerId
       ? { mode: 'dm', userId: cfg.ownerId } : undefined, revision)) ?? 'Updater status unavailable.',
-  }).catch(async () => {
+  }).catch(async error => {
+    logFailure('startup', 'Community storage initialization failed', error);
     clearInterval(progress);
     settings.close();
     await Promise.allSettled([tg.destroy(), assistant.close()]);
@@ -79,7 +81,7 @@ export async function runBot() {
     updates.requesting = true;
     void updater.autoRequest(revision, () => occupied() || shutdown.signal.aborted)
       .then(state => { if (state === 'queued') console.log('Automatic Next update queued while idle.'); })
-      .catch(() => console.warn('Automatic Next update check failed.'))
+      .catch(error => logFailure('update', 'Automatic update check failed', error))
       .finally(() => { updates.requesting = false; });
   }, 60_000) : undefined;
   autoUpdate?.unref();

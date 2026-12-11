@@ -1,3 +1,4 @@
+import { logFailure } from '../log.js';
 import { TelegramClient, type Chat, type Message } from '@mtcute/node';
 import { bounded } from './time.js';
 import { replyScope } from './reply-anchors.js';
@@ -130,7 +131,7 @@ export function createPlayerPanels(deps: {
       else await edit().catch(() => {});
     });
     revisions.set(chatId, task);
-    void task.catch(() => console.warn('A background player card could not be refreshed.'))
+    void task.catch(error => logFailure('telegram', 'Background player card refresh failed', error, chatId))
       .finally(() => { if (revisions.get(chatId) === task) revisions.delete(chatId); });
   }
   function startProgress() {

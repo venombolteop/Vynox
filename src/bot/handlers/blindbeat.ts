@@ -1,3 +1,6 @@
+import { CommandDeliveryError } from '../replies.js';
+import { logMediaFailure } from '../../media/failure.js';
+import { logFailure } from '../../log.js';
 import { TelegramClient, type Chat, type Message, type User } from '@mtcute/node';
 import { Blindbeat } from '../../modules/blindbeat/game.js';
 import { findBlindbeatTracks } from '../../modules/blindbeat/lookup.js';
@@ -47,7 +50,7 @@ export function createBlindbeatHandler(deps: {
       blindbeatLookups++;
       let tracks;
       try { tracks = await findBlindbeatTracks(args, (query, limit) => mediaState.current.search(query, limit), shutdown.signal); }
-      catch { await say('The YouTube provider did not answer the Blindbeat search. Try again shortly.'); return; }
+      catch (error) { logMediaFailure('Blindbeat lookup failed', error, chat.id); await say('The YouTube provider did not answer the Blindbeat search. Try again shortly.'); return; }
       finally { blindbeatLookups--; }
       if (shutdown.signal.aborted || absent.has(chat.id) || updates.requesting || await updater.waiting() || updates.requesting) return;
       if (!await isAdmin(tg, actor, chat) || absent.has(chat.id) || shutdown.signal.aborted || updates.requesting) return;
@@ -57,7 +60,8 @@ export function createBlindbeatHandler(deps: {
       });
       if (message) await say(message);
       await response.finish();
-    } catch {
+    } catch (error) {
+      logFailure('playback', 'Blindbeat setup failed', error instanceof CommandDeliveryError ? error.failure : error, chat.id);
       await say('Could not prepare a round. Check the YouTube provider and open a group Voice Chat.');
       await response.finish();
     } finally { busy.delete(chat.id); }
