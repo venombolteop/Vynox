@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Dispatcher, PropagationAction } from '@mtcute/dispatcher';
-import { TelegramClient, type Chat, type Message, type User } from '@mtcute/node';
+import { Long, TelegramClient, type Chat, type Message, type TextWithEntities, type User } from '@mtcute/node';
 import { config } from '../config/env.js';
 import { inspectMediaTools } from '../config/media-status.js';
 import { provisionManagedMedia, type AutoMediaStage } from '../modules/update/media-setup.js';
@@ -18,7 +18,8 @@ import { resolveMixtape } from './resolve-mixtape.js';
 import { Blindbeat, blindbeatCallback, blindbeatPlay } from '../modules/blindbeat/game.js';
 import { findBlindbeatTracks } from '../modules/blindbeat/lookup.js';
 import { Mixtapes, mixCard, parseMixCode } from '../modules/mixtape/mixtape.js';
-import { commandReplyAnchor, cleanHandledCommand } from './command-cleanup.js';
+import { temporaryPlayReply } from './play-reply-anchor.js';
+import { canCleanCommand, commandReplyAnchor, cleanHandledCommand } from './command-cleanup.js';
 import { startupAnnouncer } from './startup.js';
 import { PresenceDedupe, presenceFromMember, presenceFromMessage, type ChatPresence } from './chat-lifecycle.js';
 import { mediaDiagnostic, type PlaybackTrace } from '../media/failure.js';
@@ -36,7 +37,7 @@ import { PlaybackLogger } from '../modules/logger/playback.js';
 import { Settings } from '../modules/settings/store.js';
 import { currentLyrics } from '../modules/lyrics/view.js';
 import { ReplyTargetMissing, rpcError, stableReply, renderPlayerUi, renderUi as render } from '../ui/telegram-rich.js';
-import { makePalette, readEmojiCatalog } from '../ui/emoji.js';
+import { makePalette, premiumIcon, readEmojiCatalog, standard } from '../ui/emoji.js';
 import { currentPanel } from '../ui/player-panel.js';
 import { CommandArt } from '../ui/command-art.js';
 import { TrackCovers, type TrackPhoto } from '../ui/track-cover.js';
@@ -101,7 +102,8 @@ function checkRichReceipt(sent: Message, markup: string, isGroup: boolean) {
   } catch { /* diagnostics should not change a confirmed delivery */ }
 }
 const playerCard = (view: PlayView, ids: typeof emoji, queue = false) => renderPlayerCard(view, ids, queue, me, emojiFor);
-const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, original?: number, _quick = false, strict = false) => {
+const temporaryPlayCards = new WeakSet<Message>();
+const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, original?: number, _quick = false, strict = false, temporary = false) => {
   const peer = m.chat.inputPeer;
   const scope = replyScope(m);
   const options = (replyTo: number) => ({
@@ -111,16 +113,64 @@ const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, ori
   replyAnchors.remember(m);
   // Optional art must not block commands. The shared cache warms in parallel.
   const artwork = commandArt.take(m.chat.id, peer, photo);
-  const result = await stableReply(m.id, original, replyTo => {
+  const sendTo = (replyTo: number, quote?: TextWithEntities) => {
     const emit = (content: Parameters<Parameters<typeof renderPlayerUi<Message>>[1]>[0]) =>
-      tg.sendRichMessage(peer, { content, ...options(replyTo) });
+      tg.sendRichMessage(peer, { content, ...options(replyTo), ...(quote ? { quote, quoteOffset: 0 } : {}) });
     return bounded(strict || group(m.chat) ? renderPlayerUi(markup, emit, artwork, emoji) :
       render(markup, emit, text => tg.sendText(peer, text, options(replyTo)), artwork, emoji), 18000);
-  }, group(m.chat) || strict ? replyAnchors.recent(m.chat.id, scope, [m.id, ...(original ? [original] : [])]) :
+  };
+  const remove = (id: number) => bounded(tg.deleteMessagesById(peer, [id]), 4500);
+  const tryTemporary = async () => {
+    const match = /^<tg-emoji emoji-id="(\d+)">([^<]+)<\/tg-emoji>$/.exec(premiumIcon('MUSIC', emoji));
+    if (!temporary || !canCleanCommand(m, cfg.scope.cleanCommands) || scope === undefined) return;
+    const documentId = match?.[1], glyph = match?.[2] ?? standard.MUSIC;
+    const icon: TextWithEntities = { text: glyph, ...(documentId ? { entities: [{
+      _: 'messageEntityCustomEmoji', offset: 0, length: glyph.length, documentId: Long.fromString(documentId),
+    }] } : {}) };
+    const sendIcon = (text: TextWithEntities) => bounded(tg.sendText(peer, text,
+      { silent: true, ...(scope > 1 ? { replyTo: scope } : {}), abortSignal: AbortSignal.timeout(6500) }), 8000);
+    let quote: TextWithEntities | undefined;
+
+    const result = await temporaryPlayReply({
+      command: m.id,
+      cleanCommand: true,
+      create: async () => {
+        let sent: Message;
+        try { sent = await sendIcon(icon); }
+        catch (error) {
+          // Match legacy VenomMusic's plain temporary icon when Telegram explicitly
+          // rejects custom emoji on a standalone text message. Never resend ambiguity.
+          if (!documentId || !/^(?:CUSTOM_EMOJI_INVALID|CUSTOM_EMOJI_NOT_ALLOWED|EMOJI_DOCUMENT_INVALID|PREMIUM_ACCOUNT_REQUIRED|ENTITY_BOUNDS_INVALID)$/.test(rpcError(error))) throw error;
+          sent = await sendIcon({ text: '🎵' });
+        }
+        if (sent.chat.id !== m.chat.id || !sent.isOutgoing || replyScope(sent) !== scope || sent.isScheduled) {
+          throw new Error('Unconfirmed temporary reply target.');
+        }
+        if (documentId && !richReceiptIssue(sent, 1, false) && sent.text === glyph) quote = icon;
+        return sent;
+      },
+      send: async id => {
+        try { return await sendTo(id, quote); }
+        catch (error) {
+          if (!quote || !/^(?:QUOTE_TEXT_INVALID|QUOTE_OFFSET_INVALID)$/.test(rpcError(error))) throw error;
+          return sendTo(id);
+        }
+      },
+      confirmed: (card, id) => card.chat.id === m.chat.id && replyScope(card) === scope &&
+        card.replyToMessage?.origin === 'same_chat' && card.replyToMessage.id === id && !!card.richMessage && (!documentId || !richReceiptIssue(card, 1, true)),
+      remove,
+    });
+    if (result?.temporary) {
+      temporaryPlayCards.add(result.sent);
+      markCommandTrace(m.raw, 'temporary-play-reply');
+    } else if (!result) markCommandTrace(m.raw, 'temporary-play-fallback');
+    return result;
+  };
+  const result = await (async () => await tryTemporary() ?? await stableReply(m.id, original, sendTo, group(m.chat) || strict ? replyAnchors.recent(m.chat.id, scope, [m.id, ...(original ? [original] : [])]) :
     replyAnchors.before(m.chat.id, scope, m.id), group(m.chat) && scope !== undefined
     ? attempted => recoverGroupReply(tg, replyAnchors, { chatId: m.chat.id, peer, scope, command: m.id,
       explicit: explicitSameChatTarget(m) }, attempted, shutdown.signal)
-    : undefined).catch((error: unknown) => {
+    : undefined))().catch((error: unknown) => {
       markCommandTrace(m.raw, 'reply-failed', error);
       throw error;
     });
@@ -147,16 +197,16 @@ const commandReply = (m: Message) => {
   let keepCommand = anchor.original === undefined;
   let confirmed: number | undefined;
   return {
-    reply: async (markup: string, cover?: TrackPhoto, quick = false, strict = false) => {
+    reply: async (markup: string, cover?: TrackPhoto, quick = false, strict = false, temporary = false) => {
       // When cleanup is enabled, only erase the command if every outgoing card
       // retained an independent native reply target in this same chat.
-      const result = await sendCardReply(m, markup, cover, anchor.original, quick, strict).catch((error: unknown) => {
+      const result = await sendCardReply(m, markup, cover, anchor.original, quick, strict, temporary).catch((error: unknown) => {
         if (!group(m.chat)) throw error;
         recordCommandDeliveryFailure(error);
         throw new CommandDeliveryError(error);
       });
       const actualReply = result.sent.replyToMessage;
-      if (result.sent.chat.id !== m.chat.id || result.replyTo !== anchor.original || actualReply?.origin !== 'same_chat' ||
+      if (temporaryPlayCards.has(result.sent) || result.sent.chat.id !== m.chat.id || result.replyTo !== anchor.original || actualReply?.origin !== 'same_chat' ||
           actualReply.id !== anchor.original) keepCommand = true;
       confirmed = result.sent.id;
       return result.sent;
@@ -172,7 +222,7 @@ const editPanel = (chatId: number, peer: Chat['inputPeer'], id: number, markup: 
     tg.editMessage({ chatId: peer, message: id, richMessage });
   return bounded(strict ? renderPlayerUi(markup, emit, artwork, emoji) :
     render(markup, emit, text => tg.editMessage({ chatId: peer, message: id, text }), artwork, emoji), 14000)
-    .then(sent => { checkRichReceipt(sent, markup, sent.chat.type === 'chat' && isMusicGroup(sent.chat)); return sent; });
+    .then(sent => { checkRichReceipt(sent, markup, false); return sent; });
 };
 function keepRecent<K, V>(map: Map<K, V>, key: K, value: V, limit = 128) {
   map.delete(key);
@@ -189,7 +239,7 @@ const announce = startupAnnouncer(tg, cfg.scope.loggerId, me, authorized, emoji,
   ownerId: cfg.ownerId, emojiCount, emojiFor, revision, startedAt,
 });
 type Panel = { peer: Chat['inputPeer']; id: number; queue?: boolean; scope?: number; anchor?: number;
-  richRecoveryUsed?: boolean; uncertain?: boolean };
+  richRecoveryUsed?: boolean; uncertain?: boolean; editOnly?: boolean };
 const panels = new Map<number, Panel>();
 const revisions = new Map<number, Promise<unknown>>();
 const retiredPanels = new Map<string, true>();
@@ -197,10 +247,14 @@ const sameReply = (m: Message | null | undefined) => m?.replyToMessage?.origin =
 function mountPanel(chat: Chat, message: Message | number, scope?: number) {
   keepRecent(panels, chat.id, typeof message === 'number'
     ? { peer: chat.inputPeer, id: message, scope: chat.isForum ? scope : 0 }
-    : { peer: chat.inputPeer, id: message.id, scope: scope ?? replyScope(message), anchor: sameReply(message) });
+    : { peer: chat.inputPeer, id: message.id, scope: scope ?? replyScope(message), anchor: sameReply(message), editOnly: temporaryPlayCards.has(message) });
 }
 async function refreshReplyPanel(chatId: number, panel: Panel, markup: string, photo: TrackPhoto | undefined, stillCurrent: () => boolean) {
   if (panel.uncertain || !stillCurrent()) return;
+  if (panel.editOnly) {
+    await editPanel(chatId, panel.peer, panel.id, markup, photo, true);
+    return;
+  }
   await maintainPlayerReply({
     canRecoverRich: !panel.richRecoveryUsed,
     stillCurrent,
@@ -669,13 +723,14 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
             name === 'play' ? media.playRequest(args) : media.candidates(args));
       } finally { markCommandTrace(m.raw, 'lookup-done'); }
     }, () => reply(info('Working on your request',
-      name === 'search' ? 'Searching for matching tracks…' : 'Checking the requested source…', emoji), undefined, true))
+      name === 'search' ? 'Searching for matching tracks…' : 'Checking the requested source…', emoji), undefined, true, true, logThisPlay))
       .catch(error => { if (ticket) admissions.cancel(chat.id, ticket); throw error; });
     const show = (markup: string) => editPanel(chat.id, chat.inputPeer, note.id, markup).then(sent => {
       markCommandTrace(m.raw, 'reply-edited');
       return sent;
     }, error => {
       markCommandTrace(m.raw, 'edit-failed', error);
+      if (logThisPlay) throw new CommandDeliveryError(error);
       throw error;
     });
     let result: Awaited<ReturnType<Media['candidates']>>;

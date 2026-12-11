@@ -55,6 +55,8 @@ const commandSteps = {
   'fsub-blocked': 'Blocked by channel membership rule', 'membership-blocked': 'Blocked by stale update or bot membership',
   'sender-blocked': 'Sender not eligible', 'owner-only': 'Owner-only command', 'update-blocked': 'Update pending',
   'reply-sent': 'Telegram confirmed a reply', 'reply-edited': 'Telegram confirmed a result edit',
+  'temporary-play-reply': 'Reply to temporary emoji confirmed',
+  'temporary-play-fallback': 'Temporary emoji unavailable; trying ordinary reply targets',
   'reply-failed': 'Reply not confirmed', 'edit-failed': 'Result edit not confirmed',
   'role-read-failed': 'Telegram membership or permission check failed',
   'source-read-failed': 'Could not read the referenced Telegram message',

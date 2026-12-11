@@ -32,3 +32,18 @@ Compare the same track and chat across releases, with cold and repeated requests
 If the owner trace says “No live reply target,” the command parser already accepted the update. This is not a provider lookup failure. The newer trace distinguishes mtcute failing to read a target before sending from Telegram rejecting a reply attempt. Neither proves who deleted a message.
 
 Reply delivery tries the observed command and same-topic anchors first. After an explicit missing-target failure it can verify a small set of nearby messages in the same supergroup, consider the verified topic root, or wait briefly for a new same-topic message. Basic groups do not use adjacent IDs because their ID space is shared. No retry is made after an ambiguous send, and there is no standalone-card fallback. To test manually, first reply to a normal message in that same topic and then compare with a standalone command.
+
+### Temporary /play reply target
+
+With command cleanup enabled, the group `/play` loading card can reply to a
+freshly sent bot emoji in the same topic. It prefers a premium emoji when
+configured, using a plain temporary icon if Telegram explicitly rejects it. Only a
+confirmed rich quote reply permits removal of the original command and temporary
+emoji. Subsequent progress edits target the same rich card, not its deleted
+parent. When the temporary method is definitively rejected, ordinary reply
+recovery remains available; uncertain sends are not retried.
+
+On a test bot, use standalone `/play <song>` in a group and a forum topic with no
+prior ordinary reply anchors. Verify that only the card remains and that two
+progress updates retain the premium icons. Telegram controls whether the quote
+header remains visible after the temporary message is deleted.
