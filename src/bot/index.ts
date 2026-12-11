@@ -1,13 +1,14 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Dispatcher, filters, PropagationAction } from '@mtcute/dispatcher';
+import { Dispatcher, PropagationAction } from '@mtcute/dispatcher';
 import { TelegramClient, type Chat, type Message, type User } from '@mtcute/node';
 import { config } from '../config/env.js';
 import { inspectMediaTools } from '../config/media-status.js';
 import { provisionManagedMedia, type AutoMediaStage } from '../modules/update/media-setup.js';
 import { commandContext, isMusicGroup, mayReadPrivateStatus } from '../config/scope.js';
 import { bounded } from './time.js';
+import { botCommandHandles, readBotCommand } from './command-input.js';
 import { ReplyAnchors, replyScope } from './reply-anchors.js';
 import { maintainPlayerReply } from './player-reply.js';
 import { richReceiptIssue } from './rich-receipts.js';
@@ -24,7 +25,7 @@ import { requestSource } from '../media/platforms/catalogs.js';
 import { downloadTelegram, telegramTrack } from '../media/platforms/telegram.js';
 import { Rooms, type PlayView, type RoomEvent, type Track, type Operation, type VoicePort } from '../playback/rooms.js';
 import { TelegramVoice } from '../voice/telegram.js';
-import { isAdmin, mayControl, parseCommand, seekSeconds, type MusicCommand } from '../modules/music/access.js';
+import { canonicalMusicCommand, isAdmin, mayControl, seekSeconds, type MusicCommand } from '../modules/music/access.js';
 import { deployedRevision, markReady, ownerScope, updateCard, Updater } from '../modules/update/controller.js';
 import { readTestReport, testReportRequest } from '../modules/update/test-report.js';
 import { DmStartLogger } from '../modules/logger/dm-start.js';
@@ -80,6 +81,7 @@ const authorized = await bounded((async () => {
   return account.isBot || account.isDeleted ? null : account;
 })(), 10_000).catch(() => null);
 if (!authorized) void assistant.destroy().catch(() => {});
+const botHandles = botCommandHandles(me);
 const group = (chat: Chat | User): chat is Chat => isMusicGroup(chat);
 const human = (user: Chat | User): user is User => user.type === 'user' && !user.isBot && !user.isDeleted;
 const replyAnchors = new ReplyAnchors();
@@ -148,6 +150,11 @@ const commandReply = (m: Message) => {
       if (result.sent.chat.id !== m.chat.id || result.replyTo !== anchor.original || actualReply?.origin !== 'same_chat' ||
           actualReply.id !== anchor.original) keepCommand = true;
       confirmed = result.sent.id;
+      if (group(m.chat)) {
+        const word = readBotCommand(m.text, botHandles);
+        if (word?.word === 'ping') reportDiagnostic(word.addressed ? 'group-ping-addressed-reply' : 'group-ping-bare-reply');
+        else if (word?.word === 'play') reportDiagnostic(word.addressed ? 'group-play-addressed-reply' : 'group-play-bare-reply');
+      }
       return result.sent;
     },
     finish: () => !keepCommand ? cleanHandledCommand(anchor.command, confirmed,
@@ -290,7 +297,7 @@ function menuContext(chat: Chat | User, actor: User): MenuContext {
   const privateStatus = mayReadPrivateStatus(chat, actor, cfg.ownerId);
   return { inGroup, privateStatus, owner: actor.id === cfg.ownerId, botUsername: me.username ?? undefined, assistantOnline: !!authorized,
     welcome: { actor, bot: me, links: cfg.welcome },
-    ...(privateStatus ? mediaStatus() : { mediaConfigured: false }) };
+    ...(privateStatus ? { ...mediaStatus(), groupPrivacy: !me.isBotWithHistory } : { mediaConfigured: false }) };
 }
 async function sendMenu(m: Message, actor: User, action: 'start' | 'help' | 'status', arg: string) {
   if (action === 'status' && !mayReadPrivateStatus(m.chat, actor, cfg.ownerId)) return;
@@ -319,6 +326,7 @@ const progress = setInterval(() => {
 }, 15_000);
 progress.unref();
 const dispatcher = Dispatcher.for(tg);
+const groupToolCommands = new Set<string>(pampaCommands);
 const busy = new Set<number>();
 const busyLimit = 16;
 let blindbeatLookups = 0;
@@ -394,6 +402,14 @@ dispatcher.onChatMemberUpdate(update => trackPresence(presenceFromMember(update,
 dispatcher.onNewMessage(message => {
   trackPresence(presenceFromMessage(message, me.id));
   replyAnchors.remember(message);
+  if (!message.isOutgoing && !message.isService && group(message.chat)) {
+    const parsed = readBotCommand(message.text, botHandles);
+    if (parsed && (canonicalMusicCommand(parsed.word) || groupToolCommands.has(parsed.word))) {
+      if (parsed.word === 'ping') reportDiagnostic(parsed.addressed ? 'group-ping-addressed' : 'group-ping-bare');
+      else if (parsed.word === 'play') reportDiagnostic(parsed.addressed ? 'group-play-addressed' : 'group-play-bare');
+      else reportDiagnostic(parsed.addressed ? 'group-command-addressed' : 'group-command-bare');
+    }
+  }
 }, -4);
 
 async function showMixtape(m: Message, actor: User, arg: string) {
@@ -668,25 +684,25 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     }
   } finally { busy.delete(chat.id); }
 }
-dispatcher.onNewMessage(filters.command('logger'), m => {
-  if (m.chat.type === 'chat' && m.chat.chatType === 'channel') return;
+dispatcher.onNewMessage(m => {
+  const input = readBotCommand(m.text, botHandles);
+  if (m.isOutgoing || m.isService || input?.word !== 'logger' ||
+      m.chat.type === 'chat' && m.chat.chatType === 'channel') return;
   const scope = ownerScope(m);
   if (!scope || scope.userId !== cfg.ownerId) return;
-  const match = /^\/logger(?:@([a-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(m.text.trim());
-  if (!match || (match[1] && match[1].toLowerCase() !== me.username?.toLowerCase())) return;
-  void playbackLogger.command({ chatId: m.chat.id, actorId: scope.userId }, match[2] ?? '',
+  void playbackLogger.command({ chatId: m.chat.id, actorId: scope.userId }, input.args,
     async markup => (await send(m, markup)).id).catch(() => console.warn('Playback logger control failed.'));
   return PropagationAction.Stop;
 }, -2);
-dispatcher.onNewMessage(filters.command(['update', 'updatestatus']), m => {
-  if (m.chat.type === 'chat' && m.chat.chatType === 'channel') return;
+dispatcher.onNewMessage(m => {
+  const input = readBotCommand(m.text, botHandles);
+  if (m.isOutgoing || m.isService || !input || !['update', 'updatestatus'].includes(input.word) ||
+      m.chat.type === 'chat' && m.chat.chatType === 'channel') return;
   const scope = ownerScope(m);
   if (!updater.isOwner(scope)) return;
-  const match = /^\/(update|updatestatus)(?:@([a-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(m.text.trim());
-  if (!match || (match[2] && match[2].toLowerCase() !== me.username?.toLowerCase())) return;
-  const args = match[3] ?? '';
+  const args = input.args;
   void (async () => {
-    if (match[1]?.toLowerCase() === 'updatestatus') {
+    if (input.word === 'updatestatus') {
       const state = await updater.status(scope, revision, args);
       if (state) await send(m, info('Bot update', state, emoji));
       return;
@@ -706,11 +722,9 @@ dispatcher.onNewMessage(m => {
     void announce(m.chat.id).catch(() => console.warn('The startup log was not delivered.'));
   }
 }, -3);
-const musicHandles = [me.raw.username, ...(me.raw.usernames ?? []).filter(value => value.active).map(value => value.username)]
-  .filter((value): value is string => !!value);
 let sendingTestReport = false;
 dispatcher.onNewMessage(m => {
-  if (!testReportRequest(m, cfg.ownerId, musicHandles)) return;
+  if (!testReportRequest(m, cfg.ownerId, botHandles)) return;
   if (!sendingTestReport) {
     sendingTestReport = true;
     void (async () => {
@@ -729,9 +743,10 @@ dispatcher.onNewMessage(m => {
 }, -2);
 dispatcher.onNewMessage(m => {
   if (m.isOutgoing || m.isService) return;
-  // Parse once; don't let a second parser or its self-cache discard a valid command.
-  const parsed = parseCommand(m.text, musicHandles);
-  if (!parsed) return;
+  const input = readBotCommand(m.text, botHandles);
+  const name = input && canonicalMusicCommand(input.word);
+  if (!input || !name) return;
+  const parsed = { name, args: input.args };
   const chat = m.chat;
   const actor = chat.type === 'chat' && chat.chatType === 'channel' ? undefined : m.sender;
   const inGroup = group(chat);
@@ -780,7 +795,10 @@ dispatcher.onNewMessage(m => {
   }
   const leftAt = absent.get(chat.id);
   if (leftAt !== undefined) {
-    if (!chat.isMember || m.date.getTime() <= leftAt) return;
+    if (!chat.isMember || m.date.getTime() <= leftAt) {
+      reportDiagnostic('group-command-membership');
+      return;
+    }
     absent.delete(chat.id);
   }
   know(chat);

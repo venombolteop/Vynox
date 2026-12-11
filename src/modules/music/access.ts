@@ -1,3 +1,4 @@
+import { readBotCommand } from '../../bot/command-input.js';
 import { bounded } from '../../bot/time.js';
 import type { Chat, TelegramClient, User } from '@mtcute/node';
 
@@ -23,15 +24,10 @@ export function canonicalMusicCommand(word: string): MusicCommand | undefined {
 }
 
 export function parseCommand(value: string | Uint8Array, username?: string | readonly string[]) {
-  if (typeof value !== 'string') return null;
-  const m = /^\/([a-z]+)(?:@([a-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(value.trim());
-  if (!m) return null;
-  const addressed = m[2]?.toLowerCase();
-  if (addressed && !(typeof username === 'string' ? [username] : username ?? [])
-    .some(handle => handle.toLowerCase() === addressed)) return null;
-  const name = canonicalMusicCommand(m[1]!);
-  if (!name) return null;
-  return { name, args: m[3]?.trim() ?? '' };
+  const parsed = readBotCommand(value, username);
+  if (!parsed) return null;
+  const name = canonicalMusicCommand(parsed.word);
+  return name ? { name, args: parsed.args } : null;
 }
 export async function isAdmin(tg: Pick<TelegramClient, 'getChatMember'>, actor: User, chat: Chat) {
   if (actor.isBot || actor.isDeleted) return false;

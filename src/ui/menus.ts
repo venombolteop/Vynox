@@ -41,7 +41,7 @@ const pages = {
 type Topic = HelpTopic;
 export type MenuPage = Topic | DetailPage | 'home' | 'help' | 'status' | 'grouphelp';
 export type MenuContext = {
-  botUsername?: string; assistantOnline: boolean; mediaConfigured: boolean; localYoutube?: boolean; fallbackYoutube?: boolean; fastYoutubeSearch?: 'local' | 'fallback'; mediaTools?: MediaToolsStatus; autoMediaStage?: AutoMediaStage; owner: boolean; inGroup: boolean; privateStatus?: boolean;
+  groupPrivacy?: boolean; botUsername?: string; assistantOnline: boolean; mediaConfigured: boolean; localYoutube?: boolean; fallbackYoutube?: boolean; fastYoutubeSearch?: 'local' | 'fallback'; mediaTools?: MediaToolsStatus; autoMediaStage?: AutoMediaStage; owner: boolean; inGroup: boolean; privateStatus?: boolean;
   welcome?: {
     actor: Pick<StartupIdentity, 'id' | 'displayName'>;
     bot: Pick<StartupIdentity, 'id' | 'displayName'>;
@@ -108,6 +108,8 @@ export function statusCard(ctx: MenuContext, ids: EmojiPalette, token?: string) 
   ], ids) : '';
   return title('Music status', ids, 'STATUS') + quote('Bot and playback assistant', ids, 'BOT') +
     table([['Bot', 'Online', 'OK'], ['Assistant', ctx.assistantOnline ? 'Online' : 'Offline · local login required', ctx.assistantOnline ? 'OK' : 'WARN'],
+      ...(ctx.groupPrivacy === undefined ? [] : [['Telegram group privacy', ctx.groupPrivacy
+        ? 'On at login · bot admins still receive group messages' : 'Off at login', 'INFO'] as const]),
       ['YouTube source', backend, 'SOURCE'], ['Media API', api, 'SOURCE'], ...stats], ids) + diagnostics +
     (token ? buttonRow([nav(token,'home','Home','HOME'), nav(token,'help','Help','HELP')], ids) : '');
 }

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { Dispatcher } from '@mtcute/dispatcher';
 import { PeersIndex } from '@mtcute/core';
 import { installPampa, pampaCommands } from '../dist/modules/pampa/install.js';
+import { botCommandHandles, readBotCommand } from '../dist/bot/command-input.js';
 import { commandNames, musicAliases, parseCommand } from '../dist/modules/music/access.js';
 
 test('Pampa and music command sets do not compete for the same update or start routes', () => {
@@ -48,7 +49,7 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks across d
     async answerCallbackQuery() {} };
   const dispatcher = Dispatcher.for(tg);
   const art = { _: 'inputPhoto', id: 200n, accessHash: 0n, fileReference: new Uint8Array() };
-  const pampa = await installPampa({ tg, dispatcher, stateDir, self: { id: 999, username: 'TestBot' },
+  const pampa = await installPampa({ tg, dispatcher, stateDir, self: { id: 999, username: 'TestBot', raw: { usernames: [{ username: 'SecondBotHandle', active: true }, { username: 'OldBotHandle', active: false }] } },
     updating: async () => queued,
     commandArt: { take() { return art; } },
     emojiCatalog: {'📚': {ids:['6321228382583397177']}}, updateStatus: async () => 'Not configured.' });
@@ -97,6 +98,14 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks across d
   assert.equal(events[0].replyTo, 231);
   assert.equal(events[0].mustReply, true);
   events.length = 0;
+  await message('  /GROUPHELP@SecondBotHandle ban', {_: 'peerChat',chatId:123});
+  assert.equal(events.length, 1, 'an active alternate handle works even if the dispatcher self-cache is behind');
+  assert.match(events[0].content.content, /\/ban/);
+  events.length = 0;
+  await message('  /grouphelp ban', {_: 'peerChat',chatId:123});
+  assert.equal(events.length, 1, 'plain commands with arguments use the same syntax');
+  events.length = 0;
+  await message('/grouphelp@OldBotHandle ban', {_: 'peerChat',chatId:123});
   await message('/grouphelp@otherbot', {_: 'peerChat',chatId:123});
   assert.equal(events.length, 0);
   const tap = data => dispatcher.dispatchUpdateNow({ name: 'callback_query', data: { _peers: peers, raw: {
@@ -124,4 +133,14 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks across d
   assert.equal(standaloneMessages, 0);
   assert.equal(deletedMessages, 0);
   assert.ok((await readdir(join(stateDir,'bot-999-community'))).includes('group-state.sqlite'));
+});
+
+test('command reader preserves typed arguments and ignores invalid or other-bot commands', () => {
+  const handles = botCommandHandles({ username: 'TESTBOT', raw: { usernames: [
+    { username: 'AlternativeBot', active: true }, { username: 'RetiredBot', active: false },
+  ] } });
+  assert.deepEqual(readBotCommand(' /play  Écoute moi ', handles), { word: 'play', args: 'Écoute moi', addressed: false });
+  assert.deepEqual(readBotCommand('/UPDATE@AlternativeBot', handles), { word: 'update', args: '', addressed: true });
+  for (const text of ['/play@RetiredBot query', '/play@OtherBot query', '/play@', '/play? x', 'x /play song'])
+    assert.equal(readBotCommand(text, handles), null);
 });

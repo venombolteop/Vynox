@@ -4,7 +4,7 @@
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { InputPeerLike } from '@mtcute/core';
-import { type Dispatcher, filters, PropagationAction } from '@mtcute/dispatcher';
+import { type Dispatcher, PropagationAction } from '@mtcute/dispatcher';
 import type { TelegramClient } from '@mtcute/node';
 import type { CallbackQuery, Chat, Message, User } from '@mtcute/node';
 import type { CommandArt } from '../../ui/command-art.js';
@@ -30,7 +30,7 @@ import { AgeVerifier } from './media/age.js';
 import { waifuCommand, waifuCommands, waifuView, withApiArt } from './media/waifu.js';
 import type { WaifuCommand } from './media/waifu.js';
 import { RulesStore, mayManageRules, normalizeRules } from './community/rules.js';
-import { commandArgument } from './commands.js';
+import { botCommandHandles, readBotCommand } from '../../bot/command-input.js';
 import { GroupState } from './community/group-state.js';
 import { groupAdmins, getNote, greetingCommand, greetingCommands, noteCommand, noteCommands } from './community/community.js';
 import type { Greeting } from './community/community.js';
@@ -70,6 +70,8 @@ export const pampaCommands = ['grouphelp', 'groupsettings', 'rewind', 'setup', '
   ...modCommands, ...noteCommands, ...greetingCommands, ...protectionCommands, ...funCommands, ...karmaCommands,
   ...coupleCommands, ...animeCommands, ...pokedexCommands, ...waifuCommands, ...stickerCommands, 'age'] as const;
 
+const groupCommands = new Set<string>(pampaCommands);
+
 export async function installPampa({ tg, dispatcher, self, stateDir, owner, emojiCatalog, commandArt, replyAlternates, updateStatus, updating }: {
   tg: TelegramClient; dispatcher: Dispatcher; self: User; stateDir: string; owner?: number;
   emojiCatalog?: unknown; commandArt?: Pick<CommandArt, 'take'>;
@@ -77,6 +79,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
   updateStatus: () => Promise<string>; updating: () => Promise<boolean>;
 }) {
   const botId = self.id;
+  const handles = botCommandHandles(self);
   const supportsChat = (chat: User | Chat) => chat.type === 'user'
     ? !chat.isBot && !chat.isDeleted : isGroupChat(chat);
   const emblems: Emblems = {};
@@ -211,12 +214,16 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
     if (message.isOutgoing || chat.type !== 'chat' || chatMode(chat) !== 'group' || !supportsChat(chat)) return;
     const gate = await guardSubscription({ tg, state, chat, message, publish: publishProtection });
     if (!gate.delete) return;
-    const deleted = await tg.deleteMessagesById(chat.id, [message.id]).then(() => true, () => false);
-    if (deleted) await gate.afterDelete?.();
+    if (readBotCommand(message.text, handles)) reportDiagnostic('group-command-fsub');
+    const deleted = await bounded(tg.deleteMessagesById(chat.id, [message.id]), 4500).then(() => true, () => false);
+    if (deleted) void gate.afterDelete?.().catch(() => {});
     return PropagationAction.Stop;
   }, -1);
 
-  dispatcher.onNewMessage(filters.command([...pampaCommands]), async (message) => {
+  dispatcher.onNewMessage(async (message) => {
+    if (message.isOutgoing || message.isService) return;
+    const input = readBotCommand(message.text, handles);
+    if (!input || !groupCommands.has(input.word)) return;
     const chat = message.chat;
     const mode = chatMode(chat);
     if (!mode || message.isOutgoing || !supportsChat(chat) || (chat.type === 'user' &&
@@ -224,9 +231,8 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
     const group = mode === 'group';
     const anchorScope = replyScope(message);
     const target = { ...commandTarget(mode, message.id, anchorScope), anchorScope };
-    const arg = commandArgument(message.text);
-
-    const cmd = message.command[0];
+    const { args: arg, word: cmd } = input;
+    if (group) reportDiagnostic('group-command-tools-handler');
     if (cmd === 'grouphelp') {
       await sendCard(chat.id, chat.inputPeer, helpQueryView(arg), target);
       return;
@@ -396,7 +402,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
           return;
         case 'setrules':
         case 'clearrules': {
-          const setting = message.command[0] === 'setrules';
+          const setting = cmd === 'setrules';
           const notice = (featured: string) => send({ title: 'Rules', quote: 'Group rules', featured, icon: 'guide', iconEmoji: '📖' });
           if (!group) { await notice('Use this command in your group.'); return; }
           const sender = message.sender;

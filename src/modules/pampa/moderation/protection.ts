@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { randomInt } from 'node:crypto';
+import { bounded } from '../../../bot/time.js';
 import type { Chat, ChatMember, InputPeerLike, Message, TelegramClient, User } from '@mtcute/node';
 import type { View } from '../ui/cards.js';
 import { profileMention, telegramUsername } from '../ui/cards.js';
@@ -320,7 +321,7 @@ function channelMembership(tg: Client, channel: string, user: User, cache: SubCa
     expiresAt: Date.now() + 10_000,
     value: (async (): Promise<SubState> => {
       try {
-        const member = await tg.getChatMember({ chatId: chatRef(channel), userId: user });
+        const member = await bounded(tg.getChatMember({ chatId: chatRef(channel), userId: user }), 2000);
         if (member === null || member.status === 'left' || member.status === 'banned') return 'absent';
         if (member.status === 'restricted') {
           return member.isMember === true ? 'joined' : member.isMember === false ? 'absent' : 'unknown';
@@ -372,7 +373,7 @@ export async function guardSubscription(ctx: SubscriptionContext): Promise<Guard
       !state.setting(chat.id, 'fsub.channel')) return {};
   const user = actorOf(message);
   if (!user || state.isApproved(chat.id, user.id)) return {};
-  const member = await lookupCached(ctx.tg, chat.inputPeer, user, `${chat.id}:${user.id}`);
+  const member = await bounded(lookupCached(ctx.tg, chat.inputPeer, user, `${chat.id}:${user.id}`), 2000).catch(() => null);
   // If we cannot verify group membership, do not apply fsub to a possible admin.
   if (!member || admin(member)) return {};
   return (await enforceFsub(ctx, user)) ?? {};
