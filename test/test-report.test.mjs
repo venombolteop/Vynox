@@ -31,7 +31,9 @@ test('formats every validated row in IST and rejects partial reports and injecte
   const out=formatTestReport(source,'a'.repeat(40)).toString();
   assert.match(out,/2026-12-11 05:30:00 IST/);
   assert.match(out,/Total: 1 \| Passed: 1/);
-  assert.match(out,/PASS +14 ms +test\/pampa\/pack.test.mjs +Synthetic check/);
+  assert.match(out,/GROUP TOOLS AND MODERATION \(1\/1 passed\)/);
+  assert.match(out,/test\/pampa\/pack.test.mjs \(1\/1 passed\)/);
+  assert.match(out,/\[PASS\] Synthetic check · 14 ms/);
   assert.equal(formatTestReport({...source,counts:{...source.counts,tests:2}}),undefined);
   assert.equal(formatTestReport({...source,tests:[{...source.tests[0],file:'/run/secrets/app'}]}),undefined);
   assert.equal(formatTestReport({...source,tests:[{...source.tests[0],name:'Injected\nLine'}]}),undefined);
@@ -69,6 +71,27 @@ test('Node reporter records the real PASS/FAIL/SKIP/TODO rows without raw test o
     {cwd:dir,env,timeout:5000}),{code:1});
   const data=(await readTestReport(undefined,join(dir,'dist','.vm-test-report.json'))).toString();
   assert.match(data,/Total: 4 \| Passed: 1 \| Failed: 1 \| Skipped: 1 \| TODO: 1/);
-  for(const state of ['PASS','FAIL','SKIP','TODO']) assert.match(data,new RegExp(state+' +\\d+ ms'));
+  for(const state of ['PASS','FAIL','SKIP','TODO']) assert.ok(data.includes('['+state+']'));
   assert.doesNotMatch(data,/raw-output-not-for-report|exception-text-not-for-report|vm-test-report-real/);
+});
+
+test('mixed reporter events are organized by category and file with failures summarized first', () => {
+  const input = {
+    ...source, counts:{tests:5,passed:3,failed:1,cancelled:0,skipped:1,todo:0},
+    tests:[
+      {status:'PASS',file:'test/voice.test.mjs',name:'voice baseline',ms:91},
+      {status:'PASS',file:'test/pampa/pack.test.mjs',name:'pack okay',ms:83},
+      {status:'SKIP',file:'test/media.test.mjs',name:'optional network check',ms:0},
+      {status:'FAIL',file:'test/voice.test.mjs',name:'voice disconnected',ms:13},
+      {status:'PASS',file:'test/media.test.mjs',name:'media baseline',ms:2},
+    ]
+  };
+  const report = formatTestReport(input).toString();
+  const [summary, details] = report.split('FULL RESULTS');
+  assert.match(summary,/Media search and providers: 1\/2 passed · 1 skipped/);
+  assert.match(summary,/Playback, Voice Chat and music features: 1\/2 passed · 1 failed/);
+  assert.match(summary,/NEEDS ATTENTION\n  \[FAIL\] voice disconnected · test\/voice.test.mjs/);
+  assert.ok(details.indexOf('test/media.test.mjs') < details.indexOf('test/voice.test.mjs'));
+  assert.ok(details.indexOf('[FAIL] voice disconnected') < details.indexOf('[PASS] voice baseline'));
+  assert.equal(details.split('\n').filter(x => /^  \[(?:PASS|SKIP|FAIL)\]/.test(x)).length,5);
 });

@@ -11,6 +11,33 @@ type Status = typeof statuses[number];
 const counter = { PASS:'passed',FAIL:'failed',SKIP:'skipped',TODO:'todo',CANCELLED:'cancelled' } as const;
 const record = (data: unknown) => data && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : undefined;
 
+type Detail = { status: Status; file: string; name: string; ms: number };
+const sections = [
+  ['Media search and providers', ['catalog-routing','local-youtube','lookup-latency','media-status','media','provider-limits','sources','youtube-public-search']],
+  ['Playback, Voice Chat and music features', ['engine','rooms','voice','blindbeat','blindbeat-lookup','mixtape','resolve-mixtape','playback-logger','styled-track']],
+  ['Telegram UI, commands and replies', ['bot-brand','command-art','command-cleanup','dm-start-logger','emoji','help-details','menus','native-time','player-reply','premium-copy','reply-anchors','runtime-replies','track-cover']],
+  ['Group tools and moderation', ['chat-lifecycle']],
+  ['Updates, installation and test reporting', ['managed-media-setup','standalone-migration','startup','test-report','update','wpc-python','youtube-full-setup']],
+  ['Integration and other checks', []],
+] as const;
+const groupByFile = new Map<string, number>(sections.flatMap(([, names], i) => names.map(name => ['test/' + name + '.test.mjs', i] as const)));
+const detailOrder: Record<Status, number> = { FAIL:0, CANCELLED:1, SKIP:2, TODO:3, PASS:4 };
+function groupOf(file: string) {
+  return file.startsWith('test/pampa/') ? 3 : groupByFile.get(file) ?? sections.length - 1;
+}
+function stats(rows: readonly Detail[]) {
+  const counts = { PASS:0, FAIL:0, CANCELLED:0, SKIP:0, TODO:0 };
+  for (const row of rows) counts[row.status]++;
+  return counts;
+}
+function breakdown(rows: readonly Detail[]) {
+  const c = stats(rows);
+  return c.PASS + '/' + rows.length + ' passed' + (c.FAIL ? ' · ' + c.FAIL + ' failed' : '') +
+    (c.CANCELLED ? ' · ' + c.CANCELLED + ' cancelled' : '') +
+    (c.SKIP ? ' · ' + c.SKIP + ' skipped' : '') + (c.TODO ? ' · ' + c.TODO + ' TODO' : '');
+}
+
+
 export function testReportRequest(message: Parameters<typeof ownerScope>[0] & { text: string; isService?: boolean },
   owner: number | undefined, usernames: readonly string[]) {
   const sender = ownerScope(message);
@@ -26,7 +53,7 @@ export function formatTestReport(data: unknown, revision?: string): Buffer | und
   const date = Date.parse(meta.completed);
   if (!Number.isFinite(date)) return;
   const tally: Record<Status, number> = {PASS:0,FAIL:0,SKIP:0,TODO:0,CANCELLED:0};
-  const details: string[] = [];
+  const details: Detail[] = [];
   const files = new Set<string>();
   for (const entry of meta.tests) {
     const row = record(entry);
@@ -38,20 +65,46 @@ export function formatTestReport(data: unknown, revision?: string): Buffer | und
     tally[status]++;
     if (row.file !== '(runner)') files.add(row.file);
     const name = row.name.replace(/\b\d{5,}:[A-Za-z0-9_-]{20,}\b/g,'[redacted token]');
-    details.push(String(details.length + 1).padStart(4) + '  ' + status.padEnd(9) + ' ' + row.ms + ' ms  ' + row.file + '  ' + name);
+    details.push({ status, file: row.file, name, ms: row.ms });
   }
   if (statuses.some(status => counts[counter[status]] !== tally[status])) return;
   const build = revision && /^[0-9a-f]{40}$/.test(revision) ? revision : 'Unmanaged build (no release ID)';
-  return Buffer.from([
-    'VenomMusic Next | Build test report',
+  const groups = sections.map(([label], id) => ({ label, rows: details.filter(row => groupOf(row.file) === id) }))
+    .filter(({rows}) => rows.length);
+  const attention = details.filter(row => row.status === 'FAIL' || row.status === 'CANCELLED');
+  const output = [
+    'VENOMMUSIC NEXT | BUILD TEST REPORT',
     'Build: ' + build,
     'Test run finished: ' + formatIst(date),
-    'Scope: npm test; saved when this release was built. This did not run tests on the live bot.',
+    '',
+    'SUMMARY',
     'Test files: ' + files.size,
     'Total: ' + details.length + ' | Passed: ' + tally.PASS + ' | Failed: ' + tally.FAIL +
       ' | Skipped: ' + tally.SKIP + ' | TODO: ' + tally.TODO + ' | Cancelled: ' + tally.CANCELLED,
-    '', ...details, '',
-  ].join('\n'), 'utf8');
+    ...groups.map(({label, rows}) => '  ' + label + ': ' + breakdown(rows)),
+    '',
+    'NEEDS ATTENTION',
+    ...(attention.length ? [
+      ...attention.slice(0, 12).map(row => '  [' + row.status + '] ' + row.name + ' · ' + row.file),
+      ...(attention.length > 12 ? ['  See full results for the remaining ' + (attention.length - 12) + ' entries.'] : []),
+    ] : ['  No failed or cancelled tests.']),
+    '',
+    'Scope: saved npm test results for this build. Not a live Telegram check.',
+    '',
+    'FULL RESULTS',
+  ];
+  for (const {label, rows} of groups) {
+    output.push('', label.toUpperCase() + ' (' + breakdown(rows) + ')');
+    const byFile = Map.groupBy(rows, row => row.file);
+    for (const file of [...byFile.keys()].sort()) {
+      const tests = byFile.get(file)!;
+      output.push('', file + ' (' + breakdown(tests) + ')');
+      for (const row of [...tests].sort((a,b) => detailOrder[a.status] - detailOrder[b.status])) {
+        output.push('  [' + row.status + '] ' + row.name + ' · ' + row.ms + ' ms');
+      }
+    }
+  }
+  return Buffer.from(output.join('\n') + '\n', 'utf8');
 }
 
 export async function readTestReport(revision?: string, path: string | URL = reportUrl) {
