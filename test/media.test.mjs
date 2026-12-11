@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { openDecoder } from '../dist/media/ffmpeg-stream.js';
 import { Media } from '../dist/media/provider.js';
 
 test('provider uses the existing API contracts and never turns user URLs into arbitrary requests', async () => {
@@ -28,7 +29,7 @@ test('provider uses the existing API contracts and never turns user URLs into ar
   assert.deepEqual(seen.map(v => v[0]), ['/v1/search','/v1/resolve','/v1/lyrics','/v1/playlist/info']);
   assert.throws(() => new Media({ mediaBase: 'http://other.example', ffmpeg: '/usr/bin/ffmpeg' }));
 });
-test('local sample decodes to 48kHz stereo signed PCM and removes temporary audio', async () => {
+test('local sample streams 48kHz stereo PCM without writing raw audio or deleting the sample', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'vm-test-'));
   try {
     const sample = join(dir, 'sample.wav');
@@ -37,13 +38,15 @@ test('local sample decodes to 48kHz stereo signed PCM and removes temporary audi
     const [track] = await m.search('sample');
     const result = await m.audio(track);
     assert.equal(result.seconds, 0.2);
-    assert.equal((await stat(result.path)).size, 38_400);
-    await result.dispose();
-    await assert.rejects(stat(result.path), { code: 'ENOENT' });
+    assert.equal(result.path, sample);
+    const decoder = openDecoder({ ...result, offset: 0 }, 'audio');
+    try { assert.equal((await decoder.read(65_536)).length, 38_400); }
+    finally { await decoder.close(); await result.dispose(); }
+    assert.ok((await stat(sample)).size > 0);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test('bounded video preparation sends API video intent and produces whole I420 frames', async () => {
+test('bounded video preparation keeps one compact source and streams whole I420 frames', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'vm-test-video-'));
   try {
     const input = join(dir,'video.mp4');
@@ -59,9 +62,14 @@ test('bounded video preparation sends API video intent and produces whole I420 f
     const prepared = await media.audio({ source: 'api', id: 'abcdefghijk', title: 'Fixture', seconds: 1, video: true });
     try {
       assert.equal(prepared.video.fps, 15);
-      const pixels = await stat(prepared.video.path);
-      assert.equal(pixels.size % (320 * 180 * 3 / 2), 0);
-      assert.ok(pixels.size > 320 * 180 * 3 / 2);
+      assert.equal(prepared.video.path, prepared.path);
+      assert.deepEqual(await readdir(dirname(prepared.path)), ['source']);
+      assert.equal((await stat(prepared.path)).size, bytes.length);
+      const stream = openDecoder({ ...prepared, offset: 0 }, 'video');
+      try {
+        const frame = 320 * 180 * 3 / 2;
+        assert.equal((await stream.read(frame * 2)).length, frame * 2);
+      } finally { await stream.close(); }
     } finally { await prepared.dispose(); }
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

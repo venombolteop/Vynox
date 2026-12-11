@@ -19,7 +19,7 @@ type Pending = { resolve(value: unknown): void; reject(error: Error): void; time
 
 export function isolatedEngine(chat: number, worker = new URL('./native-worker.js', import.meta.url), timeoutMs = 10_000): Engine {
   const child = fork(worker, [], { serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-    execArgv: ['--max-old-space-size=96'], env: { PATH: process.env.PATH ?? '/usr/bin:/bin', LC_ALL: 'C' } });
+    execArgv: ['--max-old-space-size=96'], env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' } });
   const pending = new Map<number, Pending>();
   let seq = 0, closed = false, intentional = false;
   let onConnection: Connection | undefined, onEnd: End | undefined;

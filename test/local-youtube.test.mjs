@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, stat, readFile, rm, writeFile, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { openDecoder } from '../dist/media/ffmpeg-stream.js';
 import { Media } from '../dist/media/provider.js';
 import { mediaTimeouts } from '../dist/media/timeouts.js';
 import { mediaDiagnostic } from '../dist/media/failure.js';
@@ -121,8 +122,8 @@ test('local download routes audio and video into the existing FFmpeg playback ou
       assert.ok(output.seconds >= 0.99);
       assert.equal(!!output.video, video);
       if (output.video) {
-        assert.deepEqual([output.video.width, output.video.height], [1920, 1080]);
-        assert.equal((await stat(output.video.path)).size, 1920 * 1080 * 3 / 2 * 15);
+        assert.deepEqual([output.video.width, output.video.height], [1280, 720]);
+        assert.equal((await stat(output.video.path)).size, (await stat(path)).size);
       }
       const { a } = JSON.parse(await readFile(capture, 'utf8'));
       assert.equal(a[a.indexOf('--format') + 1], video ? 'bv[height>=1080][height<=2160]+bestaudio/b[height>=1080][height<=2160]' : 'bestaudio/best');
@@ -240,8 +241,9 @@ test('fallback decodes local audio after API download failure and does not re-re
     async url => { called.push(url.pathname); throw new DOMException('timed out', 'TimeoutError'); });
   const known = { source: 'api', id, title: 'Fixture', seconds: 1 };
   const audio = await media.audio(known);
-  try { assert.equal((await stat(audio.path)).size, 192_000); }
-  finally { await audio.dispose(); }
+  const stream = openDecoder({ ...audio, offset: 0 }, 'audio');
+  try { assert.equal((await stream.read(262_144)).length, 192_000); }
+  finally { await stream.close(); await audio.dispose(); }
   const [track] = await media.search('local fallback');
   const local = await media.audio(track);
   try { assert.equal(local.seconds, 1); }

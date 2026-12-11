@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { TelegramClient, tl } from '@mtcute/node';
 import { native, isolatedEngine, type Engine } from './engine.js';
 import { bounded } from '../bot/time.js';
+import { decoderSeconds } from '../media/ffmpeg-stream.js';
 import type { Media, Audio } from '../media/provider.js';
 import { PreviewStartError, VoiceStartError, type Track, type VoicePhase, type VoicePort, type VoiceClip } from '../playback/rooms.js';
 
@@ -98,8 +99,9 @@ export class TelegramVoice implements VoicePort {
   /** Replace only capture data. A late EOF is ignored by generation. */
   private async play(active: Active, chat: number, track: Track, finish: (failed: boolean) => void,
     offset: number, clip?: VoiceClip, signal?: AbortSignal) {
-    const saved = !clip && !active.preview && sameTrack(active.track, track) && offset >= active.baseOffset &&
-      offset < active.baseOffset + active.audio.seconds && (!track.video || offset === active.baseOffset);
+    const saved = !clip && !active.preview && sameTrack(active.track, track) &&
+      (active.audio.decoder ? offset < active.audio.decoder.duration : offset >= active.baseOffset &&
+        offset < active.baseOffset + active.audio.seconds && (!track.video || offset === active.baseOffset));
     const audio = saved ? active.audio : await this.audioFor(chat, track, offset, clip, signal);
     let installed = false;
     try {
@@ -119,13 +121,13 @@ export class TelegramVoice implements VoicePort {
       }
       signal?.throwIfAborted();
       if (!this.hasSession(chat) || this.calls.get(chat) !== active) throw new VoiceStartError('call-native-failed', 'Voice Chat connection failed: the voice engine did not become ready.');
-      const position = saved ? offset - active.baseOffset : 0;
+      const position = audio.decoder ? offset : saved ? offset - active.baseOffset : 0;
       // Authorize EOF only for this play. Assign after the worker acknowledges
       // the swap, so an EOF delivered before install cannot finish another track.
       const generation = ++active.generation;
       let ended = false;
       active.finish = () => { ended = true; };
-      await active.engine.playFile!(BigInt(chat), { generation, path: audio.path, offset: position, video: audio.video });
+      await active.engine.playFile!(BigInt(chat), { generation, path: audio.path, offset: position, video: audio.video, decoder: audio.decoder });
       if (active.dead || ended || this.calls.get(chat) !== active)
         throw new VoiceStartError('call-native-failed', 'Voice Chat connection failed: the voice engine did not become ready.');
       signal?.throwIfAborted();
@@ -139,7 +141,7 @@ export class TelegramVoice implements VoicePort {
         installed = true;
         await previous.dispose().catch(() => {});
       }
-      return audio.seconds - position;
+      return audio.decoder ? decoderSeconds({ path: audio.path, offset: position, decoder: audio.decoder }) : audio.seconds - position;
     } catch (error) {
       active.finish = undefined;
       if (['GROUPCALL_INVALID', 'GROUPCALL_FORBIDDEN', 'GROUPCALL_JOIN_MISSING'].includes(rpcText(error))) active.dead = true;
@@ -355,7 +357,7 @@ export class TelegramVoice implements VoicePort {
       preparation?.throwIfAborted();
       if (!connected || terminal) throw new Error('Voice Chat connection did not become ready.');
       if (reusable) {
-        await engine.playFile!(key, { generation: active.generation, path: audio.path, offset: 0, video: audio.video });
+        await engine.playFile!(key, { generation: active.generation, path: audio.path, offset: audio.decoder ? offset : 0, video: audio.video, decoder: audio.decoder });
         preparation?.throwIfAborted();
         if (terminal) throw new Error('Voice Chat connection did not become ready.');
       }

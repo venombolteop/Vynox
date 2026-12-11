@@ -1,5 +1,6 @@
 import { NTgCalls, LogLevel, MediaSource, StreamDevice, StreamMode, setLogLevel, type MediaDescription } from 'ntgcalls';
 import { operations } from './engine.js';
+import { CameraPipe } from './camera-pipe.js';
 import { FramePump, isPlaybackFile } from './frame-pump.js';
 
 setLogLevel(LogLevel.ERROR);
@@ -7,6 +8,19 @@ const engine = new NTgCalls();
 let chat: bigint | undefined;
 let player: FramePump | undefined;
 let hasCamera = false;
+let cameraPipe: CameraPipe | undefined;
+const microphone = { mediaSource: MediaSource.EXTERNAL, input: '', keepOpen: false, sampleRate: 48_000, channelCount: 2 };
+async function closeCamera(key: bigint) {
+  const pipe = cameraPipe;
+  pipe?.stopProducer();
+  try {
+    if (hasCamera) await engine.setStreamSources(key, StreamMode.CAPTURE, { microphone });
+  } finally {
+    hasCamera = false;
+    cameraPipe = undefined;
+    await pipe?.close();
+  }
+}
 let work: Promise<void> = Promise.resolve();
 const emit = (event: object) => { if (process.connected) process.send?.(event, () => {}); };
 engine.onConnectionChange((id, state) => { if (id === chat) emit({ kind: 'connection', state }); });
@@ -33,30 +47,33 @@ process.on('message', (message: unknown) => {
           const key = chat;
           player ??= new FramePump(engine, key, StreamDevice.MICROPHONE,
             (generation, failed) => emit({ kind: 'track-end', generation, failed }));
-          if (source.video && source.offset !== 0) throw new Error('Video must be prepared at its target offset.');
+          if (source.video && !source.decoder && source.offset !== 0) throw new Error('Video must be prepared at its target offset.');
           await player.play(source, async () => {
-            // Detach and drain the old camera before opening another File reader.
-            // Audio has its own generation-aware clock and never reacts to camera EOF.
-            const microphone = { mediaSource: MediaSource.EXTERNAL, input: '', keepOpen: false, sampleRate: 48_000, channelCount: 2 };
-            if (hasCamera) await engine.setStreamSources(key, StreamMode.CAPTURE, { microphone });
-            hasCamera = false;
-            if (source.video) {
-              const { path, width, height, fps } = source.video;
-              await engine.setStreamSources(key, StreamMode.CAPTURE, { microphone,
-                camera: { mediaSource: MediaSource.FILE, input: path, keepOpen: false, width, height, fps } });
-              hasCamera = true;
-            } else await engine.setStreamSources(key, StreamMode.CAPTURE, { microphone });
+            // The FIFO stays writable until the native reader has detached, so
+            // FFmpeg completion cannot produce an EOF on a replacement camera.
+            await closeCamera(key);
+            if (!source.video) {
+              await engine.setStreamSources(key, StreamMode.CAPTURE, { microphone });
+              return;
+            }
+            const { path, width, height, fps } = source.video;
+            if (source.decoder) cameraPipe = await CameraPipe.open({
+              path: source.path, offset: source.offset, decoder: source.decoder, video: { width, height, fps },
+            });
+            hasCamera = true;
+            try {
+              await engine.setStreamSources(key, StreamMode.CAPTURE, { microphone, camera: {
+                mediaSource: cameraPipe ? MediaSource.SHELL : MediaSource.FILE, input: cameraPipe?.input ?? path,
+                keepOpen: false, width, height, fps,
+              } });
+            } catch (error) { await closeCamera(key).catch(() => {}); throw error; }
           });
+          cameraPipe?.start(() => player?.fail(source.generation));
           break;
         }
         case 'detachTrack':
           await player?.detach();
-          if (hasCamera) {
-            await engine.setStreamSources(chat, StreamMode.CAPTURE, {
-              microphone: { mediaSource: MediaSource.EXTERNAL, input: '', keepOpen: false, sampleRate: 48_000, channelCount: 2 },
-            });
-            hasCamera = false;
-          }
+          await closeCamera(chat);
           break;
         case 'pause':
           value = player ? await player.pause() : await engine.pause(chat);
@@ -66,7 +83,12 @@ process.on('message', (message: unknown) => {
           if (player && hasCamera) await engine.resume(chat);
           value = player ? player.resume() : await engine.resume(chat);
           break;
-        case 'stop': await player?.detach(); await engine.stop(chat); break;
+        case 'stop':
+          await player?.detach();
+          cameraPipe?.stopProducer();
+          try { await engine.stop(chat); }
+          finally { await cameraPipe?.close(); cameraPipe = undefined; hasCamera = false; }
+          break;
       }
       emit({ kind: 'answer', id, ok: true, value });
     } catch { emit({ kind: 'answer', id, ok: false }); }

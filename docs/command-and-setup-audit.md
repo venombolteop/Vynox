@@ -53,8 +53,8 @@ header remains visible after the temporary message is deleted.
 Audio track changes, seek, and repeat swap capture without restarting the
 assistant's group call. The worker sends PCM using the pinned NTgCalls external
 capture API and owns the track EOF. NTgCalls 3.0.7's native reader EOF has no
-source identity, so it cannot advance a track. Video still uses native I420
-camera capture; video seeks prepare media at the requested offset.
+source identity, so it cannot advance a track. Video is piped to the native camera as I420;
+seeking starts a new decoder for the same downloaded source.
 
 The idle timer `VM_IDLE_LEAVE_SECONDS` defaults to 60 (0–600 allowed; 0 leaves
 when the queue empties). A waiting session still counts toward the voice slot
@@ -70,3 +70,25 @@ that a track finishing cannot advance a newer track, and that `/end` leaves
 once. Measure the audible gap on Telegram, not the IPC acknowledgement. Also
 check idle expiry, an interrupted reconnect, Blindbeat, and audio/video
 transitions in the same group.
+
+### Streaming decode and seek
+
+Playback downloads the bounded source before opening it; it does not decode a
+whole raw track to disk or decode partially downloaded files. A bounded
+ffprobe check reads stream metadata and FFmpeg produces raw PCM only as it is
+consumed. The first frame is checked before the worker acknowledges playback.
+Seek passes a fresh `-ss` to FFmpeg against the retained source and keeps the
+same Telegram call. Pause backpressure stops decode from accumulating output.
+
+Locally downloaded video is capped at 720p output, and the API profile remains
+320×180. On Linux, FFmpeg video stdout goes to an unlinked FIFO for the native
+camera reader. This uses system `mkfifo`, `cat`, and `/proc`; the native command
+contains only a constant command name and worker-owned numeric FD. Paths and
+FFmpeg flags are passed as argv, not shell input. No raw video is written to
+disk. The existing provider time, size and duration caps still apply.
+
+For live acceptance, use a roughly ten-minute audio track and measure elapsed
+time from completed download to first audible sound in a test group. Also
+check disk use while it plays, seek forward and backward through the same
+track, and verify the assistant never leaves. Compare warm call and fresh join
+separately. Repeat with a seven-second Blindbeat preview and a short video.

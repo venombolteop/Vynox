@@ -1,12 +1,10 @@
 import { createHash } from 'node:crypto';
-import { execFile } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
-import { mkdtemp, rm, stat, statfs } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { promisify } from 'node:util';
 import { LocalYoutube, type LocalYoutubeConfig } from './platforms/youtube.js';
 import { LookupCache } from './lookup-cache.js';
 import { LocalYoutubeError, MediaFailure, type ApiIncident, type MediaDiagnostic, type MediaStage } from './failure.js';
@@ -14,13 +12,13 @@ import { mediaTimeouts } from './timeouts.js';
 import { mediaApiFailureFields, retryableMediaApiFailure } from './api-failure.js';
 import { boundedJson } from './json-response.js';
 import { catalogQueries, catalogTrack, rankCatalogTracks, type CatalogTrack } from './platforms/catalogs.js';
+import { probeFile, type DecodeSource } from './ffmpeg-stream.js';
 import type { Track, VoiceClip } from '../playback/rooms.js';
 
-const exec = promisify(execFile);
 const limitSeconds = 12 * 60;
 const videoSeconds = 180;
 const videoProfile = { width: 320, height: 180, fps: 15 } as const;
-const hdProfile = { width: 1920, height: 1080, fps: 15 } as const;
+const hdProfile = { width: 1280, height: 720, fps: 15 } as const;
 const sampleBytes = 64 * 1024 * 1024;
 const videoId = /^[a-zA-Z0-9_-]{11}$/;
 const object = (v: unknown): Record<string, unknown> => v && typeof v === 'object' ? v as Record<string, unknown> : {};
@@ -51,14 +49,13 @@ class MediaApiUnavailable extends MediaFailure {
 type MediaSelection = { tracks: Track[]; catalog?: CatalogTrack; playlist?: true };
 const youtubePlaylistHosts = ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'];
 
-export type Audio = { path: string; seconds: number; video?: { path: string; width: number; height: number; fps: number };
+export type Audio = { path: string; seconds: number; decoder?: DecodeSource; video?: { path: string; width: number; height: number; fps: number };
   dispose(): Promise<void> };
 export class Media {
   private base?: URL;
   private local?: LocalYoutube;
   private fallback?: LocalYoutube;
   private readonly apiUnavailableUntil = new Map<Endpoint, { until: number; incident: ApiIncident }>();
-  private hdReservation = 0;
   private tracks = new LookupCache<Track[]>();
   private lyricReads = new LookupCache<string | undefined>();
   private localTracks = new LookupCache<Track[]>();
@@ -282,17 +279,14 @@ export class Media {
     const dir = await mkdtemp(join(tmpdir(), 'venommusic-next-'));
     const prepareStarted = performance.now();
     let decoderInput: MediaDiagnostic['decoderInput'];
-    let reserved = 0;
     let playedLocally = false;
     let disposal: Promise<void> | undefined;
-    const dispose = () => disposal ??= rm(dir, { recursive: true, force: true }).finally(() => {
-      this.hdReservation -= reserved;
-    });
+    const dispose = () => disposal ??= rm(dir, { recursive: true, force: true });
     try {
       let input: string;
       if (track.source === 'sample') {
         if (!this.options.sample) throw new Error('No local test audio is configured.');
-        input = this.options.sample;
+        input = await realpath(this.options.sample);
         const meta = await stat(input);
         if (!meta.isFile() || meta.size < 1 || meta.size > sampleBytes) throw new Error('Test file must be 1 byte to 64 MiB.');
       } else if (track.source === 'telegram') {
@@ -312,52 +306,22 @@ export class Media {
       }
       decoderInput = track.source === 'sample' ? 'Local sample' : track.source === 'telegram' ? 'Telegram' :
         playedLocally ? 'Local yt-dlp' : 'Media API';
-      const path = join(dir, 'audio.pcm');
-      const clipLength = clip?.seconds ?? (track.video ? videoSeconds - offset : limitSeconds);
-      const ffmpegInput = ['-nostdin', '-loglevel', 'error',
-        '-protocol_whitelist', 'file,pipe', '-format_whitelist', 'mp3,wav,matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,ogg,flac,aac',
-        '-max_alloc', '67108864', '-threads', '1', '-filter_threads', '1', ...(offset ? ['-ss', String(offset)] : []),
-        '-i', input];
-      const prepare = (args: string[]) => exec(this.options.ffmpeg, [...ffmpegInput, ...args],
-        { timeout: clip ? 12_000 : 45_000, killSignal: 'SIGKILL', maxBuffer: 16_384,
-        env: { PATH: process.env.PATH, LC_ALL: 'C' }, signal });
-      await prepare(['-map', '0:a:0', '-vn', '-sn', '-dn', '-t', String(clipLength), '-ar', '48000', '-ac', '2', '-f', 's16le', path]);
-      const { size } = await stat(path);
-      if (!size || size > clipLength * 192_000 + 192_000) throw new MediaFailure('Audio could not be prepared.', { stage: 'decode', reason: 'invalid-output', decoderInput });
-      const seconds = size / 192_000;
-      if (clip && seconds < 6.9) throw new Error('Preview audio was too short.');
-      if (!track.video) return { path, seconds, dispose };
-      const hd = playedLocally && track.source === 'api';
-      const profile = hd ? hdProfile : videoProfile;
-      const { width, height, fps } = profile;
-      const videoArgs = ['-map', '0:v:0', '-an', '-sn', '-dn', '-vf',
-        `scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps}`,
-        '-pix_fmt', 'yuv420p', '-threads', '1', '-f', 'rawvideo'];
-      const videoLength = Math.min(clipLength, seconds);
-      const frame = width * height * 3 / 2;
-      if (hd) {
-        const estimate = frame * (Math.ceil(videoLength * fps) + 2);
-        const disk = await statfs(dir);
-        if (this.hdReservation + estimate > 10 * 1024 ** 3 ||
-          disk.bavail * disk.bsize < this.hdReservation + estimate + 256 * 1024 ** 2) {
-          throw new Error('HD playback needs more temporary disk space or a shorter video.');
-        }
-        this.hdReservation += estimate;
-        reserved = estimate;
-      }
-      const video = { ...profile, path: join(dir, 'video.i420') };
-      const render = [...videoArgs, '-t', String(videoLength), '-fs', String(frame * (Math.ceil(videoLength * fps) + 2)), video.path];
-      if (hd) {
-        await exec(this.options.ffmpeg, [...ffmpegInput, ...render], { timeout: 90_000, killSignal: 'SIGKILL',
-          maxBuffer: 16_384, env: { PATH: process.env.PATH, LC_ALL: 'C' }, signal });
-      } else await prepare(render);
-      const visual = await stat(video.path);
-      if (visual.size < frame || visual.size > frame * (fps * clipLength + 1) || visual.size % frame) throw new MediaFailure('Invalid video frames.', { stage: 'decode', reason: 'invalid-output', decoderInput });
-      return { path, seconds, video, dispose };
+      const measured = await probeFile(this.options.ffmpeg, input, signal);
+      if (!measured.audio || track.video && !measured.video) throw new MediaFailure('Audio could not be prepared.',
+        { stage: 'decode', reason: 'invalid-output', decoderInput });
+      const max = track.video ? videoSeconds : limitSeconds;
+      const duration = Math.min(max, measured.duration ?? track.seconds ?? max);
+      const seconds = Math.min(duration - offset, clip?.seconds ?? max);
+      if (!(seconds > 0) || clip && seconds < 6.9) throw new MediaFailure('Audio could not be prepared.',
+        { stage: 'decode', reason: 'invalid-output', decoderInput });
+      const decoder: DecodeSource = { ffmpeg: this.options.ffmpeg, duration, limit: clip?.seconds ?? max, ...(clip ? { clip: true } : {}) };
+      return { path: input, seconds, decoder, ...(track.video ? { video: {
+        path: input, ...(playedLocally && track.source === 'api' ? hdProfile : videoProfile),
+      } } : {}), dispose };
     } catch (error) {
       await dispose().catch(() => {});
       signal?.throwIfAborted();
-      if (error instanceof MediaFailure || error instanceof Error && error.message === 'HD playback needs more temporary disk space or a shorter video.') throw error;
+      if (error instanceof MediaFailure) throw error;
       throw new MediaFailure(playedLocally && track.source === 'api' ?
         'Audio could not be prepared. Check local yt-dlp and FFmpeg.' :
         'Audio could not be prepared. Check the source, media API and FFmpeg.', {

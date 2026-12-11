@@ -1,35 +1,57 @@
 import { constants } from 'node:fs';
-import { open, type FileHandle } from 'node:fs/promises';
+import { open } from 'node:fs/promises';
+import { openDecoder, type DecodeSource } from '../media/ffmpeg-stream.js';
 import { isAbsolute } from 'node:path';
 import type { FrameData, NTgCalls, StreamDevice } from 'ntgcalls';
 
-export type PlaybackFile = { generation: number; path: string; offset: number;
+export type PlaybackFile = { generation: number; path: string; offset: number; decoder?: DecodeSource;
   video?: { path: string; width: number; height: number; fps: number } };
 const audioBytes = 1920;
 const audioPeriod = 10;
 export function isPlaybackFile(value: unknown): value is PlaybackFile {
   if (!value || typeof value !== 'object') return false;
-  const { generation, path, offset, video } = value as PlaybackFile;
+  const { generation, path, offset, video, decoder } = value as PlaybackFile;
   return Number.isSafeInteger(generation) && generation > 0 && typeof path === 'string' && isAbsolute(path) && path.length <= 4096 &&
     Number.isInteger(offset) && offset >= 0 && offset < 720 &&
+    (decoder === undefined || !!decoder && typeof decoder.ffmpeg === 'string' && isAbsolute(decoder.ffmpeg) &&
+      decoder.ffmpeg.length <= 4096 && Number.isFinite(decoder.duration) && decoder.duration > offset && decoder.duration <= 720 &&
+      Number.isInteger(decoder.limit) && decoder.limit >= 1 && decoder.limit <= (video ? 180 : 720) &&
+      (decoder.clip === undefined || decoder.clip === true && decoder.limit === 7 && !video)) &&
     (video === undefined || !!video && typeof video.path === 'string' && isAbsolute(video.path) && video.path.length <= 4096 &&
       Number.isInteger(video.width) && video.width >= 2 && video.width <= 1920 && !(video.width % 2) &&
       Number.isInteger(video.height) && video.height >= 2 && video.height <= 1080 && !(video.height % 2) &&
       Number.isInteger(video.fps) && video.fps >= 1 && video.fps <= 30);
 }
-type Input = { file: FileHandle; bytes: number; pos: number; frame: Buffer; due: number };
-type Track = { generation: number; audio: Input; paused: boolean; timer?: ReturnType<typeof setTimeout>; step?: Promise<void> };
+type Input = { read(): Promise<Buffer>; stop?(): void; close(): Promise<void> };
+type Track = { generation: number; audio: Input; initial?: Buffer; due: number; paused: boolean; timer?: ReturnType<typeof setTimeout>; step?: Promise<void> };
 const frameData = (): FrameData => ({
   absoluteCaptureTimestampMs: process.hrtime.bigint() / 1_000_000n, rotation: 0, width: 0, height: 0,
 });
-async function input(path: string, pos: number): Promise<Input> {
+async function pcmInput(path: string, pos: number): Promise<Input> {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = await file.stat();
     if (!stat.isFile() || stat.size > 720 * 192_000 + audioBytes || pos >= stat.size || stat.size % 4)
       throw new Error('Invalid PCM capture file.');
-    return { file, bytes: stat.size, pos, frame: Buffer.alloc(audioBytes), due: 0 };
+    return { async read() {
+      const size = Math.min(audioBytes, stat.size - pos);
+      const frame = Buffer.allocUnsafe(size);
+      let read = 0;
+      while (read < size) {
+        const result = await file.read(frame, read, size - read, pos + read);
+        if (!result.bytesRead) throw new Error('Capture file ended unexpectedly.');
+        read += result.bytesRead;
+      }
+      pos += read;
+      return frame;
+    }, close: () => file.close() };
   } catch (error) { await file.close(); throw error; }
+}
+
+async function audioInput(source: PlaybackFile) {
+  if (!source.decoder) return pcmInput(source.path, source.offset * 192_000);
+  const decoder = openDecoder({ path: source.path, offset: source.offset, decoder: source.decoder }, 'audio');
+  return { read: () => decoder.read(audioBytes, 4000), close: decoder.close, stop: decoder.stop };
 }
 /**
  * The native EOF event contains only chat/device, and a queued native EOF can
@@ -48,17 +70,20 @@ export class FramePump {
 
   async play(source: PlaybackFile, configure: () => Promise<void>) {
     await this.detach();
-    const audio = await input(source.path, source.offset * 192_000);
-    try { await configure(); }
-    catch (error) { await audio.file.close(); throw error; }
-    const track = this.current = { generation: source.generation, audio, paused: false };
-    audio.due = performance.now();
+    const audio = await audioInput(source);
+    let initial: Buffer;
+    try {
+      initial = await audio.read();
+      if (!initial.length) throw new Error('FFmpeg returned no audio frames.');
+      await configure();
+    } catch (error) { await audio.close(); throw error; }
+    const track = this.current = { generation: source.generation, audio, initial, due: performance.now(), paused: false };
     this.schedule(track);
   }
 
   private schedule(track: Track) {
     if (this.current !== track || track.paused) return;
-    const due = track.audio.due;
+    const due = track.due;
     track.timer = setTimeout(() => {
       track.step = this.tick(track).then(done => {
         if (done) void this.finish(track, false);
@@ -69,24 +94,23 @@ export class FramePump {
 
   private async tick(track: Track) {
     if (this.current !== track || track.paused) return false;
-    const now = performance.now(), source = track.audio;
-    if (now < source.due) return false;
-    if (source.pos >= source.bytes) return true;
-    const size = Math.min(source.frame.length, source.bytes - source.pos);
-    let read = 0;
-    while (read < size) {
-      const result = await source.file.read(source.frame, read, size - read, source.pos + read);
-      if (!result.bytesRead) throw new Error('Capture file ended unexpectedly.');
-      read += result.bytesRead;
-    }
-    if (this.current !== track || track.paused) return false;
-    for (let i = 0; i < audioBytes; i++) this.nativeBytes[i] = i < size ? source.frame[i]! : 0;
+    const now = performance.now();
+    if (now < track.due) return false;
+    const frame = track.initial ?? await track.audio.read();
+    track.initial = undefined;
+    if (this.current !== track) return false;
+    if (track.paused) { track.initial = frame; return false; }
+    if (!frame.length) return true;
+    if (frame.length % 4) throw new Error('Invalid PCM frame.');
+    for (let i = 0; i < audioBytes; i++) this.nativeBytes[i] = i < frame.length ? frame[i]! : 0;
     await this.engine.sendExternalFrame(this.key, this.mic, this.nativeBytes as unknown as Buffer, frameData());
-    source.pos += read;
-    // Preserve the audio cadence, skipping time rather than bursting if the
-    // worker was stalled for more than one full frame.
-    source.due = Math.max(source.due + audioPeriod, now);
+    track.due = Math.max(track.due + audioPeriod, now);
     return false;
+  }
+
+  fail(generation: number) {
+    const track = this.current;
+    if (track?.generation === generation) void this.finish(track, true);
   }
 
   private async finish(track: Track, failed: boolean) {
@@ -107,7 +131,7 @@ export class FramePump {
     const track = this.current;
     if (!track?.paused) return false;
     track.paused = false;
-    track.audio.due = performance.now();
+    track.due = performance.now();
     this.schedule(track);
     return true;
   }
@@ -117,7 +141,8 @@ export class FramePump {
     if (!track) return;
     this.current = undefined;
     clearTimeout(track.timer);
+    track.audio.stop?.();
     await track.step;
-    await track.audio.file.close().catch(() => {});
+    await track.audio.close().catch(() => {});
   }
 }
