@@ -42,7 +42,7 @@ import { browseCard, info, playerCard as renderPlayerCard, playerTiming, searchC
 import { homeCard, helpForInput, menuCard, statusCard, type MenuContext } from '../ui/menus.js';
 import { MenuSessions } from '../modules/menu/sessions.js';
 
-import { playbackTrace, reportDiagnostic, reportPlaybackFailure } from '../modules/pampa/diagnostics/runtime-logs.js';
+import { beginCommandTrace, markCommandTrace, playbackTrace, reportDiagnostic, reportPlaybackFailure } from '../modules/pampa/diagnostics/runtime-logs.js';
 import { installPampa, pampaCommands } from '../modules/pampa/install.js';
 
 process.umask(0o077);
@@ -115,7 +115,11 @@ const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, ori
     return bounded(strict || group(m.chat) ? renderPlayerUi(markup, emit, artwork, emoji) :
       render(markup, emit, text => tg.sendText(peer, text, options(replyTo)), artwork, emoji), 18000);
   }, group(m.chat) || strict ? replyAnchors.recent(m.chat.id, scope, [m.id, ...(original ? [original] : [])]) :
-    replyAnchors.before(m.chat.id, scope, m.id));
+    replyAnchors.before(m.chat.id, scope, m.id)).catch((error: unknown) => {
+      markCommandTrace(m.raw, 'reply-failed', error);
+      throw error;
+    });
+  markCommandTrace(m.raw, 'reply-sent');
   replyAnchors.add(m.chat.id, scope, result.sent.id);
   checkRichReceipt(result.sent, markup, group(m.chat));
   return result;
@@ -150,11 +154,6 @@ const commandReply = (m: Message) => {
       if (result.sent.chat.id !== m.chat.id || result.replyTo !== anchor.original || actualReply?.origin !== 'same_chat' ||
           actualReply.id !== anchor.original) keepCommand = true;
       confirmed = result.sent.id;
-      if (group(m.chat)) {
-        const word = readBotCommand(m.text, botHandles);
-        if (word?.word === 'ping') reportDiagnostic(word.addressed ? 'group-ping-addressed-reply' : 'group-ping-bare-reply');
-        else if (word?.word === 'play') reportDiagnostic(word.addressed ? 'group-play-addressed-reply' : 'group-play-bare-reply');
-      }
       return result.sent;
     },
     finish: () => !keepCommand ? cleanHandledCommand(anchor.command, confirmed,
@@ -404,11 +403,9 @@ dispatcher.onNewMessage(message => {
   replyAnchors.remember(message);
   if (!message.isOutgoing && !message.isService && group(message.chat)) {
     const parsed = readBotCommand(message.text, botHandles);
-    if (parsed && (canonicalMusicCommand(parsed.word) || groupToolCommands.has(parsed.word))) {
-      if (parsed.word === 'ping') reportDiagnostic(parsed.addressed ? 'group-ping-addressed' : 'group-ping-bare');
-      else if (parsed.word === 'play') reportDiagnostic(parsed.addressed ? 'group-play-addressed' : 'group-play-bare');
-      else reportDiagnostic(parsed.addressed ? 'group-command-addressed' : 'group-command-bare');
-    }
+    if (parsed && (canonicalMusicCommand(parsed.word) || groupToolCommands.has(parsed.word) ||
+        ['logger', 'update', 'updatestatus', 'test'].includes(parsed.word)))
+      beginCommandTrace(message.raw, parsed.word, parsed.addressed, !!parsed.args);
   }
 }, -4);
 
@@ -623,13 +620,20 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
   try {
     const note = await reply(info('Working on your request',
       name === 'search' ? 'Searching for matching tracks…' : 'Checking the requested source…', emoji), undefined, true);
-    const show = (markup: string) => editPanel(chat.id, chat.inputPeer, note.id, markup);
+    const show = (markup: string) => editPanel(chat.id, chat.inputPeer, note.id, markup).then(sent => {
+      markCommandTrace(m.raw, 'reply-edited');
+      return sent;
+    }, error => {
+      markCommandTrace(m.raw, 'edit-failed', error);
+      throw error;
+    });
     let result: Awaited<ReturnType<Media['candidates']>>;
     try {
       result = name === 'playlist' ? { tracks: await media.playlist(args), playlist: true } :
         !args ? { tracks: [await telegramTrack(tg, m)] } :
           name === 'play' ? await media.playRequest(args) : await media.candidates(args);
     } catch (error) {
+      markCommandTrace(m.raw, 'playback-failed');
       const problem = error instanceof Error ? error.message : '';
       const detail = /^(?:Use |Give |Reply to |Protected audio|Media API|Local YouTube:|Spotify did not|Apple Music did not|SoundCloud did not|JioSaavn did not|Resso did not)/.test(problem)
         ? problem : 'This source could not be read. Try a song name or a supported audio file.';
@@ -644,6 +648,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     const tracks: Track[] = name === 'vplay' ? result.tracks.flatMap(t =>
       t.source === 'api' && t.seconds && t.seconds <= 180 ? [{ ...t, video: true }] : []) : result.tracks;
     if (!tracks.length) {
+      markCommandTrace(m.raw, 'playback-failed');
       reportPlaybackFailure({ trace, cause: 'source-failed', media: { stage: 'match', reason: 'no-match' } });
       const detail = name === 'vplay' ? 'Try a YouTube video up to three minutes long.' : 'Try a different song or playlist.';
       await show(info('No tracks found', detail + ' · Ref: ' + trace.reference, emoji)); return;
@@ -666,7 +671,8 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
       let v: PlayView;
       try { v = await add(chat.id, actor, result.playlist ? tracks : tracks.slice(0, 1), logThisPlay, trace); }
       catch (error) {
-        await editPanel(chat.id, chat.inputPeer, loading.id, info('Playback unavailable', (error instanceof Error ? error.message : 'Try again.') +
+        markCommandTrace(m.raw, 'playback-failed');
+        await show(info('Playback unavailable', (error instanceof Error ? error.message : 'Try again.') +
           ' · Ref: ' + trace.reference, emoji))
           .catch(() => console.warn('Playback failure card could not be edited.'));
         return;
@@ -689,7 +695,8 @@ dispatcher.onNewMessage(m => {
   if (m.isOutgoing || m.isService || input?.word !== 'logger' ||
       m.chat.type === 'chat' && m.chat.chatType === 'channel') return;
   const scope = ownerScope(m);
-  if (!scope || scope.userId !== cfg.ownerId) return;
+  if (!scope || scope.userId !== cfg.ownerId) { markCommandTrace(m.raw, 'owner-only'); return; }
+  markCommandTrace(m.raw, 'owner');
   void playbackLogger.command({ chatId: m.chat.id, actorId: scope.userId }, input.args,
     async markup => (await send(m, markup)).id).catch(() => console.warn('Playback logger control failed.'));
   return PropagationAction.Stop;
@@ -699,7 +706,8 @@ dispatcher.onNewMessage(m => {
   if (m.isOutgoing || m.isService || !input || !['update', 'updatestatus'].includes(input.word) ||
       m.chat.type === 'chat' && m.chat.chatType === 'channel') return;
   const scope = ownerScope(m);
-  if (!updater.isOwner(scope)) return;
+  if (!updater.isOwner(scope)) { markCommandTrace(m.raw, 'owner-only'); return; }
+  markCommandTrace(m.raw, 'owner');
   const args = input.args;
   void (async () => {
     if (input.word === 'updatestatus') {
@@ -724,7 +732,10 @@ dispatcher.onNewMessage(m => {
 }, -3);
 let sendingTestReport = false;
 dispatcher.onNewMessage(m => {
-  if (!testReportRequest(m, cfg.ownerId, botHandles)) return;
+  if (!testReportRequest(m, cfg.ownerId, botHandles)) {
+    if (readBotCommand(m.text, botHandles)?.word === 'test') markCommandTrace(m.raw, 'owner-only');
+    return;
+  }
   if (!sendingTestReport) {
     sendingTestReport = true;
     void (async () => {
@@ -750,15 +761,20 @@ dispatcher.onNewMessage(m => {
   const chat = m.chat;
   const actor = chat.type === 'chat' && chat.chatType === 'channel' ? undefined : m.sender;
   const inGroup = group(chat);
-  if (inGroup && (parsed.name === 'play' || parsed.name === 'ping')) reportDiagnostic('music-group-command');
+  if (inGroup) markCommandTrace(m.raw, 'music');
   if (inGroup && actor?.type === 'chat' && actor.id === chat.id && parsed.name !== 'status') {
+    markCommandTrace(m.raw, 'sender-blocked');
     reportDiagnostic('music-anonymous-sender');
     void send(m, info('Send as yourself', 'Switch from the group identity to your personal account, then try the command again.', emoji))
       .catch(recordCommandDeliveryFailure);
     return;
   }
   const scope = commandContext(chat, actor);
-  if (!scope || (parsed.name === 'status' && !mayReadPrivateStatus(chat, actor, cfg.ownerId))) return;
+  if (!scope) { markCommandTrace(m.raw, 'sender-blocked'); return; }
+  if (parsed.name === 'status' && !mayReadPrivateStatus(chat, actor, cfg.ownerId)) {
+    markCommandTrace(m.raw, 'owner-only');
+    return;
+  }
   const quiet = () => console.warn('A command response could not be delivered.');
   if (scope === 'channel') {
     const ctx: MenuContext = { assistantOnline: !!authorized, mediaConfigured: false, owner: false, inGroup: false };
@@ -796,7 +812,7 @@ dispatcher.onNewMessage(m => {
   const leftAt = absent.get(chat.id);
   if (leftAt !== undefined) {
     if (!chat.isMember || m.date.getTime() <= leftAt) {
-      reportDiagnostic('group-command-membership');
+      markCommandTrace(m.raw, 'membership-blocked');
       return;
     }
     absent.delete(chat.id);
@@ -806,6 +822,7 @@ dispatcher.onNewMessage(m => {
   void handle(m, chat, actor, parsed.name, parsed.args, response.reply).then(response.finish).catch((error: unknown) => {
     // The send may already have reached Telegram. Don't post another card.
     if (error instanceof CommandDeliveryError) return;
+    markCommandTrace(m.raw, 'handler-failed', error);
     reportDiagnostic('music-command-failed');
     return send(m, info('Request not completed', 'Check /now before retrying.', emoji)).catch(recordCommandDeliveryFailure);
   });
@@ -972,7 +989,12 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
   } catch { await edit(info('Control not completed', 'Use /now to check the current stream.', emoji)).catch(() => {}); }
   finally { busy.delete(chat.id); }
 })().catch(() => console.warn('A playback button could not be processed.')); });
-dispatcher.onError(() => { reportDiagnostic('dispatcher'); console.error('A Telegram update could not be processed.'); return true; });
+dispatcher.onError((error, update) => {
+  if (update.name === 'new_message') markCommandTrace(update.data.raw, 'handler-failed', error);
+  reportDiagnostic('dispatcher');
+  console.error('A Telegram update could not be processed.');
+  return true;
+});
 let mediaSetupTimer: ReturnType<typeof setInterval> | undefined;
 if (revision && authorized) {
   // Acknowledge this exact process only after bot/assistant authorization

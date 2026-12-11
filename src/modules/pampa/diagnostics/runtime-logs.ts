@@ -49,6 +49,34 @@ export function playbackTrace(command: PlaybackTrace['command'], source: Playbac
 type PlaybackFailure = { cause?: keyof typeof playbackFailureReasons; media?: MediaDiagnostic; reference?: string;
   trace?: PlaybackTrace; startedMs?: number };
 type Entry = { time: number; text: string; section?: 'playback' };
+const commandSteps = {
+  received: 'MTProto command received', music: 'Music handler', tools: 'Group Tools handler', owner: 'Owner handler',
+  'fsub-blocked': 'Blocked by channel membership rule', 'membership-blocked': 'Blocked by stale update or bot membership',
+  'sender-blocked': 'Sender not eligible', 'owner-only': 'Owner-only command', 'update-blocked': 'Update pending',
+  'reply-sent': 'Telegram confirmed a reply', 'reply-edited': 'Telegram confirmed a result edit',
+  'reply-failed': 'Reply not confirmed', 'edit-failed': 'Result edit not confirmed',
+  'handler-failed': 'Handler failed', 'playback-failed': 'Playback failed; see PLAYBACK FAILURES',
+} as const;
+type CommandStep = keyof typeof commandSteps;
+const knownRpc = new Set(['CHAT_WRITE_FORBIDDEN', 'CHAT_ADMIN_REQUIRED', 'USER_BANNED_IN_CHANNEL', 'CHANNEL_PRIVATE',
+  'PEER_ID_INVALID', 'MESSAGE_ID_INVALID', 'MSG_ID_INVALID', 'REPLY_MESSAGE_ID_INVALID', 'REPLY_TO_INVALID',
+  'TOPIC_CLOSED', 'TOPIC_DELETED', 'MESSAGE_NOT_MODIFIED', 'MESSAGE_EDIT_TIME_EXPIRED', 'BUTTON_TYPE_INVALID',
+  'ENTITY_BOUNDS_INVALID', 'SEND_AS_PEER_INVALID', 'RICH_MESSAGE_INVALID', 'BOT_METHOD_INVALID',
+  'CUSTOM_EMOJI_INVALID', 'CUSTOM_EMOJI_NOT_ALLOWED', 'RICH_MESSAGE_CUSTOM_EMOJI_INVALID', 'RICH_MESSAGE_UNSUPPORTED',
+  'RICH_MESSAGE_FORMAT_INVALID', 'PREMIUM_ACCOUNT_REQUIRED']);
+const timedRpc = /^(?:FLOOD_(?:PREMIUM_)?WAIT|SLOWMODE_WAIT)(?:_\d{1,8})?$/;
+function safeError(error: unknown) {
+  const code = error && typeof error === 'object' && 'text' in error && typeof error.text === 'string' ? error.text : '';
+  if (knownRpc.has(code) || timedRpc.test(code)) return code;
+  if (error instanceof Error && (error.name === 'TimeoutError' || /^(Operation timed out\.|MTProto (?:request )?timed out)$/i.test(error.message))) return 'Timeout';
+  if (error instanceof Error && error.message === 'No live Telegram reply target remained.') return 'No live reply target';
+  if (error instanceof Error && error.name === 'AbortError') return 'Cancelled or deadline reached';
+  return error === undefined ? '' : 'Unclassified error';
+}
+const commandRef = /^GC-[A-F0-9]{12}$/;
+const commandHeader = /^\/[a-z][a-z0-9_]{0,31} \((?:plain|addressed), (?:with arguments|no arguments)\)$/;
+const commandMax = 150;
+const commandAge = 2 * 86_400_000;
 const maxRows = 50;
 const maxAge = 7 * 86_400_000;
 const known = (name: string): name is Event => Object.hasOwn(labels, name);
@@ -63,6 +91,10 @@ export class RuntimeLogs {
     ) STRICT;
     CREATE TABLE IF NOT EXISTS playback_diagnostics (
       seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, detail TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS group_command_traces (
+      seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, ref TEXT NOT NULL UNIQUE,
+      command TEXT NOT NULL, steps TEXT NOT NULL
     ) STRICT;`);
   }
   close() { this.db.close(); }
@@ -100,6 +132,31 @@ export class RuntimeLogs {
         (SELECT seq FROM playback_diagnostics ORDER BY seq DESC LIMIT ?)`).run(now - maxAge, maxRows);
     } catch { /* Reporting is best effort and independent of Telegram delivery. */ }
   }
+  beginCommand(ref: string, header: string, now = Date.now()) {
+    if (!commandRef.test(ref) || !commandHeader.test(header) || !validTime(now)) return;
+    try {
+      this.db.prepare('INSERT INTO group_command_traces(ts,ref,command,steps) VALUES(?,?,?,?)')
+        .run(now, ref, header, commandSteps.received);
+      this.db.prepare(`DELETE FROM group_command_traces WHERE ts < ? OR seq NOT IN
+        (SELECT seq FROM group_command_traces ORDER BY seq DESC LIMIT ?)`).run(now - commandAge, commandMax);
+    } catch { /* Diagnostics must not break dispatch. */ }
+  }
+  markCommand(ref: string, stage: CommandStep, elapsed: number, error?: unknown) {
+    if (!commandRef.test(ref) || !Object.hasOwn(commandSteps, stage) || stage === 'received' ||
+        !Number.isFinite(elapsed) || elapsed < 0 || elapsed > 600_000) return;
+    const safe = safeError(error);
+    const line = '\n+' + Math.round(elapsed) + ' ms: ' + commandSteps[stage] + (safe ? ' (' + safe + ')' : '');
+    try {
+      this.db.prepare(`UPDATE group_command_traces SET steps = steps || ? WHERE ref = ? AND length(steps) + length(?) <= 1000 AND instr(steps, ?) = 0`)
+        .run(line, ref, line, ': ' + commandSteps[stage]);
+    } catch { /* Diagnostics must not break dispatch. */ }
+  }
+  retainedCommands(now = Date.now()): Entry[] {
+    const rows = this.db.prepare('SELECT ts AS time, ref, command, steps FROM group_command_traces WHERE ts >= ? ORDER BY seq DESC LIMIT ?')
+      .all(now - commandAge, commandMax) as { time: number; ref: string; command: string; steps: string }[];
+    return rows.filter(row => validTime(row.time) && commandRef.test(row.ref) && commandHeader.test(row.command) && row.steps.length <= 1000)
+      .map(row => ({ time: row.time, text: row.command + ' · ' + row.ref + '\n' + row.steps }));
+  }
   retainedPlayback(now = Date.now()): Entry[] {
     const rows = this.db.prepare('SELECT ts AS time,detail FROM playback_diagnostics WHERE ts >= ? ORDER BY seq DESC LIMIT ?')
       .all(now - maxAge, maxRows) as { time: number; detail: string }[];
@@ -117,6 +174,17 @@ export class RuntimeLogs {
 let sink: RuntimeLogs | undefined;
 export function setRuntimeLogSink(logs?: RuntimeLogs) { sink = logs; }
 export function reportDiagnostic(event: Event) { sink?.write(event); }
+const commandContexts = new WeakMap<object, { ref: string; started: number }>();
+export function beginCommandTrace(raw: object, word: string, addressed: boolean, hasArgs: boolean) {
+  if (!sink || commandContexts.has(raw)) return;
+  const ref = 'GC-' + randomBytes(6).toString('hex').toUpperCase();
+  commandContexts.set(raw, { ref, started: performance.now() });
+  sink.beginCommand(ref, '/' + word + ' (' + (addressed ? 'addressed' : 'plain') + ', ' + (hasArgs ? 'with arguments' : 'no arguments') + ')');
+}
+export function markCommandTrace(raw: object, stage: CommandStep, error?: unknown) {
+  const entry = commandContexts.get(raw);
+  if (entry) sink?.markCommand(entry.ref, stage, performance.now() - entry.started, error);
+}
 export function reportPlaybackFailure(failure: PlaybackFailure) { sink?.writePlaybackFailure(failure); }
 
 export function diagnosticRequest(arg: string): 'file' | number | undefined {
@@ -139,9 +207,11 @@ export function diagnosticsView(entries: readonly Entry[], status: 'ok' | 'usage
     lines: ['Use /logs file for the full retained diagnostics report.'] };
 }
 
-export function diagnosticsFile(entries: readonly Entry[], updaterStatus: string, now = Date.now()): Buffer {
+export function diagnosticsFile(entries: readonly Entry[], updaterStatus: string, now = Date.now(), commands: readonly Entry[] = []): Buffer {
   const playback = entries.filter(entry => entry.section === 'playback');
-  const other = entries.filter(entry => entry.section !== 'playback');
+  const runtime = entries.filter(entry => entry.section !== 'playback');
+  const routine = runtime.filter(row => row.text === labels.ready || row.text === labels['update-request']);
+  const other = runtime.filter(row => !routine.includes(row));
   const lines = (values: readonly Entry[]) => values.map(row => `${formatIst(row.time)}  ${row.text}`);
   return Buffer.from([
     'Bot diagnostic report',
@@ -155,8 +225,16 @@ export function diagnosticsFile(entries: readonly Entry[], updaterStatus: string
       return [String(index + 1) + '. ' + formatIst(row.time) + '  ' + headline,
         ...details.map(detail => '   ' + detail)].join('\n');
     }).join('\n\n').split('\n') : ['No retained playback failures.']),
+    '', 'GROUP COMMAND TRACE (newest first, IST · up to 150, last 2 days)',
+    'Only commands received by this process appear here. No arguments, usernames or chat IDs are recorded.',
+    ...(commands.length ? commands.map((row, i) => {
+      const [headline, ...steps] = row.text.split('\n');
+      return [String(i + 1) + '. ' + formatIst(row.time) + '  ' + headline, ...steps.map(step => '   ' + step)].join('\n');
+    }).join('\n\n').split('\n') : ['No retained group command traces.']),
     '', 'OTHER EVENTS (newest first, IST)',
     ...(other.length ? lines(other) : ['No other retained events.']),
+    '', 'RECENT STARTUPS AND UPDATES (IST)',
+    ...(routine.length ? lines(routine.slice(0, 8)) : ['No recent startups or updates.']),
     '',
   ].join('\n'), 'utf8');
 }

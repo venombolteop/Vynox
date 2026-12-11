@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { Dispatcher } from '@mtcute/dispatcher';
 import { PeersIndex } from '@mtcute/core';
 import { installPampa, pampaCommands } from '../dist/modules/pampa/install.js';
+import { RuntimeLogs, beginCommandTrace } from '../dist/modules/pampa/diagnostics/runtime-logs.js';
 import { botCommandHandles, readBotCommand } from '../dist/bot/command-input.js';
 import { commandNames, musicAliases, parseCommand } from '../dist/modules/music/access.js';
 
@@ -54,6 +55,10 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks across d
     commandArt: { take() { return art; } },
     emojiCatalog: {'📚': {ids:['6321228382583397177']}}, updateStatus: async () => 'Not configured.' });
   t.after(() => pampa.stop());
+  dispatcher.onNewMessage(message => {
+    const cmd = readBotCommand(message.text, ['TestBot', 'SecondBotHandle']);
+    if (cmd?.word === 'grouphelp' && message.chat.type === 'chat') beginCommandTrace(message.raw, cmd.word, cmd.addressed, !!cmd.args);
+  }, -4);
   dispatcher.onNewMessage(message => {
     const parsed = parseCommand(message.text, ['TestBot', 'SecondBotHandle']);
     if (parsed) events.push(parsed.name);
@@ -132,6 +137,14 @@ test('one mtcute dispatcher routes music, Pampa commands, and callbacks across d
   assert.equal(pampa.occupied(), false);
   assert.equal(standaloneMessages, 0);
   assert.equal(deletedMessages, 0);
+  const store = new RuntimeLogs(join(stateDir, 'bot-999-community', 'bot-diagnostics.sqlite'));
+  try {
+    const traces = store.retainedCommands();
+    assert.ok(traces.some(({text}) => /grouphelp \(addressed, with arguments\)/.test(text) &&
+      text.includes('Group Tools handler') && text.includes('Telegram confirmed a reply')));
+    assert.ok(traces.some(({text}) => /grouphelp \(plain, no arguments\)/.test(text)));
+    assert.ok(traces.every(({text}) => !text.includes('SecondBotHandle') && !text.includes(' ban')));
+  } finally { store.close(); }
   assert.ok((await readdir(join(stateDir,'bot-999-community'))).includes('group-state.sqlite'));
 });
 

@@ -20,7 +20,7 @@ import { deliverReply, editInPlace, mayReplaceEdit } from './ui/anchored-card.js
 import { photoUploader, RichBanners } from './ui/banner.js';
 import { ImageDeadline, ImageTimeout } from './ui/image-deadline.js';
 import { canReadPackLogs } from './stickers/pack-logs.js';
-import { diagnosticEntries, diagnosticRequest, diagnosticsFile, diagnosticsView, reportDiagnostic,
+import { diagnosticEntries, diagnosticRequest, diagnosticsFile, diagnosticsView, markCommandTrace, reportDiagnostic,
   RuntimeLogs, setRuntimeLogSink } from './diagnostics/runtime-logs.js';
 import { deliverFilterMedia } from './community/filter-delivery.js';
 import { profileCommand } from './profiles/profile.js';
@@ -214,7 +214,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
     if (message.isOutgoing || chat.type !== 'chat' || chatMode(chat) !== 'group' || !supportsChat(chat)) return;
     const gate = await guardSubscription({ tg, state, chat, message, publish: publishProtection });
     if (!gate.delete) return;
-    if (readBotCommand(message.text, handles)) reportDiagnostic('group-command-fsub');
+    markCommandTrace(message.raw, 'fsub-blocked');
     const deleted = await bounded(tg.deleteMessagesById(chat.id, [message.id]), 4500).then(() => true, () => false);
     if (deleted) void gate.afterDelete?.().catch(() => {});
     return PropagationAction.Stop;
@@ -232,40 +232,48 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
     const anchorScope = replyScope(message);
     const target = { ...commandTarget(mode, message.id, anchorScope), anchorScope };
     const { args: arg, word: cmd } = input;
-    if (group) reportDiagnostic('group-command-tools-handler');
+    markCommandTrace(message.raw, 'tools');
+    const respond: typeof sendCard = (...params) => sendCard(...params).then(sent => {
+      markCommandTrace(message.raw, 'reply-sent');
+      return sent;
+    }, error => {
+      markCommandTrace(message.raw, 'reply-failed', error);
+      throw error;
+    });
     if (cmd === 'grouphelp') {
-      await sendCard(chat.id, chat.inputPeer, helpQueryView(arg), target);
+      await respond(chat.id, chat.inputPeer, helpQueryView(arg), target);
       return;
     }
     active++;
     try {
       if (cmd !== 'logs' && await updating()) {
-        await sendCard(chat.id, chat.inputPeer, { title: 'Update pending', iconEmoji: '⏳',
+        markCommandTrace(message.raw, 'update-blocked');
+        await respond(chat.id, chat.inputPeer, { title: 'Update pending', iconEmoji: '⏳',
           lines: ['Try this group command again after the update.'] }, target);
         return;
       }
       if (cmd === 'logs') {
         const sender = message.sender;
         if (!canReadPackLogs(mode, chat.id, sender, userId =>
-          userId === owner)) return;
+          userId === owner)) { markCommandTrace(message.raw, 'owner-only'); return; }
         const request = diagnosticRequest(arg);
         let entries;
         try { entries = diagnosticEntries(runtimeLogs?.retained() ?? [], stickerPacks.logs.retained(), runtimeLogs?.retainedPlayback() ?? []); }
         catch {
-          await sendCard(chat.id, chat.inputPeer, diagnosticsView([], 'unavailable'), target);
+          await respond(chat.id, chat.inputPeer, diagnosticsView([], 'unavailable'), target);
           return;
         }
         if (request === 'file') {
           const updater = await updateStatus()
             .catch(() => 'Could not read local updater status.');
           const filename = 'bot-diagnostics.txt';
-          const file = diagnosticsFile(entries, updater);
+          const file = diagnosticsFile(entries, updater, Date.now(), runtimeLogs?.retainedCommands() ?? []);
           await deliverReply(target, reply => tg.sendMedia(chat.inputPeer, { type: 'document', file,
             fileName: filename, fileMime: 'text/plain' }, { ...reply, silent: true }));
         } else {
           const view = request === undefined ? diagnosticsView([], 'usage') :
             diagnosticsView(entries.slice(0, request), runtimeLogs ? 'ok' : entries.length ? 'ok' : 'unavailable');
-          await sendCard(chat.id, chat.inputPeer, view, target);
+          await respond(chat.id, chat.inputPeer, view, target);
         }
         return;
       }
@@ -275,7 +283,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
       const protect = protectionCommands.find(value => value === cmd) as ProtectionCommand | undefined;
       const karma = karmaCommands.find(value => value === cmd) as KarmaCommand | undefined;
       const coupleCmd = coupleCommands.find(value => value === cmd) as CoupleCommand | undefined;
-      const send = (view: View, imageDeadline?: ImageDeadline) => sendCard(chat.id, chat.inputPeer, view, target,
+      const send = (view: View, imageDeadline?: ImageDeadline) => respond(chat.id, chat.inputPeer, view, target,
         { imageDeadline });
       if (stickerCommands.includes(cmd as StickerCommand)) {
         const result = await stickerToolkit.command(tg, message, cmd as StickerCommand, arg, self?.username ?? undefined);
@@ -290,7 +298,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
           }
         } else if (result.view) {
           try {
-            const sent = await sendCard(chat.id, chat.inputPeer, result.view, target, { silent: true });
+            const sent = await respond(chat.id, chat.inputPeer, result.view, target, { silent: true });
             if (result.token) stickerToolkit.bind(result.token, sent.id);
           } catch (error) {
             if (result.token) stickerToolkit.cancel(result.token);
@@ -309,7 +317,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
           const view = await moderate(tg, state, Number(botId), chat, message, mod, arg, moderationUndo);
           if (!view.buttons?.[0]?.[0]?.callback?.startsWith(MOD_UNDO_PREFIX)) { await send(view); return; }
           let displayed = view;
-          const sent = await sendCard(chat.id, chat.inputPeer, view, target,
+          const sent = await respond(chat.id, chat.inputPeer, view, target,
             { onPrepared: (prepared) => { displayed = prepared; } });
           moderationUndo.bind(chat.id, sent.id, displayed);
           return;
@@ -335,7 +343,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         if (cmd === 'moment') {
           const { view, token } = await moments.request(tg, chat, message, arg);
           try {
-            const sent = await sendCard(chat.id, chat.inputPeer, view, target, { silent: true });
+            const sent = await respond(chat.id, chat.inputPeer, view, target, { silent: true });
             if (token) moments.bind(token, sent.id);
           } catch (error) {
             if (token) moments.cancel(token);

@@ -95,3 +95,27 @@ test('owner report shows numbered, separately referenced failures with the platf
     assert.doesNotMatch(report, /PRIVATE RESPONSE/);
   } finally { logs.close(); }
 });
+
+test('group command trace retains distinct same-second attempts and sanitizes Telegram errors', () => {
+  const logs = new RuntimeLogs(':memory:');
+  const now = Date.UTC(2026, 11, 11, 7, 30);
+  try {
+    logs.beginCommand('GC-ABCDEFAAAA01', '/play (plain, with arguments)', now);
+    logs.markCommand('GC-ABCDEFAAAA01', 'music', 5);
+    logs.markCommand('GC-ABCDEFAAAA01', 'reply-failed', 24, { text: 'CHAT_WRITE_FORBIDDEN', message: 'secret-token' });
+    logs.beginCommand('GC-ABCDEFAAAA02', '/play (addressed, with arguments)', now);
+    logs.markCommand('GC-ABCDEFAAAA02', 'music', 9);
+    logs.markCommand('GC-ABCDEFAAAA02', 'reply-sent', 53);
+    logs.markCommand('GC-ABCDEFAAAA02', 'edit-failed', 63, { text: 'secret-rpc-body' });
+    logs.beginCommand('GC-ABCDEFAAAA03', '/ping (plain, no arguments)', now - 3 * 86_400_000);
+    logs.beginCommand('GC-ABCDEFAAAA04', '/play DO NOT STORE ARGUMENTS', now);
+    const report = diagnosticsFile([], 'Ready', now, logs.retainedCommands(now)).toString();
+    assert.match(report, /13:00:00 IST  \/play \(addressed, with arguments\) · GC-ABCDEFAAAA02/);
+    assert.match(report, /\+53 ms: Telegram confirmed a reply\n   \+63 ms: Result edit not confirmed \(Unclassified error\)/);
+    assert.match(report, /\/play \(plain, with arguments\) · GC-ABCDEFAAAA01/);
+    assert.match(report, /\+24 ms: Reply not confirmed \(CHAT_WRITE_FORBIDDEN\)/);
+    assert.doesNotMatch(report, /secret-token|secret-rpc-body|GC-ABCDEFAAAA0[34]|DO NOT STORE/);
+    for (let i = 0; i < 160; i++) logs.beginCommand('GC-' + i.toString(16).toUpperCase().padStart(12, '0'), '/ping (plain, no arguments)', now);
+    assert.equal(logs.retainedCommands(now).length, 150);
+  } finally { logs.close(); }
+});
