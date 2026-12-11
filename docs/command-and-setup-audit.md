@@ -124,6 +124,9 @@ separately. Repeat with a seven-second Blindbeat preview and a short video.
   failed tracks stop the advance and keep the interrupted track and rest of
   the queue for recovery. A rejected or unconfirmed call join is not retried
   by the queue, and a known inaccessible source is not retried.
+- An explicit Telegram join FLOOD_WAIT (up to 60 seconds) waits for the full
+  account cooldown and retries once in the original call without downloading
+  again. Longer or repeated waits are reported; ambiguous joins are not retried.
 - During preparation, `/skip` cancels only the captured run and advances the
   queue; `/pause` and `/resume` report that playback is still starting.
 - The assistant retries boot authorization with backoff capped at five

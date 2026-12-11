@@ -16,7 +16,7 @@ export type RoomEvent = {
   media?: MediaDiagnostic; timings?: Readonly<Partial<Record<VoicePhase, number>>>;
   previousPosition?: number; cleared?: number; votes?: number; loop?: Loop;
   cause?: 'slots-full' | 'start-failed' | 'voice-interrupted' | 'source-failed' |
-    'call-not-available' | 'call-connection-failed' | 'call-join-unconfirmed' | 'call-answer-missing' |
+    'call-not-available' | 'call-connection-failed' | 'call-rate-limited' | 'call-join-unconfirmed' | 'call-answer-missing' |
     'call-native-failed' | 'call-muted' | 'call-retry-exhausted' | 'media-prepare-failed';
 };
 type RoomObserver = (event: RoomEvent) => void;

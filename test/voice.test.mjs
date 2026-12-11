@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { tl } from '@mtcute/node';
 import assert from 'node:assert/strict';
 import { ConnectionKind, ConnectionState, MediaSource, StreamDevice, StreamType } from 'ntgcalls';
 import { sourceId, TelegramVoice } from '../dist/voice/telegram.js';
@@ -101,6 +102,8 @@ function retryFixture({ outcomes, leaveFails = false, replacement = false }) {
       assert.equal(req.call.id, call.id);
       events.push(['join', JSON.parse(req.params.data).ssrc]);
       const result = outcomes[joins++];
+      if (typeof result === 'string' && /^FLOOD_WAIT_\d+$/.test(result))
+        throw tl.RpcError.fromTl({ errorCode: 420, errorMessage: result });
       if (result === 'duplicate') throw { text: 'GROUPCALL_SSRC_DUPLICATE_MUCH' };
       if (result === 'denied') throw { text: 'CHAT_ADMIN_REQUIRED' };
       if (result === 'muted') return { _: 'updates', updates: [{ _: 'updateGroupCallParticipants',
@@ -225,4 +228,40 @@ test('a confirmed idle voice chat returns without scanning dialogs or preparing 
   assert.deepEqual(seen, [chat]);
   assert.equal(timings[0][0], 'call-lookup');
   assert.ok(timings[0][1] >= 0);
+});
+
+
+test('FLOOD_WAIT_3 is a confirmed rejection; waits three seconds then rejoins once without downloading again', async () => {
+  const { voice, events } = retryFixture({ outcomes: ['FLOOD_WAIT_3', 'ok'] });
+  const started = performance.now();
+  assert.equal(await voice.start(chat, track, () => {}), 9);
+  assert.ok(performance.now() - started >= 3000);
+  assert.deepEqual(events, ['prepare', ['join', 1], ['stop', 1], ['join', 2]]);
+  await voice.stop(chat);
+});
+
+test('flood retry is cancellable and cannot join a replacement call', async () => {
+  const controller = new AbortController();
+  const cancelled = retryFixture({ outcomes: ['FLOOD_WAIT_3', 'ok'] });
+  const cancelAt = setTimeout(() => controller.abort(), 50);
+  try {
+    await assert.rejects(cancelled.voice.start(chat, track, () => {}, 0, undefined, controller.signal), { name: 'AbortError' });
+    assert.deepEqual(cancelled.events, ['prepare', ['join', 1], ['stop', 1], 'dispose']);
+  } finally { clearTimeout(cancelAt); }
+  const replaced = retryFixture({ outcomes: ['FLOOD_WAIT_1', 'ok'], replacement: true });
+  await assert.rejects(replaced.voice.start(chat, track, () => {}), { reason: 'call-not-available' });
+  assert.deepEqual(replaced.events, ['prepare', ['join', 1], ['stop', 1], 'dispose']);
+});
+
+test('a second or long flood wait reports rate-limit and does not trigger another join', async () => {
+  for (const [outcomes, count] of [[['FLOOD_WAIT_1','FLOOD_WAIT_3','ok'],2],[['FLOOD_WAIT_120','ok'],1]]) {
+    const { voice, events } = retryFixture({ outcomes });
+    await assert.rejects(voice.start(chat, track, () => {}), { reason: 'call-rate-limited', message: /Telegram rate-limited/ });
+    assert.equal(events.filter(e => Array.isArray(e) && e[0] === 'join').length, count);
+    assert.ok(events.every(e => e[0] !== 'leave'));
+    if (count === 1) {
+      await assert.rejects(voice.start(chat, track, () => {}), { reason: 'call-rate-limited' });
+      assert.equal(events.filter(e => Array.isArray(e) && e[0] === 'join').length, 1);
+    }
+  }
 });

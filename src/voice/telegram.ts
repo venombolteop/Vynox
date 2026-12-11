@@ -2,6 +2,7 @@ import { inLogChat, log, logFailure } from '../log.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { getMarkedPeerId, type TelegramClient, type tl } from '@mtcute/node';
 import { native, isolatedEngine, type Engine } from './engine.js';
+import { floodWaitMs } from '../bot/flood-wait.js';
 import { bounded } from '../bot/time.js';
 import { decoderSeconds } from '../media/ffmpeg-stream.js';
 import type { Media, Audio } from '../media/provider.js';
@@ -18,13 +19,17 @@ function sameTrack(a: Track, b: Track) {
 }
 const groupLookup = { exactMs: 6_000, dialogMs: 6_000, maxDialogs: 500, maxPeers: 1_024 };
 const rpc = { timeout: 12_000, floodSleepThreshold: 0, maxRetryCount: 0 };
+const maxJoinWaitMs = 60_000;
 const knownRejection = new Set(['GROUPCALL_SSRC_DUPLICATE_MUCH', 'GROUPCALL_INVALID', 'GROUPCALL_FORBIDDEN',
   'JOIN_AS_PEER_INVALID', 'CHAT_ADMIN_REQUIRED', 'CHAT_WRITE_FORBIDDEN', 'DATA_JSON_INVALID', 'PUBLIC_KEY_INVALID']);
 const rpcText = (error: unknown) => error && typeof error === 'object' && 'text' in error ? String(error.text) : '';
 class JoinFailure extends VoiceStartError {
-  constructor(reason: VoiceStartError['reason'], message: string, readonly retryable: boolean, readonly source: number, cause?: unknown) {
+  constructor(reason: VoiceStartError['reason'], message: string, readonly retryable: boolean, readonly source: number, cause?: unknown, readonly floodWaitMs = 0) {
     super(reason, message, cause);
   }
+}
+function joinWaitMessage(ms: number) {
+  return 'Telegram rate-limited the Voice Chat join. Wait ' + Math.max(1, Math.ceil(ms / 1000)) + ' seconds before retrying.';
 }
 export function sourceId(payload: string) {
   const id: unknown = (JSON.parse(payload) as { ssrc?: unknown }).ssrc;
@@ -39,6 +44,20 @@ export class TelegramVoice implements VoicePort {
   private calls = new Map<number, Active>();
   private prefetch = new Map<number, Prepared>();
   private preparingCount = 0;
+  // Telegram limits phone.joinGroupCall on this assistant, not on a single room.
+  private joinNotBefore = 0;
+
+  private async waitForJoin(signal?: AbortSignal) {
+    const deadline = performance.now() + maxJoinWaitMs;
+    for (;;) {
+      signal?.throwIfAborted();
+      const left = Math.ceil(this.joinNotBefore - performance.now());
+      if (left <= 0) return;
+      if (this.joinNotBefore > deadline)
+        throw new VoiceStartError('call-rate-limited', joinWaitMessage(left));
+      await delay(left, undefined, { signal });
+    }
+  }
 
   // At most two speculative audio preparations globally and one retained
   // result per room. Prepared assets have the provider's ordinary caps.
@@ -304,13 +323,14 @@ export class TelegramVoice implements VoicePort {
           if (clip) throw error instanceof PreviewStartError ? error : new PreviewStartError('join', error);
           if (!(error instanceof JoinFailure)) throw error;
           if (!error.retryable || attempt > 0) {
-            if (attempt > 0 && error.retryable) throw new VoiceStartError('call-retry-exhausted',
+            if (attempt > 0 && error.retryable && !error.floodWaitMs) throw new VoiceStartError('call-retry-exhausted',
               'Voice Chat connection failed after an automatic retry. Use /reconnect to try again.', error);
             throw error;
           }
           priorSource = error.source;
           const fresh = await measure('voice-retry', async () => {
-            await delay(450, undefined, { signal: preparation });
+            if (error.floodWaitMs) await this.waitForJoin(preparation);
+            else await delay(450, undefined, { signal: preparation });
             return lookup();
           });
           // Do not jump to a replacement call after the original one ends.
@@ -332,6 +352,7 @@ export class TelegramVoice implements VoicePort {
     let active: Active | undefined;
     let stage: 'native' | 'join' | 'answer' | 'transport' = 'native';
     let duplicate = false;
+    let rejectedWait = 0;
     let transportEnded: string | undefined;
     try {
       const engine = this.openEngine(chat);
@@ -397,6 +418,8 @@ export class TelegramVoice implements VoicePort {
       });
       // Joining does not create or end the group's Voice Chat.
       preparation?.throwIfAborted();
+      await this.waitForJoin(preparation);
+      preparation?.throwIfAborted();
       stage = 'join';
       active.joinAttempted = true;
       const result = await this.assistant.call({
@@ -404,7 +427,9 @@ export class TelegramVoice implements VoicePort {
         params: { _: 'dataJSON', data: payload }, muted: false, videoStopped: !audio.video,
       }, preparation ? { ...rpc, abortSignal: preparation } : rpc).catch((error: unknown) => {
         const code = rpcText(error);
-        if (knownRejection.has(code)) {
+        rejectedWait = floodWaitMs(error);
+        if (rejectedWait) this.joinNotBefore = Math.max(this.joinNotBefore, performance.now() + rejectedWait);
+        if (rejectedWait || knownRejection.has(code)) {
           active!.joinAttempted = false; // Telegram explicitly rejected this join.
           duplicate = code === 'GROUPCALL_SSRC_DUPLICATE_MUCH';
         }
@@ -453,15 +478,16 @@ export class TelegramVoice implements VoicePort {
       preparation?.throwIfAborted();
       logFailure('voice', 'Voice Chat ' + stage + ' failed', error, chat);
       if (error instanceof PreviewStartError || error instanceof VoiceStartError) throw error;
-      const retryable = cleaned && (duplicate || stage === 'native' || stage === 'answer' || stage === 'transport');
-      const reason = stage === 'join' ? (active?.joinAttempted ? 'call-join-unconfirmed' : 'call-connection-failed')
+      const retryable = cleaned && (rejectedWait ? rejectedWait <= maxJoinWaitMs :
+        duplicate || stage === 'native' || stage === 'answer' || stage === 'transport');
+      const reason = rejectedWait ? 'call-rate-limited' : stage === 'join' ? (active?.joinAttempted ? 'call-join-unconfirmed' : 'call-connection-failed')
         : stage === 'answer' ? 'call-answer-missing' : 'call-native-failed';
-      const message = stage === 'join' && active?.joinAttempted
+      const message = rejectedWait ? joinWaitMessage(Math.max(0, this.joinNotBefore - performance.now())) : stage === 'join' && active?.joinAttempted
         ? 'Voice Chat connection failed: Telegram did not confirm the join.'
         : stage === 'join' ? 'Voice Chat connection failed: Telegram rejected the join.'
         : stage === 'answer' ? 'Voice Chat connection failed: no audio connection was returned.'
         : 'Voice Chat connection failed: the voice engine did not become ready.';
-      throw new JoinFailure(reason, message, retryable, active?.source ?? 0, error);
+      throw new JoinFailure(reason, message, retryable, active?.source ?? 0, error, rejectedWait);
     }
   }
   async pause(chat: number) { return await this.calls.get(chat)?.engine.pause(BigInt(chat)) ?? false; }

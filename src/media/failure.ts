@@ -70,6 +70,7 @@ export const playbackFailureReasons = {
   'source-failed': 'Media lookup or source validation failed',
   'slots-full': 'All playback slots were busy',
   'call-not-available': 'Voice chat was unavailable or the assistant could not access it',
+  'call-rate-limited': 'Telegram rate-limited the Voice Chat join',
   'call-connection-failed': 'Telegram rejected the Voice Chat join',
   'call-join-unconfirmed': 'Telegram join was not confirmed; no automatic rejoin',
   'call-answer-missing': 'Telegram did not return an audio connection',
