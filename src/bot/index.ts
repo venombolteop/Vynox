@@ -25,6 +25,7 @@ import { Rooms, type PlayView, type RoomEvent, type Track, type Operation, type 
 import { TelegramVoice } from '../voice/telegram.js';
 import { isAdmin, mayControl, parseCommand, seekSeconds, type MusicCommand } from '../modules/music/access.js';
 import { deployedRevision, markReady, ownerScope, updateCard, Updater } from '../modules/update/controller.js';
+import { readTestReport, testReportRequest } from '../modules/update/test-report.js';
 import { DmStartLogger } from '../modules/logger/dm-start.js';
 import { PlaybackLogger } from '../modules/logger/playback.js';
 import { Settings } from '../modules/settings/store.js';
@@ -680,6 +681,25 @@ dispatcher.onNewMessage(m => {
 }, -3);
 const musicHandles = [me.raw.username, ...(me.raw.usernames ?? []).filter(value => value.active).map(value => value.username)]
   .filter((value): value is string => !!value);
+let sendingTestReport = false;
+dispatcher.onNewMessage(m => {
+  if (!testReportRequest(m, cfg.ownerId, musicHandles)) return;
+  if (!sendingTestReport) {
+    sendingTestReport = true;
+    void (async () => {
+      const file = await readTestReport(revision);
+      if (!file) {
+        await send(m, info('Test report unavailable',
+          'This build has no saved test report. Update to a release built with the new reporter, then send /test again.', emoji));
+        return;
+      }
+      const fileName = 'venommusic-tests' + (revision ? '-' + revision.slice(0, 12) : '') + '.txt';
+      await tg.sendMedia(m.chat.inputPeer, { type: 'document', file, fileName, fileMime: 'text/plain' },
+        { replyTo: m.id, mustReply: true, silent: true, abortSignal: AbortSignal.timeout(15_000) });
+    })().catch(() => console.warn('Test report could not be delivered.')).finally(() => { sendingTestReport = false; });
+  }
+  return PropagationAction.Stop;
+}, -2);
 dispatcher.onNewMessage(m => {
   if (m.isOutgoing || m.isService) return;
   // Parse once; don't let a second parser or its self-cache discard a valid command.
