@@ -8,12 +8,15 @@ import { inspectMediaTools } from '../config/media-status.js';
 import { provisionManagedMedia, type AutoMediaStage } from '../modules/update/media-setup.js';
 import { commandContext, isMusicGroup, mayReadPrivateStatus } from '../config/scope.js';
 import { bounded } from './time.js';
+import { preparingControl } from './preparing-controls.js';
+import { AssistantRecovery } from './assistant-recovery.js';
 import { lookupWithReceipt } from './lookup-receipt.js';
 import { botCommandHandles, readBotCommand } from './command-input.js';
 import { bindOwnerCommand } from './owner-command-routing.js';
 import { ReplyAnchors, replyScope } from './reply-anchors.js';
 import { explicitSameChatTarget, recoverGroupReply, replyThreadId } from './recover-reply.js';
 import { maintainPlayerReply } from './player-reply.js';
+import { floodWaitMs, PanelEdits } from './panel-edits.js';
 import { richReceiptIssue } from './rich-receipts.js';
 import { resolveMixtape } from './resolve-mixtape.js';
 import { Blindbeat, blindbeatCallback, blindbeatPlay } from '../modules/blindbeat/game.js';
@@ -69,23 +72,35 @@ const createMedia = (options: typeof cfg) => new Media(options, fetch,
 let media = createMedia(cfg);
 let { localYoutube, fallbackYoutube } = cfg;
 let autoMediaStage: AutoMediaStage | undefined;
-const assistant = client('assistant');
+const unavailable: VoicePort = {
+  async start() { throw new Error('Playback assistant is offline. Authorize it locally, then restart Next.'); },
+  async stop() {}, async pause() { return false; }, async resume() { return false; },
+};
+let onAssistantRecovered: (() => void) | undefined;
+const assistant = new AssistantRecovery<User, TelegramClient, TelegramVoice>({
+  create: () => client('assistant'),
+  watchConnection: (connected, listener) => {
+    const events = connected._client.onConnectionState;
+    events.add(listener);
+    return () => events.remove(listener);
+  },
+  voice: connected => new TelegramVoice(connected,
+    { audio: (...args) => media.audio(...args) }, undefined, id => hints.get(id)),
+  fallback: unavailable,
+  onOnline: () => { onAssistantRecovered?.(); },
+  onFailure: () => console.warn('Playback assistant login or cleanup failed. Automatic retry is enabled.'),
+});
 const boot = performance.now();
 const startedAt = new Date();
 const me = await tg.start({ botToken: cfg.botToken }).catch(async () => {
-  await Promise.allSettled([assistant.destroy(), tg.destroy()]);
+  await Promise.allSettled([assistant.close(), tg.destroy()]);
   throw new Error('Bot login failed. Verify the dedicated bot token.');
 });
 if (!me.isBot || cfg.botToken.split(':')[0] !== String(me.id)) {
-  await Promise.allSettled([assistant.destroy(), tg.destroy()]);
+  await Promise.allSettled([assistant.close(), tg.destroy()]);
   throw new Error('Stored bot session is not for the configured token. Use a fresh state directory.');
 }
-const authorized = await bounded((async () => {
-  await assistant.connect();
-  const account = await assistant.getMe();
-  return account.isBot || account.isDeleted ? null : account;
-})(), 10_000).catch(() => null);
-if (!authorized) void assistant.destroy().catch(() => {});
+await assistant.start();
 const botHandles = botCommandHandles(me);
 const group = (chat: Chat | User): chat is Chat => isMusicGroup(chat);
 const human = (user: Chat | User): user is User => user.type === 'user' && !user.isBot && !user.isDeleted;
@@ -217,12 +232,15 @@ const commandReply = (m: Message) => {
   };
 };
 type MusicReply = ReturnType<typeof commandReply>['reply'];
-const editPanel = (chatId: number, peer: Chat['inputPeer'], id: number, markup: string, photo?: TrackPhoto, strict = true) => {
-  const artwork = photo ?? commandArt.peek(chatId);
+const editPanel = (chatId: number, peer: Chat['inputPeer'], id: number, markup: string, photo?: TrackPhoto, strict = true, managed = false) => {
+  const artwork = managed ? photo : photo ?? commandArt.peek(chatId);
+  // Let the scheduler see FLOOD_WAIT rather than replay stale markup after an mtcute retry.
+  const signal = managed ? AbortSignal.any([shutdown.signal, AbortSignal.timeout(12_500)]) : undefined;
+  const editor = signal ? tg.withParams({ floodSleepThreshold: 0, maxRetryCount: 0, abortSignal: signal }) : tg;
   const emit = (richMessage: Parameters<Parameters<typeof renderPlayerUi<Message>>[1]>[0]) =>
-    tg.editMessage({ chatId: peer, message: id, richMessage });
+    editor.editMessage({ chatId: peer, message: id, richMessage });
   return bounded(strict ? renderPlayerUi(markup, emit, artwork, emoji) :
-    render(markup, emit, text => tg.editMessage({ chatId: peer, message: id, text }), artwork, emoji), 14000)
+    render(markup, emit, text => editor.editMessage({ chatId: peer, message: id, text }), artwork, emoji), 14000)
     .then(sent => { checkRichReceipt(sent, markup, false); return sent; });
 };
 function keepRecent<K, V>(map: Map<K, V>, key: K, value: V, limit = 128) {
@@ -236,13 +254,15 @@ const know = (chat: Chat) => {
 };
 const presenceSeen = new PresenceDedupe();
 const absent = new Map<number, number>();
-const announce = startupAnnouncer(tg, cfg.scope.loggerId, me, authorized, emoji, {
+const announce = startupAnnouncer(tg, cfg.scope.loggerId, me, assistant.account, emoji, {
   ownerId: cfg.ownerId, emojiCount, emojiFor, revision, startedAt,
 });
 type Panel = { peer: Chat['inputPeer']; id: number; queue?: boolean; scope?: number; anchor?: number;
   richRecoveryUsed?: boolean; uncertain?: boolean; editOnly?: boolean };
 const panels = new Map<number, Panel>();
 const revisions = new Map<number, Promise<unknown>>();
+const panelEdits = new PanelEdits();
+const deferredPanelEdits = new Map<number, ReturnType<typeof setTimeout>>();
 const retiredPanels = new Map<string, true>();
 const sameReply = (m: Message | null | undefined) => m?.replyToMessage?.origin === 'same_chat' ? (m.replyToMessage.id ?? undefined) : undefined;
 function mountPanel(chat: Chat, message: Message | number, scope?: number) {
@@ -250,10 +270,10 @@ function mountPanel(chat: Chat, message: Message | number, scope?: number) {
     ? { peer: chat.inputPeer, id: message, scope: chat.isForum ? scope : 0 }
     : { peer: chat.inputPeer, id: message.id, scope: scope ?? replyScope(message), anchor: sameReply(message), editOnly: temporaryPlayCards.has(message) });
 }
-async function refreshReplyPanel(chatId: number, panel: Panel, markup: string, photo: TrackPhoto | undefined, stillCurrent: () => boolean) {
+async function refreshReplyPanel(chatId: number, panel: Panel, markup: string, photo: TrackPhoto | undefined, stillCurrent: () => boolean, edit: () => Promise<Message>) {
   if (panel.uncertain || !stillCurrent()) return;
   if (panel.editOnly) {
-    await editPanel(chatId, panel.peer, panel.id, markup, photo, true);
+    await edit();
     return;
   }
   await maintainPlayerReply({
@@ -261,7 +281,7 @@ async function refreshReplyPanel(chatId: number, panel: Panel, markup: string, p
     stillCurrent,
     // Telegram edits the bot's message by ID, not the message it quotes.
     // A removed reply header alone is not evidence that rich markup was lost.
-    edit: () => editPanel(chatId, panel.peer, panel.id, markup, photo, true),
+    edit,
     needsRichRepair: sent => {
       panel.scope ??= replyScope(sent);
       panel.anchor = sameReply(sent) ?? panel.anchor;
@@ -295,9 +315,22 @@ async function refreshReplyPanel(chatId: number, panel: Panel, markup: string, p
     },
   });
 }
-function updatePanel(chatId: number, v: PlayView) {
+function updatePanel(chatId: number, v: PlayView, periodicActive?: number) {
   const panel = panels.get(chatId);
-  if (!panel) return;
+  if (!panel || shutdown.signal.aborted || absent.has(chatId)) return;
+  const defer = (ms: number) => {
+    if (!ms) return false;
+    if (periodicActive === undefined && !deferredPanelEdits.has(chatId)) {
+      const timer = setTimeout(() => {
+        deferredPanelEdits.delete(chatId);
+        updatePanel(chatId, rooms.view(chatId));
+      }, Math.min(ms, 2 ** 31 - 1));
+      timer.unref();
+      deferredPanelEdits.set(chatId, timer);
+    }
+    return true;
+  };
+  if (defer(panelEdits.delay(chatId, periodicActive))) return;
   const task = (revisions.get(chatId) ?? Promise.resolve()).catch(() => {}).then(async () => {
     if (panels.get(chatId) !== panel) return;
     const newest = rooms.view(chatId);
@@ -310,8 +343,21 @@ function updatePanel(chatId: number, v: PlayView) {
     if (latest.run !== newest.run || latest.paused !== newest.paused) return;
     const stillCurrent = () => panels.get(chatId) === panel && !absent.has(chatId) &&
       rooms.view(chatId).run === latest.run && rooms.view(chatId).paused === latest.paused;
-    if (latest.current) await refreshReplyPanel(chatId, panel, playerCard(latest, emoji, panel.queue), photo, stillCurrent);
-    else await editPanel(chatId, panel.peer, panel.id, playerCard(latest, emoji, panel.queue), photo, true).catch(() => {});
+    if (!stillCurrent() || defer(panelEdits.delay(chatId, periodicActive))) return;
+    const markup = playerCard(latest, emoji, panel.queue);
+    const key = (photo?.id.toString() ?? '') + '\n' + markup;
+    if (panelEdits.unchanged(chatId, panel.id, key)) return;
+    panelEdits.attempt(chatId);
+    const edit = () => editPanel(chatId, panel.peer, panel.id, markup, photo, true, true).then(sent => {
+      panelEdits.sent(chatId, panel.id, key);
+      return sent;
+    }, (error: unknown) => {
+      if (panelEdits.rejected(error)) panelEdits.sent(chatId, panel.id, key);
+      else if (floodWaitMs(error) && stillCurrent()) defer(panelEdits.delay(chatId));
+      throw error;
+    });
+    if (latest.current) await refreshReplyPanel(chatId, panel, markup, photo, stillCurrent, edit);
+    else await edit().catch(() => {});
   });
   revisions.set(chatId, task);
   void task.catch(() => console.warn('A background player card could not be refreshed.'))
@@ -324,15 +370,11 @@ const playbackLogger = new PlaybackLogger({
 const logPlay: (event: RoomEvent) => void = event => {
   void playbackLogger.log(event).catch(() => console.warn('A /play log was not delivered.'));
 };
-const unavailable: VoicePort = {
-  async start() { throw new Error('Playback assistant is offline. Authorize it locally, then restart Next.'); },
-  async stop() {}, async pause() { return false; }, async resume() { return false; },
-};
 const mixtapes = (() => {
   try { return new Mixtapes(join(cfg.stateDir, 'mixtapes.sqlite')); }
   catch { console.warn('Mixtape storage unavailable; listening history and shared mixes will not survive restart.'); return new Mixtapes(); }
 })();
-const rooms = new Rooms(authorized ? new TelegramVoice(assistant, { audio: (...args) => media.audio(...args) }, undefined, id => hints.get(id)) : unavailable,
+const rooms = new Rooms(assistant.port,
   updatePanel, undefined, cfg.scope.max, event => {
     const trace = event.track?.diagnosticTrace;
     if ((event.phase === 'failed' || event.phase === 'interrupted') && trace)
@@ -354,7 +396,7 @@ const mediaStatus = () => ({
 function menuContext(chat: Chat | User, actor: User): MenuContext {
   const inGroup = group(chat);
   const privateStatus = mayReadPrivateStatus(chat, actor, cfg.ownerId);
-  return { inGroup, privateStatus, owner: actor.id === cfg.ownerId, botUsername: me.username ?? undefined, assistantOnline: !!authorized,
+  return { inGroup, privateStatus, owner: actor.id === cfg.ownerId, botUsername: me.username ?? undefined, assistantOnline: assistant.online,
     welcome: { actor, bot: me, links: cfg.welcome },
     ...(privateStatus ? { ...mediaStatus(), groupPrivacy: !me.isBotWithHistory } : { mediaConfigured: false }) };
 }
@@ -378,11 +420,15 @@ async function sendMenu(m: Message, actor: User, action: 'start' | 'help' | 'sta
   catch { menus.discard(token); console.warn('A music menu could not be delivered.'); }
 }
 const progress = setInterval(() => {
+  const active: Array<[number, PlayView]> = [];
   for (const [chat, panel] of panels) {
     const current = rooms.view(chat);
-    if (current.current && !current.paused && !panel.queue && !revisions.has(chat)) updatePanel(chat, current);
+    if (current.current && !current.paused && !panel.queue && !panel.uncertain && !absent.has(chat)) active.push([chat, current]);
   }
-}, 15_000);
+  for (const [chat, current] of active) {
+    if (!revisions.has(chat) && !deferredPanelEdits.has(chat)) updatePanel(chat, current, active.length);
+  }
+}, 2500);
 progress.unref();
 const dispatcher = Dispatcher.for(tg);
 const groupToolCommands = new Set<string>(pampaCommands);
@@ -404,7 +450,7 @@ const pampa = await installPampa({
 }).catch(async () => {
   clearInterval(progress);
   settings.close();
-  await Promise.allSettled([tg.destroy(), assistant.destroy()]);
+  await Promise.allSettled([tg.destroy(), assistant.close()]);
   throw new Error('Could not initialize community storage.');
 });
 const occupied = () => busy.size > 0 || rooms.occupied() || blindbeat.occupied() || pampa.occupied();
@@ -459,7 +505,10 @@ function trackPresence(event: ChatPresence | undefined) {
     if (ticket) admissions.cancel(event.chat.id, ticket);
     keepRecent(absent, event.chat.id, event.at, 512);
     panels.delete(event.chat.id);
+    clearTimeout(deferredPanelEdits.get(event.chat.id));
+    deferredPanelEdits.delete(event.chat.id);
     hints.delete(event.chat.id);
+    assistant.voice?.invalidateGroup(event.chat.id);
     replyAnchors.leave(event.chat.id);
     try { mixtapes.forget(event.chat.id); }
     catch { console.warn('Mixtape could not clear the departed group’s recent history.'); }
@@ -511,7 +560,7 @@ async function showMixtape(m: Message, actor: User, arg: string) {
 async function startBlindbeat(m: Message, chat: Chat, actor: User, args: string) {
   const response = commandReply(m);
   const say = (body: string) => response.reply(info('Blindbeat', body, emoji));
-  if (!authorized) { await say('The playback assistant is offline. See /ping.'); return; }
+  if (!assistant.online) { await say('The playback assistant is offline. See /ping.'); return; }
   if (args.length > 100 || /(?:https?:|tg:|www\.)/i.test(args)) { await say('Use a short genre or song search, not a URL.'); return; }
   if (!await isAdmin(tg, actor, chat)) { await say('Only a verified group admin can start a round.'); return; }
   if (absent.has(chat.id)) return;
@@ -573,7 +622,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     // An unconfirmed receipt is not a failed playback action. Never resend blindly.
     console.warn('A music result card could not be confirmed.');
   });
-  if (name === 'ping') { await reply(botHealth(emoji, !!authorized, (performance.now() - boot) / 1000)); return; }
+  if (name === 'ping') { await reply(botHealth(emoji, assistant.online, (performance.now() - boot) / 1000)); return; }
   if (name === 'settings' || name === 'playmode') {
     if (name === 'playmode' && args) {
       const mode = args.toLowerCase();
@@ -660,9 +709,16 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
   if (name === 'end' || name === 'pause' || name === 'resume' || name === 'skip') {
     if (args) { await status('Playback controls', 'Send /' + name + ' without arguments.'); return; }
     const op = name === 'end' ? 'stop' : name;
-    const ticket = op === 'stop' ? admissions.get(chat.id) : undefined;
-    const preparing = op === 'stop' ? rooms.preparing(chat.id) : undefined;
-    if (preparing) {
+    const ticket = admissions.get(chat.id);
+    const preparing = rooms.preparing(chat.id);
+    const existing = rooms.view(chat.id);
+    const lookupOnly = !!ticket && !existing.current && !existing.interrupted && existing.run === undefined;
+    // Don't enqueue a control behind the very startup it is trying to cancel.
+    const during = await preparingControl(op, preparing, lookupOnly,
+      requester => mayControl(tg, actor, chat, requester),
+      run => rooms.skipPreparation(chat.id, run));
+    if (during) { await status(...during); return; }
+    if (op === 'stop' && preparing) {
       if (!await mayControl(tg, actor, chat, preparing.requestedBy)) {
         await status('Playback controls', 'Only an admin or the requester can cancel this track.'); return;
       }
@@ -673,10 +729,8 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
         cancelled ? 'The pending download or Voice Chat startup was cancelled.' : 'This attempt ended already; send /end again for the current player.');
       return;
     }
-    const existing = rooms.view(chat.id);
-    const lookupOnly = ticket && !existing.current && !existing.interrupted && existing.run === undefined;
     if (!await mayControl(tg, actor, chat, existing.current?.requestedBy ?? existing.interrupted?.requestedBy ??
-        (lookupOnly ? ticket.requestedBy : -1))) {
+        (lookupOnly ? ticket?.requestedBy ?? -1 : -1))) {
       await status('Playback controls', 'Only an admin or the current track requester can do that.'); return;
     }
     if (ticket && op === 'stop') {
@@ -693,7 +747,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     await report(actionReceipt(emoji, name, rooms.view(chat.id)));
     return;
   }
-  if (!authorized && name !== 'search') {
+  if (!assistant.online && name !== 'search') {
     await status('Assistant offline', 'Music playback needs the authorized assistant. /ping shows its state.'); return;
   }
   if (requestingUpdate || await updater.waiting() || requestingUpdate) {
@@ -890,9 +944,9 @@ dispatcher.onNewMessage(m => {
   }
   const quiet = () => console.warn('A command response could not be delivered.');
   if (scope === 'channel') {
-    const ctx: MenuContext = { assistantOnline: !!authorized, mediaConfigured: false, owner: false, inGroup: false };
+    const ctx: MenuContext = { assistantOnline: assistant.online, mediaConfigured: false, owner: false, inGroup: false };
     if (parsed.name === 'help') void send(m, helpForInput(emoji, ctx, parsed.args)).catch(quiet);
-    else if (parsed.name === 'ping') void send(m, botHealth(emoji, !!authorized, (performance.now() - boot) / 1000)).catch(quiet);
+    else if (parsed.name === 'ping') void send(m, botHealth(emoji, assistant.online, (performance.now() - boot) / 1000)).catch(quiet);
     else if (isPreview(parsed.name)) void browse(m, parsed.name, parsed.args).catch(quiet);
     else void send(m, info('Channel commands', 'Use /search, /playlist, /help or /ping here. Playback and group controls need a group Voice Chat.', emoji)).catch(quiet);
     return;
@@ -917,7 +971,7 @@ dispatcher.onNewMessage(m => {
   }
   if (!group(chat)) {
     if (isPreview(parsed.name)) { void browse(m, parsed.name, parsed.args).catch(quiet); return; }
-    const card = parsed.name === 'ping' ? botHealth(emoji, !!authorized, (performance.now() - boot) / 1000) :
+    const card = parsed.name === 'ping' ? botHealth(emoji, assistant.online, (performance.now() - boot) / 1000) :
       info('Voice Chat', 'Use /search here. For playback controls and queue, run this command in the group with the active Voice Chat.', emoji);
     void send(m, card).catch(quiet);
     return;
@@ -974,7 +1028,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
   know(chat);
   if (data.startsWith('vmmix:')) {
     if (!await isAdmin(tg, actor, chat)) { await answer('Only a verified group admin can replay this mix.'); return; }
-    if (!authorized || absent.has(chat.id) || blocked(chat.id) ||
+    if (!assistant.online || absent.has(chat.id) || blocked(chat.id) ||
         requestingUpdate || await updater.waiting() || requestingUpdate || blocked(chat.id)) {
       await answer('Playback is unavailable, busy, or updating.'); return;
     }
@@ -1025,7 +1079,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
       await answer('Only group admins can queue the full track.'); return;
     }
     if (play && rooms.previewing(chat.id)) { await answer('Wait for the mystery clip to finish.'); return; }
-    if (play && (!authorized || absent.has(chat.id) || blocked(chat.id) ||
+    if (play && (!assistant.online || absent.has(chat.id) || blocked(chat.id) ||
         requestingUpdate || await updater.waiting() || requestingUpdate || blocked(chat.id))) {
       await answer('Playback is unavailable, busy, or updating.'); return;
     }
@@ -1047,7 +1101,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
   }
   const pick = /^vmselect:([a-f0-9]{16}):([0-4])$/.exec(data);
   if (pick) {
-    if (!authorized) { await answer('Playback assistant is offline. See /ping.'); return; }
+    if (!assistant.online) { await answer('Playback assistant is offline. See /ping.'); return; }
     const entry = selections.get(pick[1]!);
     const track = entry?.tracks[Number(pick[2])];
     if (!entry || !track || entry.group !== chat.id || entry.messageId !== query.messageId ||
@@ -1123,7 +1177,7 @@ dispatcher.onError((error, update) => {
   return true;
 });
 let mediaSetupTimer: ReturnType<typeof setInterval> | undefined;
-if (revision && authorized) {
+if (revision && assistant.account) {
   // Acknowledge this exact process only after bot/assistant authorization
   // and handler installation. An old PID cannot satisfy host verification.
   try { await markReady(cfg.stateDir, revision); }
@@ -1131,8 +1185,19 @@ if (revision && authorized) {
     await close();
     throw new Error('Could not write managed release readiness.');
   }
+} else if (revision) {
+  // Keep the deployer's authorization gate without requiring a process
+  // restart after a transient initial login failure.
+  onAssistantRecovered = () => {
+    onAssistantRecovered = undefined;
+    if (shutdown.signal.aborted) return;
+    void markReady(cfg.stateDir, revision).catch(async () => {
+      console.error('Could not write managed release readiness after assistant recovery.');
+      await close().catch(() => { process.exitCode = 1; });
+    });
+  };
 }
-console.log(`VenomMusic Next bot ready. Assistant: ${authorized ? 'online' : 'offline'}. Premium catalogue entries: ${emojiCount}.`);
+console.log(`VenomMusic Next bot ready. Assistant: ${assistant.online ? 'online' : 'offline'}. Premium catalogue entries: ${emojiCount}.`);
 // Both Telegram update paths reach this same managed startup. Provisioning is
 // independent of readiness and never replaces a functioning backend on failure.
 let mediaProvisionRunning = false;
@@ -1173,16 +1238,19 @@ void announce().catch(() => console.warn('The startup log was not delivered.'));
 async function close() {
   if (shutdown.signal.aborted) return;
   shutdown.abort();
+  assistant.stopAttempts();
   admissions.cancelAll();
   dispatcher.unbind();
   clearInterval(progress);
+  for (const timer of deferredPanelEdits.values()) clearTimeout(timer);
+  deferredPanelEdits.clear();
   clearInterval(autoUpdate);
   clearInterval(mediaSetupTimer);
   await blindbeat.close();
   await rooms.close();
   mixtapes.close();
   settings.close();
-  await Promise.allSettled([tg.destroy(), assistant.destroy()]);
+  await Promise.allSettled([tg.destroy(), assistant.close()]);
   pampa.stop();
 }
 const terminate = () => { void close().catch(() => { process.exitCode = 1; }); };

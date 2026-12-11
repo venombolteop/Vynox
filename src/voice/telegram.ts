@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import type { TelegramClient, tl } from '@mtcute/node';
+import { getMarkedPeerId, type TelegramClient, type tl } from '@mtcute/node';
 import { native, isolatedEngine, type Engine } from './engine.js';
 import { bounded } from '../bot/time.js';
 import { decoderSeconds } from '../media/ffmpeg-stream.js';
@@ -15,6 +15,7 @@ function sameTrack(a: Track, b: Track) {
   return a.source === b.source && a.id === b.id && a.video === b.video &&
     a.telegram?.chat === b.telegram?.chat && a.telegram?.message === b.telegram?.message;
 }
+const groupLookup = { exactMs: 6_000, dialogMs: 6_000, maxDialogs: 500, maxPeers: 1_024 };
 const rpc = { timeout: 12_000, floodSleepThreshold: 0, maxRetryCount: 0 };
 const knownRejection = new Set(['GROUPCALL_SSRC_DUPLICATE_MUCH', 'GROUPCALL_INVALID', 'GROUPCALL_FORBIDDEN',
   'JOIN_AS_PEER_INVALID', 'CHAT_ADMIN_REQUIRED', 'CHAT_WRITE_FORBIDDEN', 'DATA_JSON_INVALID', 'PUBLIC_KEY_INVALID']);
@@ -32,6 +33,8 @@ export function sourceId(payload: string) {
   return id | 0;
 }
 export class TelegramVoice implements VoicePort {
+  private groupPeers = new Map<number, tl.TypeInputPeer>();
+  private groupLookups = new Map<number, Set<AbortController>>();
   private calls = new Map<number, Active>();
   private prefetch = new Map<number, Prepared>();
   private preparingCount = 0;
@@ -156,35 +159,97 @@ export class TelegramVoice implements VoicePort {
   }
   constructor(private readonly assistant: Client, private readonly media: Pick<Media, 'audio'>,
     private readonly openEngine: (chat: number) => Engine = isolatedEngine, private readonly peerHint: (chat: number) => string | undefined = () => undefined) {}
-  private async findGroup(chat: number) {
+  invalidateGroup(chat: number) {
+    this.groupPeers.delete(chat);
+    const pending = this.groupLookups.get(chat);
+    this.groupLookups.delete(chat);
+    for (const controller of pending ?? []) controller.abort();
+  }
+
+  private async findGroup(chat: number, preparation?: AbortSignal) {
+    const controller = new AbortController();
+    const pending = this.groupLookups.get(chat) ?? new Set<AbortController>();
+    pending.add(controller);
+    this.groupLookups.set(chat, pending);
+    const signal = preparation ? AbortSignal.any([preparation, controller.signal]) : controller.signal;
+    const cached = this.groupPeers.get(chat);
     const hint = this.peerHint(chat);
+    let rejectAborted: (reason: unknown) => void;
+    const aborted = new Promise<never>((_resolve, reject) => { rejectAborted = reject; });
+    // It is possible to leave after a lookup result but before its continuation.
+    // Keep the rejection handled even when no competing read is left to await.
+    void aborted.catch(() => {});
+    const cancel = () => rejectAborted(signal.reason);
+    signal.addEventListener('abort', cancel, { once: true });
+    const read = <T>(request: Promise<T>, timeout: number) =>
+      bounded(Promise.race([request, aborted]), timeout, 'Voice Chat lookup timed out.');
     const exact = async (peer: Parameters<Client['getFullChat']>[0], timeout: number) => {
-      const result = await bounded(this.assistant.getFullChat(peer), timeout);
-      const full = result?.full;
-      if (result?.id !== chat || !full) throw new Error('Voice Chat lookup did not return the exact group.');
-      if ((result.raw && 'left' in result.raw && result.raw.left) ||
-          !('call' in full) || full.call?._ !== 'inputGroupCall') return null;
+      signal.throwIfAborted();
+      const result = await read(this.assistant.getFullChat(peer), timeout);
+      if (result?.id !== chat || !result.full) throw new Error('Voice Chat lookup did not return the exact group.');
       return result;
     };
-    const direct = exact(chat, 3200);
-    // A slow exact-ID lookup should not make a known public hint wait its full
-    // timeout. The hint is still only usable if Telegram returns the exact ID.
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const delayed = hint ? new Promise<Awaited<typeof direct>>((resolve, reject) => {
-      timer = setTimeout(() => { void exact(hint, 2700).then(resolve, reject); }, 150);
-    }) : undefined;
-    try { return await (delayed ? Promise.any([direct, delayed]) : direct); }
-    catch { /* fall back to bounded dialog scan */ }
-    finally { clearTimeout(timer); }
-    if (!this.assistant.iterDialogs) return null;
-    // Only read enough dialog references to locate this exact group. Do not
-    // auto-join any chat or use its username if it resolved to another ID.
-    const deadline = Date.now() + 8000;
-    for await (const dialog of this.assistant.iterDialogs({ limit: 80 })) {
-      if (Date.now() >= deadline) break;
-      if (dialog.peer.type === 'chat' && dialog.peer.id === chat) return this.assistant.getFullChat(dialog.peer.inputPeer);
+    const accept = (result: Awaited<ReturnType<typeof exact>>) => {
+      signal.throwIfAborted();
+      const { full, raw } = result;
+      if (raw && 'left' in raw && raw.left) {
+        this.groupPeers.delete(chat);
+        return null;
+      }
+      // Cache only a server-confirmed peer, never a guessed access hash or username.
+      const inputPeer = result.inputPeer;
+      if ((inputPeer?._ === 'inputPeerChannel' || inputPeer?._ === 'inputPeerChat') && getMarkedPeerId(inputPeer) === chat) {
+        this.groupPeers.delete(chat);
+        if (this.groupPeers.size >= groupLookup.maxPeers) {
+          const oldest = this.groupPeers.keys().next();
+          if (!oldest.done) this.groupPeers.delete(oldest.value);
+        }
+        this.groupPeers.set(chat, inputPeer);
+      }
+      return 'call' in full && full.call?._ === 'inputGroupCall' ? result : null;
+    };
+    try {
+      const direct = exact(cached ?? chat, groupLookup.exactMs);
+      // A server-confirmed username hint is useful when ID resolution is slow,
+      // but it cannot stand in for an ID match or for membership checks.
+      const hintCancel = new AbortController();
+      const hinted = !cached && hint
+        ? delay(150, undefined, { signal: AbortSignal.any([signal, hintCancel.signal]) })
+          .then(() => exact(hint, groupLookup.exactMs - 150))
+        : undefined;
+      try { return accept(await (hinted ? Promise.any([direct, hinted]) : direct)); }
+      catch { signal.throwIfAborted(); }
+      finally { hintCancel.abort(); }
+      if (cached && this.groupPeers.get(chat) === cached) this.groupPeers.delete(chat);
+      try { return accept(await exact(chat, groupLookup.exactMs)); }
+      catch { signal.throwIfAborted(); }
+      if (!this.assistant.iterDialogs) return null;
+
+      // Paginate additional dialogs (including archived ones), but stop at a
+      // single deadline even if an individual page RPC is stuck.
+      const deadline = performance.now() + groupLookup.dialogMs;
+      const dialogs = this.assistant.iterDialogs({ limit: groupLookup.maxDialogs, archived: 'keep' });
+      try {
+        while (performance.now() < deadline) {
+          signal.throwIfAborted();
+          const next = await read(dialogs.next(), Math.max(1, deadline - performance.now()));
+          if (next.done) break;
+          const { peer } = next.value;
+          if (peer.type === 'chat' && peer.id === chat) {
+            return accept(await exact(peer.inputPeer, Math.max(1, deadline - performance.now())));
+          }
+        }
+      } finally {
+        // Async generator return may itself await an outstanding page.
+        void dialogs.return?.().catch(() => {});
+      }
+      return null;
+    } finally {
+      controller.abort();
+      signal.removeEventListener('abort', cancel);
+      pending.delete(controller);
+      if (pending.size === 0 && this.groupLookups.get(chat) === pending) this.groupLookups.delete(chat);
     }
-    return null;
   }
   async start(chat: number, track: Track, finish: (failed: boolean) => void, offset = 0, clip?: VoiceClip, playbackSignal?: AbortSignal, timing?: (stage: VoicePhase, duration: number) => void) {
     const preparation = clip?.signal ?? playbackSignal;
@@ -200,7 +265,7 @@ export class TelegramVoice implements VoicePort {
     if (existing && !existing.dead) throw new Error('Close the current stream before opening another.');
     if (existing) await this.endSession(chat);
     const lookup = async () => {
-      const target = await bounded(this.findGroup(chat), 12000).catch(() => null);
+      const target = await this.findGroup(chat, preparation).catch(() => null);
       preparation?.throwIfAborted();
       const full = target?.full;
       if (!target || target.id !== chat || (target.raw && 'left' in target.raw && target.raw.left) || !full || !('call' in full)) return;
