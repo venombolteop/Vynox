@@ -14,6 +14,7 @@ import { markCommandTrace, reportDiagnostic } from '../modules/pampa/diagnostics
 import { installPampa } from '../modules/pampa/install.js';
 import { type BotClients } from './clients.js';
 import { type PlayerPanels } from './panels.js';
+import { startContainerHealth } from '../tools/container-health.js';
 
 export async function startBotLifecycle(deps: {
   admissions: PlaybackAdmissions;
@@ -46,6 +47,7 @@ export async function startBotLifecycle(deps: {
     console.error('A Telegram update could not be processed.');
     return true;
   });
+  let stopContainerHealth: (() => void) | undefined;
   let mediaSetupTimer: ReturnType<typeof setInterval> | undefined;
   if (revision && assistant.account) {
     // Acknowledge this exact process only after bot/assistant authorization
@@ -67,6 +69,7 @@ export async function startBotLifecycle(deps: {
       });
     };
   }
+  stopContainerHealth = startContainerHealth();
   console.log(`VenomMusic Next bot ready. Assistant: ${assistant.online ? 'online' : 'offline'}. Premium catalogue entries: ${emojiCount}.`);
   // Both Telegram update paths reach this same managed startup. Provisioning is
   // independent of readiness and never replaces a functioning backend on failure.
@@ -108,6 +111,7 @@ export async function startBotLifecycle(deps: {
   async function close() {
     if (shutdown.signal.aborted) return;
     shutdown.abort();
+    stopContainerHealth?.();
     assistant.stopAttempts();
     admissions.cancelAll();
     dispatcher.unbind();
