@@ -65,3 +65,22 @@ test('bounded video preparation sends API video intent and produces whole I420 f
     } finally { await prepared.dispose(); }
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('playRequest routes playlist URLs as a batch but watch URLs with list context as single tracks', async () => {
+  const seen = [];
+  const first = { id: 'abcdefghijk', title: 'First' };
+  const second = { id: 'zyxwvutsrq1', title: 'Second' };
+  const m = new Media({ mediaBase: 'https://media.example', ffmpeg: 'ffmpeg' }, async (u, options) => {
+    seen.push([u.pathname, JSON.parse(options.body)]);
+    return Response.json(u.pathname === '/v1/playlist/info' ? { videos: [first, second] } : first);
+  });
+  const playlist = await m.playRequest('https://www.youtube.com/playlist?list=PlaylistTestID');
+  assert.equal(playlist.playlist, true);
+  assert.deepEqual(playlist.tracks.map(t => t.id), [first.id, second.id]);
+  const watch = await m.playRequest('https://www.youtube.com/watch?v=abcdefghijk&list=PlaylistTestID');
+  assert.equal(watch.playlist, undefined);
+  assert.deepEqual(watch.tracks.map(t => t.id), [first.id]);
+  await assert.rejects(m.playRequest('https://www.youtube.com/playlist?list=bad'), /playlist link or ID/);
+  await assert.rejects(m.playRequest('https://www.youtube.com.evil.example/playlist?list=PlaylistTestID'), /YouTube track link/);
+  assert.deepEqual(seen.map(([path]) => path), ['/v1/playlist/info', '/v1/resolve']);
+});

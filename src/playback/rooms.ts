@@ -47,7 +47,7 @@ export interface VoicePort {
   resume(chat: number): Promise<boolean>;
   stop(chat: number): Promise<void>;
 }
-type Interrupted = { token: string; track: Request; offset: number; paused: boolean };
+type Interrupted = { token: string; track: Request; offset: number; paused: boolean; unstarted?: true };
 type Session = { current?: Request; interrupted?: Interrupted; pending: Request[]; paused: boolean; run?: string;
   since: number; elapsed: number; failed?: boolean; loop: Loop; voters: Set<number> };
 export type Operation = 'pause' | 'resume' | 'skip' | 'stop';
@@ -107,15 +107,17 @@ export class Rooms {
       }
       const r = this.room(id);
       if (!tracks.length || r.pending.length + tracks.length > (r.current && r.loop === 'queue' ? 29 : 30)) throw new Error('This would exceed the 30-track queue.');
-      const willStart = !r.current && !r.interrupted;
-      r.pending.push(...tracks);
+      // A fresh play request can replace a track that never started; it must
+      // not discard a previously playing track or an explicit reconnect.
+      const replaces = !r.current && r.interrupted?.unstarted === true;
+      const willStart = !r.current && (!r.interrupted || replaces);
+      if (replaces) r.pending.unshift(...tracks);
+      else r.pending.push(...tracks);
       if (tracks.length > (willStart ? 1 : 0)) this.event(id, {
         phase: 'queued', track: tracks[willStart ? 1 : 0],
         queue: r.pending.length - (willStart ? 1 : 0), added: tracks.length - (willStart ? 1 : 0),
       }, onRequest);
-      // Keep a failed track available for an explicit reconnect. Adding to
-      // the queue must not silently discard it or try an unsolicited rejoin.
-      if (!r.current && !r.interrupted) await this.next(id, r, true, undefined, onRequest);
+      if (willStart) await this.next(id, r, true, undefined, onRequest);
       return this.view(id);
     });
   }
@@ -274,7 +276,8 @@ export class Rooms {
       r.run = undefined; r.current = undefined; r.paused = false;
       if (!controller.signal.aborted) {
         this.event(id, { phase: 'failed', track, elapsed: offset, queue: r.pending.length, startedMs: this.now() - startedAt, cause: startFailure(error), ...(mediaDiagnostic(error) ? { media: mediaDiagnostic(error) } : {}) }, onRequest);
-        r.interrupted = { token: randomUUID(), track, offset, paused }; r.failed = true;
+        r.interrupted = { token: randomUUID(), track, offset, paused, ...(phase === 'started' ? { unstarted: true } : {}) };
+        r.failed = true;
       }
       try { await this.voice.stop(id); } finally { this.slots.delete(id); }
       throw error;

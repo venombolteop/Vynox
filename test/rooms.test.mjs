@@ -308,3 +308,37 @@ test('a seek on a paused track never leaves a replacement stream playing if paus
   assert.equal(rooms.view(-1).paused, true);
   await rooms.close();
 });
+
+test('new playback replaces a failed startup and preserves older queued tracks', async () => {
+  const { voice, rooms } = fixture();
+  const start = voice.start;
+  const attempted = [];
+  voice.start = async (chat, track, ...rest) => {
+    attempted.push(track.id);
+    if (track.id === 'broken') throw new Error('Audio could not be prepared. Check the source, media API and FFmpeg.');
+    return start(chat, track, ...rest);
+  };
+  await assert.rejects(rooms.enqueueMany(-1, [track('broken'), track('old-queue')]), /Audio could not be prepared/);
+  const old = rooms.view(-1).interruption;
+  const view = await rooms.enqueueMany(-1, [track('new-first'), track('new-second')]);
+  assert.deepEqual(attempted, ['broken', 'new-first']);
+  assert.equal(view.current.id, 'new-first');
+  assert.deepEqual(view.pending.map(t => t.id), ['new-second', 'old-queue']);
+  assert.equal(view.interrupted, undefined);
+  assert.equal(await rooms.reconnect(-1, old), false);
+  await rooms.close();
+});
+
+test('new tracks do not replace a previously playing track saved for reconnect', async () => {
+  const { rooms, starts } = fixture();
+  await rooms.enqueue(-1, track('playing'));
+  starts[0](true);
+  await tick();
+  const interrupted = rooms.view(-1);
+  const view = await rooms.enqueue(-1, track('waiting'));
+  assert.equal(view.interruption, interrupted.interruption);
+  assert.equal(view.interrupted.id, 'playing');
+  assert.equal(view.pending[0].id, 'waiting');
+  assert.equal(starts.length, 1);
+  await rooms.close();
+});

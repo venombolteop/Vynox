@@ -48,6 +48,9 @@ class MediaApiUnavailable extends MediaFailure {
 }
 const transientStatus = (status: number) => status === 408 || status >= 500 && status <= 599;
 
+type MediaSelection = { tracks: Track[]; catalog?: CatalogTrack; playlist?: true };
+const youtubePlaylistHosts = ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'];
+
 export type Audio = { path: string; seconds: number; video?: { path: string; width: number; height: number; fps: number };
   dispose(): Promise<void> };
 export class Media {
@@ -150,7 +153,15 @@ export class Media {
       throw new MediaApiUnavailable({ stage: endpoint, reason: 'response' });
     }
   }
-  async candidates(query: string, ownerPreview = false): Promise<{ tracks: Track[]; catalog?: CatalogTrack }> {
+  async playRequest(input: string): Promise<MediaSelection> {
+    if (/^https?:\/\//i.test(input)) {
+      const url = new URL(input);
+      if (youtubePlaylistHosts.includes(url.hostname) && url.pathname === '/playlist')
+        return { tracks: await this.playlist(input), playlist: true };
+    }
+    return this.candidates(input);
+  }
+  async candidates(query: string, ownerPreview = false): Promise<MediaSelection> {
     const catalog = await catalogTrack(query, this.fetcher, this.shutdown);
     if (!catalog) return { tracks: await this.search(query, 5, ownerPreview) };
     for (const words of catalogQueries(catalog)) {
@@ -192,7 +203,7 @@ export class Media {
     let id = input;
     if (/^https?:\/\//i.test(input)) {
       const url = new URL(input);
-      if (!['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'].includes(url.hostname) ||
+      if (!youtubePlaylistHosts.includes(url.hostname) ||
           url.username || url.password || url.port) throw new Error('Use a YouTube playlist link.');
       id = url.searchParams.get('list') ?? '';
     }

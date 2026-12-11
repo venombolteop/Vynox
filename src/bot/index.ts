@@ -591,8 +591,9 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     const show = (markup: string) => editPanel(chat.id, chat.inputPeer, note.id, markup);
     let result: Awaited<ReturnType<Media['candidates']>>;
     try {
-      result = name === 'playlist' ? { tracks: await media.playlist(args) } :
-        !args ? { tracks: [await telegramTrack(tg, m)] } : await media.candidates(args);
+      result = name === 'playlist' ? { tracks: await media.playlist(args), playlist: true } :
+        !args ? { tracks: [await telegramTrack(tg, m)] } :
+          name === 'play' ? await media.playRequest(args) : await media.candidates(args);
     } catch (error) {
       const problem = error instanceof Error ? error.message : '';
       const detail = /^(?:Use |Give |Reply to |Protected audio|Media API|Local YouTube:|Spotify did not|Apple Music did not|SoundCloud did not|JioSaavn did not|Resso did not)/.test(problem)
@@ -621,14 +622,14 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
         return;
       }
       let v: PlayView;
-      try { v = await add(chat.id, actor, name === 'playlist' ? tracks : tracks.slice(0, 1), logThisPlay); }
+      try { v = await add(chat.id, actor, result.playlist ? tracks : tracks.slice(0, 1), logThisPlay); }
       catch (error) {
         await editPanel(chat.id, chat.inputPeer, loading.id, info('Playback unavailable', (error instanceof Error ? error.message : 'Try again.') +
           ' · Ref: ' + playbackLogger.reference(chat.id), emoji))
           .catch(() => console.warn('Playback failure card could not be edited.'));
         return;
       }
-      const started = !before.current && !before.interrupted;
+      const started = !!v.current && v.run !== before.run;
       if (started) {
         mountPanel(chat, loading, replyScope(m));
         updatePanel(chat.id, v);
@@ -817,7 +818,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
       applied = true;
       const before = rooms.view(chat.id);
       const next = await add(chat.id, actor, tracks);
-      if (!before.current && !before.interrupted) {
+      if (next.current && next.run !== before.run) {
         mountPanel(chat, query.messageId);
         updatePanel(chat.id, next);
       } else {
@@ -850,9 +851,10 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
       if (play && result.play && !absent.has(chat.id) && !shutdown.signal.aborted && !requestingUpdate) {
         const before = rooms.view(chat.id);
         const next = await add(chat.id, actor, [result.play]);
-        if (!before.current && !before.interrupted) mountPanel(chat, query.messageId);
+        const started = next.current && next.run !== before.run;
+        if (started) mountPanel(chat, query.messageId);
         updatePanel(chat.id, next);
-        if (before.current || before.interrupted) await edit(info('Blindbeat track queued', 'The full track was added to this group’s queue.', emoji));
+        if (!started) await edit(info('Blindbeat track queued', 'The full track was added to this group’s queue.', emoji));
       }
     } catch { await edit(info('Playback not confirmed', 'Check /queue before retrying.', emoji)).catch(() => {}); }
     finally { if (play) busy.delete(chat.id); }
@@ -879,7 +881,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
       void answer('Adding track…');
       const before = rooms.view(chat.id);
       const v = await add(chat.id, actor, [track], entry.logPlay);
-      if (!before.current && !before.interrupted) {
+      if (v.current && v.run !== before.run) {
         mountPanel(chat, query.messageId);
         updatePanel(chat.id, v);
       } else {
@@ -887,7 +889,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
         await edit(playerCard(rooms.view(chat.id), emoji, true)).catch(() => {});
       }
     } catch {
-      await edit(info('Playback unavailable', 'Check /now, the YouTube provider and Voice Chat before retrying.', emoji)).catch(() => {});
+      await edit(info('Playback unavailable', 'Check /now before retrying. Ref: ' + playbackLogger.reference(chat.id), emoji)).catch(() => {});
     } finally { busy.delete(chat.id); }
     return;
   }
