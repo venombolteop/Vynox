@@ -10,6 +10,7 @@ import { commandContext, isMusicGroup, mayReadPrivateStatus } from '../config/sc
 import { bounded } from './time.js';
 import { lookupWithReceipt } from './lookup-receipt.js';
 import { botCommandHandles, readBotCommand } from './command-input.js';
+import { bindOwnerCommand } from './owner-command-routing.js';
 import { ReplyAnchors, replyScope } from './reply-anchors.js';
 import { explicitSameChatTarget, recoverGroupReply, replyThreadId } from './recover-reply.js';
 import { maintainPlayerReply } from './player-reply.js';
@@ -808,21 +809,15 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
     busy.delete(chat.id);
   }
 }
-dispatcher.onNewMessage(m => {
-  const input = readBotCommand(m.text, botHandles);
-  if (m.isOutgoing || m.isService || input?.word !== 'logger' ||
-      m.chat.type === 'chat' && m.chat.chatType === 'channel') return;
+bindOwnerCommand(dispatcher, botHandles, ['logger'], (m, input) => {
   const scope = ownerScope(m);
   if (!scope || scope.userId !== cfg.ownerId) { markCommandTrace(m.raw, 'owner-only'); return; }
   markCommandTrace(m.raw, 'owner');
   void playbackLogger.command({ chatId: m.chat.id, actorId: scope.userId }, input.args,
     async markup => (await send(m, markup)).id).catch(() => console.warn('Playback logger control failed.'));
   return PropagationAction.Stop;
-}, -2);
-dispatcher.onNewMessage(m => {
-  const input = readBotCommand(m.text, botHandles);
-  if (m.isOutgoing || m.isService || !input || !['update', 'updatestatus'].includes(input.word) ||
-      m.chat.type === 'chat' && m.chat.chatType === 'channel') return;
+});
+bindOwnerCommand(dispatcher, botHandles, ['update', 'updatestatus'], (m, input) => {
   const scope = ownerScope(m);
   if (!updater.isOwner(scope)) { markCommandTrace(m.raw, 'owner-only'); return; }
   markCommandTrace(m.raw, 'owner');
@@ -842,16 +837,16 @@ dispatcher.onNewMessage(m => {
     } finally { requestingUpdate = false; }
   })().catch(() => console.error('Update command response could not be delivered.'));
   return PropagationAction.Stop;
-}, -2);
+});
 dispatcher.onNewMessage(m => {
   if (m.chat.type === 'chat' && m.chat.id === cfg.scope.loggerId) {
     void announce(m.chat.id).catch(() => console.warn('The startup log was not delivered.'));
   }
 }, -3);
 let sendingTestReport = false;
-dispatcher.onNewMessage(m => {
+bindOwnerCommand(dispatcher, botHandles, ['test'], m => {
   if (!testReportRequest(m, cfg.ownerId, botHandles)) {
-    if (readBotCommand(m.text, botHandles)?.word === 'test') markCommandTrace(m.raw, 'owner-only');
+    markCommandTrace(m.raw, 'owner-only');
     return;
   }
   if (!sendingTestReport) {
@@ -869,7 +864,7 @@ dispatcher.onNewMessage(m => {
     })().catch(() => console.warn('Test report could not be delivered.')).finally(() => { sendingTestReport = false; });
   }
   return PropagationAction.Stop;
-}, -2);
+});
 dispatcher.onNewMessage(m => {
   if (m.isOutgoing || m.isService) return;
   const input = readBotCommand(m.text, botHandles);
