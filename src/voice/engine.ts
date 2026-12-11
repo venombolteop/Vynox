@@ -1,12 +1,17 @@
+import type { PlaybackFile } from './frame-pump.js';
 import { fork } from 'node:child_process';
 import type { NTgCalls, ConnectionInfo, StreamType, StreamDevice } from 'ntgcalls';
 
-export type Engine = Pick<NTgCalls, 'createCall' | 'connect' | 'onConnectionChange' | 'onStreamEnd' | 'setStreamSources' | 'stop' | 'pause' | 'resume'>;
+export type Engine = Pick<NTgCalls, 'createCall' | 'connect' | 'onConnectionChange' | 'onStreamEnd' | 'setStreamSources' | 'stop' | 'pause' | 'resume'> & {
+  playFile?(id: bigint, file: PlaybackFile): Promise<void>;
+  detachTrack?(id: bigint): Promise<void>;
+  onTrackEnd?(fn: (generation: number, failed: boolean) => void): void;
+};
 // The numeric enums are stable for the pinned 3.0.7 binding. Importing the
 // native module at runtime here would defeat worker isolation.
 export const native = { kindNormal: 0, connected: 2, failed: 4, timedOut: 8, closed: 16,
-  audio: 0, microphone: 0, capture: 0, file: 1 } as const;
-export const operations = ['createCall', 'connect', 'setStreamSources', 'stop', 'pause', 'resume'] as const;
+  audio: 0, microphone: 0, capture: 0, file: 1, external: 32 } as const;
+export const operations = ['createCall', 'connect', 'setStreamSources', 'stop', 'pause', 'resume', 'playFile', 'detachTrack'] as const;
 type Method = typeof operations[number];
 type Connection = (id: bigint, info: ConnectionInfo) => void;
 type End = (id: bigint, type: StreamType, device: StreamDevice) => void;
@@ -18,6 +23,7 @@ export function isolatedEngine(chat: number, worker = new URL('./native-worker.j
   const pending = new Map<number, Pending>();
   let seq = 0, closed = false, intentional = false;
   let onConnection: Connection | undefined, onEnd: End | undefined;
+  let onTrackEnd: ((generation: number, failed: boolean) => void) | undefined;
   const key = BigInt(chat);
   const fail = () => {
     if (closed) return;
@@ -42,6 +48,11 @@ export function isolatedEngine(chat: number, worker = new URL('./native-worker.j
     }
     if (input.kind === 'end' && 'type' in input && 'device' in input && Number.isInteger(input.type) && Number.isInteger(input.device)) {
       onEnd?.(key, input.type as StreamType, input.device as StreamDevice);
+      return;
+    }
+    if (input.kind === 'track-end' && 'generation' in input && typeof input.generation === 'number' &&
+        Number.isSafeInteger(input.generation) && input.generation > 0 && 'failed' in input && typeof input.failed === 'boolean') {
+      onTrackEnd?.(input.generation, input.failed);
       return;
     }
     if (input.kind !== 'answer' || !('id' in input) || typeof input.id !== 'number') return;
@@ -74,5 +85,8 @@ export function isolatedEngine(chat: number, worker = new URL('./native-worker.j
     },
     onConnectionChange: fn => { onConnection = fn; },
     onStreamEnd: fn => { onEnd = fn; },
+    playFile: (id, file) => call<void>('playFile', id, file),
+    detachTrack: id => call<void>('detachTrack', id),
+    onTrackEnd: fn => { onTrackEnd = fn; },
   };
 }

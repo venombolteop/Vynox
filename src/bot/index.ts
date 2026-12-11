@@ -339,7 +339,7 @@ const rooms = new Rooms(authorized ? new TelegramVoice(assistant, { audio: (...a
       reportPlaybackFailure({ trace, cause: event.cause, media: event.media, startedMs: event.startedMs });
     try { mixtapes.observe(event); }
     catch { console.warn('Mixtape could not store a playback event.'); }
-  });
+  }, cfg.idleLeaveMs);
 const blindbeat = new Blindbeat(rooms, emoji);
 const menus = new MenuSessions();
 const dmStarts = new DmStartLogger(tg, cfg.scope.logDmStarts ? cfg.scope.loggerId : undefined, emoji, shutdown.signal, emojiFor);

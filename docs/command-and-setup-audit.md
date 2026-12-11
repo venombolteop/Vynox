@@ -47,3 +47,26 @@ On a test bot, use standalone `/play <song>` in a group and a forum topic with n
 prior ordinary reply anchors. Verify that only the card remains and that two
 progress updates retain the premium icons. Telegram controls whether the quote
 header remains visible after the temporary message is deleted.
+
+### Reused Voice Chat sessions
+
+Audio track changes, seek, and repeat swap capture without restarting the
+assistant's group call. The worker sends PCM using the pinned NTgCalls external
+capture API and owns the track EOF. NTgCalls 3.0.7's native reader EOF has no
+source identity, so it cannot advance a track. Video still uses native I420
+camera capture; video seeks prepare media at the requested offset.
+
+The idle timer `VM_IDLE_LEAVE_SECONDS` defaults to 60 (0–600 allowed; 0 leaves
+when the queue empties). A waiting session still counts toward the voice slot
+limit. A healthy session can accept new tracks until it expires. Explicit
+`/end`, group departure and shutdown release it immediately; an interrupted
+session cannot be reused. One upcoming audio track can be prepared per chat
+with at most two speculative preparations across the bot. Cold media downloads
+and decode time can still dominate the gap; there is no network latency bound.
+
+On the separate test VPS, queue three public audio tracks, skip the first and
+seek within the second. Check that the assistant joins once, stays connected,
+that a track finishing cannot advance a newer track, and that `/end` leaves
+once. Measure the audible gap on Telegram, not the IPC acknowledgement. Also
+check idle expiry, an interrupted reconnect, Blindbeat, and audio/video
+transitions in the same group.

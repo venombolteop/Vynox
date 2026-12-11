@@ -46,3 +46,45 @@ test('worker exit or IPC stall cannot terminate or permanently block the bot pro
     assert.equal(1 + 1, 2, 'caller is still alive after both native faults');
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+test('isolated native worker swaps external PCM, supports pause/resume, and tags only the new EOF', async () => {
+  assert.equal(native.external, MediaSource.EXTERNAL);
+  const dir = await mkdtemp(join(tmpdir(), 'vm-external-'));
+  const engine = isolatedEngine(Number(key));
+  try {
+    const one = join(dir, 'one.pcm'), two = join(dir, 'two.pcm');
+    await writeFile(one, Buffer.alloc(192_000, 2));
+    await writeFile(two, Buffer.alloc(9600, 3));
+    await engine.createCall(key);
+    const ended = [];
+    const done = new Promise(resolve => engine.onTrackEnd((generation, failed) => {
+      ended.push([generation, failed]);
+      resolve();
+    }));
+    await engine.playFile(key, { generation: 1, path: one, offset: 0 });
+    assert.equal(await engine.pause(key), true);
+    assert.equal(await engine.resume(key), true);
+    await engine.detachTrack(key);
+    await engine.playFile(key, { generation: 2, path: two, offset: 0 });
+    const timer = new AbortController();
+    try {
+      await Promise.race([done, import('node:timers/promises').then(({setTimeout}) =>
+        setTimeout(2500, null, {signal:timer.signal}).then(() => assert.fail('worker did not end the external stream')))]);
+    } finally { timer.abort(); }
+    assert.deepEqual(ended, [[2, false]]);
+  } finally { await engine.stop(key).catch(() => {}); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('the real worker can configure a native camera and detach it before returning to PCM', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vm-session-camera-'));
+  const engine = isolatedEngine(Number(key));
+  try {
+    const audio = join(dir, 'audio.pcm'), video = join(dir, 'video.i420');
+    await writeFile(audio, Buffer.alloc(192_000));
+    await writeFile(video, Buffer.alloc(320 * 180 * 3 / 2 * 15));
+    await engine.createCall(key);
+    await engine.playFile(key, { generation: 1, path: audio, offset: 0, video: { path: video, width: 320, height: 180, fps: 15 } });
+    await engine.detachTrack(key);
+    await engine.playFile(key, { generation: 2, path: audio, offset: 0 });
+    assert.equal(await engine.pause(key), true);
+  } finally { await engine.stop(key).catch(() => {}); await rm(dir, { recursive: true, force: true }); }
+});
