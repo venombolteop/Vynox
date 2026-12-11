@@ -1,5 +1,6 @@
 import type { PlaybackFile } from './frame-pump.js';
 import { fork } from 'node:child_process';
+import { logVoiceCheck, nativeLogLevel } from './log-config.js';
 import type { NTgCalls, ConnectionInfo, StreamType, StreamDevice } from 'ntgcalls';
 
 export type Engine = Pick<NTgCalls, 'createCall' | 'connect' | 'onConnectionChange' | 'onStreamEnd' | 'setStreamSources' | 'stop' | 'pause' | 'resume'> & {
@@ -7,40 +8,64 @@ export type Engine = Pick<NTgCalls, 'createCall' | 'connect' | 'onConnectionChan
   detachTrack?(id: bigint): Promise<void>;
   onTrackEnd?(fn: (generation: number, failed: boolean) => void): void;
 };
-// The numeric enums are stable for the pinned 3.0.7 binding. Importing the
-// native module at runtime here would defeat worker isolation.
+// Constants from the pinned 3.0.7 binding. The worker reports its actual
+// exports before any request is sent; importing them here defeats isolation.
 export const native = { kindNormal: 0, connected: 2, failed: 4, timedOut: 8, closed: 16,
   audio: 0, microphone: 0, capture: 0, file: 1, external: 32 } as const;
 export const operations = ['createCall', 'connect', 'setStreamSources', 'stop', 'pause', 'resume', 'playFile', 'detachTrack'] as const;
 type Method = typeof operations[number];
 type Connection = (id: bigint, info: ConnectionInfo) => void;
 type End = (id: bigint, type: StreamType, device: StreamDevice) => void;
-type Pending = { resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> };
+type Pending = { resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout>; dispatch(): void };
 
 export function isolatedEngine(chat: number, worker = new URL('./native-worker.js', import.meta.url), timeoutMs = 10_000): Engine {
   const child = fork(worker, [], { serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-    execArgv: ['--max-old-space-size=96'], env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' } });
+    execArgv: ['--max-old-space-size=96'], env: { PATH: '/usr/bin:/bin', LC_ALL: 'C', VM_NTGCALLS_LOG: nativeLogLevel() } });
   const pending = new Map<number, Pending>();
-  let seq = 0, closed = false, intentional = false;
+  let seq = 0, ready = false, intentional = false;
+  let closed: Error | undefined;
   let onConnection: Connection | undefined, onEnd: End | undefined;
   let onTrackEnd: ((generation: number, failed: boolean) => void) | undefined;
   const key = BigInt(chat);
-  const fail = () => {
+  const fail = (error = new Error('Native Voice Chat worker unavailable.')) => {
     if (closed) return;
-    closed = true;
+    closed = error;
     for (const item of pending.values()) {
       clearTimeout(item.timer);
-      item.reject(new Error('Native Voice Chat worker unavailable.'));
+      item.reject(error);
     }
     pending.clear();
     if (!intentional) onConnection?.(key, { kind: native.kindNormal, state: native.failed });
   };
   const kill = () => { if (!child.killed) child.kill('SIGKILL'); };
   child.once('error', () => { fail(); kill(); });
-  child.once('exit', fail);
+  child.once('exit', () => fail());
   child.once('disconnect', () => { fail(); kill(); });
   child.on('message', (input: unknown) => {
-    if (!input || typeof input !== 'object' || !('kind' in input)) return;
+    if (closed || !input || typeof input !== 'object' || !('kind' in input)) return;
+    if (input.kind === 'native-enums') {
+      if (ready) return;
+      const values = 'values' in input && input.values && typeof input.values === 'object'
+        ? input.values as Record<string, unknown> : {};
+      const mismatch = (Object.keys(native) as (keyof typeof native)[]).filter(name =>
+        !Object.hasOwn(values, name) || values[name] !== native[name]);
+      if (mismatch.length) {
+        const detail = mismatch.map(name => {
+          const actual = values[name];
+          const value = typeof actual === 'number' && Number.isSafeInteger(actual) ? actual : 'missing or invalid';
+          return `${name}: expected ${native[name]}, got ${value}`;
+        }).join('; ');
+        logVoiceCheck('error', 'Worker enum mismatch; refusing to start Voice Chat: ' + detail);
+        fail(new Error('Native Voice Chat worker enum mismatch.'));
+        kill();
+        return;
+      }
+      ready = true;
+      logVoiceCheck('debug', 'Worker enums match the pinned Voice Chat ABI.');
+      for (const item of pending.values()) item.dispatch();
+      return;
+    }
+    if (!ready) return;
     if (input.kind === 'connection' && 'state' in input && input.state && typeof input.state === 'object' &&
         'kind' in input.state && 'state' in input.state && Number.isInteger(input.state.kind) && Number.isInteger(input.state.state)) {
       onConnection?.(key, input.state as ConnectionInfo);
@@ -64,12 +89,19 @@ export function isolatedEngine(chat: number, worker = new URL('./native-worker.j
     else item.reject(new Error('Native Voice Chat operation failed.'));
   });
   function call<T>(op: Method, dest: bigint, ...args: unknown[]): Promise<T> {
-    if (dest !== key || closed || pending.size >= 4) return Promise.reject(new Error('Native Voice Chat worker unavailable.'));
+    if (dest !== key || pending.size >= 4) return Promise.reject(new Error('Native Voice Chat worker unavailable.'));
+    if (closed) return Promise.reject(closed);
     const id = ++seq;
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => { fail(); kill(); }, timeoutMs);
-      pending.set(id, { timer, resolve: value => resolve(value as T), reject });
-      child.send({ id, chat, op, args }, error => { if (error) { fail(); kill(); } });
+      const timer = setTimeout(() => {
+        if (!ready) logVoiceCheck('error', 'Worker did not report native enums before the startup deadline.');
+        fail(); kill();
+      }, timeoutMs);
+      const dispatch = () => {
+        if (!closed) child.send({ id, chat, op, args }, error => { if (error) { fail(); kill(); } });
+      };
+      pending.set(id, { timer, resolve: value => resolve(value as T), reject, dispatch });
+      if (ready) dispatch();
     });
   }
   return {
