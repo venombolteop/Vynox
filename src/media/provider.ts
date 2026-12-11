@@ -9,7 +9,7 @@ import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { LocalYoutube, type LocalYoutubeConfig } from './platforms/youtube.js';
 import { LookupCache } from './lookup-cache.js';
-import { LocalYoutubeError, MediaFailure, type ApiIncident, type MediaDiagnostic, type MediaStage } from './failure.js';
+import { LocalYoutubeError, logMediaFailure, MediaFailure, type ApiIncident, type MediaDiagnostic, type MediaStage } from './failure.js';
 import { mediaTimeouts } from './timeouts.js';
 import { mediaApiFailureFields, retryableMediaApiFailure } from './api-failure.js';
 import { boundedJson } from './json-response.js';
@@ -45,7 +45,7 @@ const localTrackOf = (value: unknown): Track | undefined => {
 
 type Endpoint = Exclude<MediaStage, 'metadata' | 'match' | 'decode' | 'input' | 'queue'>;
 class MediaApiUnavailable extends MediaFailure {
-  constructor(readonly incident: ApiIncident) { super('Media API could not answer. Try again shortly.', { stage: incident.stage, api: incident }); }
+  constructor(readonly incident: ApiIncident, cause?: unknown) { super('Media API could not answer. Try again shortly.', { stage: incident.stage, api: incident }, cause); }
 }
 
 type MediaSelection = { tracks: Track[]; catalog?: CatalogTrack; playlist?: true };
@@ -76,7 +76,7 @@ export class Media {
     catch (error) {
       this.shutdown?.throwIfAborted();
       if (!(error instanceof LocalYoutubeError)) throw error;
-      throw new MediaFailure(error.message, { stage, local: error.reason, webSearch: error.webSearch, elapsedMs: performance.now() - start });
+      throw new MediaFailure(error.message, { stage, local: error.reason, webSearch: error.webSearch, elapsedMs: performance.now() - start }, error);
     }
   }
   private async youtubeRoute<T>(api: () => Promise<T>, local: (provider: LocalYoutube) => Promise<T>, signal?: AbortSignal) {
@@ -88,7 +88,7 @@ export class Media {
       if (error instanceof MediaFailure && error.diagnostic.api &&
           (!(error instanceof MediaApiUnavailable) || !this.fallback)) {
         throw new MediaFailure(error.message, { ...error.diagnostic, elapsedMs: performance.now() - start,
-          fallback: this.fallback ? 'rejection' : 'disabled' });
+          fallback: this.fallback ? 'rejection' : 'disabled' }, error);
       }
       if (!(error instanceof MediaApiUnavailable) || !this.fallback) throw error;
       try { return await local(this.fallback); }
@@ -100,7 +100,7 @@ export class Media {
           local: localError instanceof LocalYoutubeError ? localError.reason : 'unknown',
           webSearch: localError instanceof LocalYoutubeError ? localError.webSearch : undefined,
           elapsedMs: performance.now() - start,
-        });
+        }, localError);
       }
     }
   }
@@ -121,9 +121,9 @@ export class Media {
     const canFallback = !!this.fallback && endpoint !== 'lyrics';
     const backoff = canFallback ? this.apiUnavailableUntil.get(endpoint) : undefined;
     if (backoff && backoff.until > Date.now()) throw new MediaApiUnavailable({ ...backoff.incident, backoff: true });
-    const fail = (incident: ApiIncident): never => {
+    const fail = (incident: ApiIncident, cause?: unknown): never => {
       if (canFallback) this.apiUnavailableUntil.set(endpoint, { until: Date.now() + 15_000, incident });
-      throw new MediaApiUnavailable(incident);
+      throw new MediaApiUnavailable(incident, cause);
     };
     const headers = { 'content-type': 'application/json', ...(this.options.mediaKey ? { 'x-api-key': this.options.mediaKey } : {}) };
     const deadline = AbortSignal.timeout(timeout);
@@ -135,7 +135,7 @@ export class Media {
     } catch (error) {
       this.shutdown?.throwIfAborted();
       cancelled?.throwIfAborted();
-      return fail({ stage: endpoint, reason: deadline.aborted || (error instanceof Error && error.name === 'TimeoutError') ? 'timeout' : 'network' });
+      return fail({ stage: endpoint, reason: deadline.aborted || (error instanceof Error && error.name === 'TimeoutError') ? 'timeout' : 'network' }, error);
     }
     if (response.ok) return response;
     const status = response.status;
@@ -157,7 +157,7 @@ export class Media {
       const response = await this.request(endpoint, body, timeout);
       if (response.status === 404) return;
       try { return await boundedJson(response); }
-      catch { throw new MediaApiUnavailable({ stage: endpoint, reason: 'response' }); }
+      catch (error) { throw new MediaApiUnavailable({ stage: endpoint, reason: 'response' }, error); }
     } catch (error) {
       this.shutdown?.throwIfAborted();
       if (error instanceof Error) throw error;
@@ -262,7 +262,7 @@ export class Media {
       const code = (error as NodeJS.ErrnoException)?.code ?? '';
       if (error instanceof TypeError || error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name) ||
           code === 'ERR_STREAM_PREMATURE_CLOSE' || code.startsWith('UND_ERR_'))
-        throw new MediaApiUnavailable({ stage: 'download', reason: 'network' });
+        throw new MediaApiUnavailable({ stage: 'download', reason: 'network' }, error);
       throw error;
     }
     if (!received) throw new MediaApiUnavailable({ stage: 'download', reason: 'response' });
@@ -279,7 +279,10 @@ export class Media {
     if (track.video && (track.source !== 'api' || !track.seconds || track.seconds > videoSeconds || offset >= track.seconds)) {
       throw new Error('Video playback requires an available clip of up to three minutes.');
     }
-    const dir = await mkdtemp(join(tmpdir(), 'venommusic-next-'));
+    const dir = await mkdtemp(join(tmpdir(), 'venommusic-next-')).catch(error => {
+      logMediaFailure('download workspace failed', error);
+      throw error;
+    });
     const prepareStarted = performance.now();
     let decoderInput: MediaDiagnostic['decoderInput'];
     let reserved = 0;
@@ -355,8 +358,12 @@ export class Media {
       if (visual.size < frame || visual.size > frame * (fps * clipLength + 1) || visual.size % frame) throw new MediaFailure('Invalid video frames.', { stage: 'decode', reason: 'invalid-output', decoderInput });
       return { path, seconds, video, dispose };
     } catch (error) {
-      await dispose().catch(() => {});
+      await dispose().catch(error => logMediaFailure('temporary media cleanup failed', error));
+      if (signal?.aborted && !this.shutdown?.aborted && !playbackSignal?.aborted && !clip?.signal.aborted) {
+        logMediaFailure(decoderInput ? 'decode timed out' : 'download timed out', signal.reason);
+      }
       signal?.throwIfAborted();
+      logMediaFailure(decoderInput ? 'decode failed' : 'download failed', error);
       if (error instanceof MediaFailure || error instanceof Error && error.message === 'HD playback needs more temporary disk space or a shorter video.') throw error;
       throw new MediaFailure(playedLocally && track.source === 'api' ?
         'Audio could not be prepared. Check local yt-dlp and FFmpeg.' :
@@ -364,7 +371,7 @@ export class Media {
         stage: decoderInput ? 'decode' : 'input', decoderInput, elapsedMs: performance.now() - prepareStarted,
         reason: error instanceof Error && (error.name === 'TimeoutError' || (error as { killed?: boolean }).killed) ? 'timeout' :
           decoderInput ? 'decode' : 'media-input',
-      });
+      }, error);
     }
   }
 }

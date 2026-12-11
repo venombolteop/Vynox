@@ -47,3 +47,23 @@ On a test bot, use standalone `/play <song>` in a group and a forum topic with n
 prior ordinary reply anchors. Verify that only the card remains and that two
 progress updates retain the premium icons. Telegram controls whether the quote
 header remains visible after the temporary message is deleted.
+
+### Host failure logs
+
+The bot writes one JSON object per diagnostic line. Each includes a UTC
+timestamp, severity, scope, and message. When known it includes the Telegram
+chat ID and a sanitized error name, message, code and stack. Native worker
+stderr is captured under `ntgcalls`; syscall errors, unexpected disconnects,
+and exit codes/signals are visible there. These records stay in the host
+journal; they are not added to the Telegram `/logs file` export.
+
+- `VM_LOG_LEVEL`: `debug`, `info` (default), `warn`, or `error`.
+- `VM_NTGCALLS_LOG`: `DEBUG`, `INFO`, `WARNING`, `ERROR` (default), or
+  `SILENT`. To see native debug messages, enable both debug levels.
+
+Read the latest host diagnostics with
+`sudo journalctl -u venommusic-next.service -n 150 -o cat --no-pager`.
+Compare the stage and Telegram RPC code before retrying; expected end-of-track
+events are debug messages, not failures. Logs include chat IDs, so keep the
+journal private. URLs, credential values, and state paths are redacted; the
+bot never logs cookies, session-file contents, or full subprocess arguments.

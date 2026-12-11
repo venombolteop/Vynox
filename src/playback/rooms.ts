@@ -1,3 +1,4 @@
+import { logFailure } from '../log.js';
 import { randomInt, randomUUID } from 'node:crypto';
 import { PlaybackPreparationCancelled } from './admission.js';
 import { mediaDiagnostic, type MediaDiagnostic, type PlaybackTrace } from '../media/failure.js';
@@ -19,7 +20,7 @@ export type RoomEvent = {
 };
 type RoomObserver = (event: RoomEvent) => void;
 export class VoiceStartError extends Error {
-  constructor(readonly reason: Extract<NonNullable<RoomEvent['cause']>, `call-${string}`>, message: string) { super(message); }
+  constructor(readonly reason: Extract<NonNullable<RoomEvent['cause']>, `call-${string}`>, message: string, cause?: unknown) { super(message, { cause }); }
 }
 function startFailure(error: unknown): NonNullable<RoomEvent['cause']> {
   if (error instanceof VoiceStartError) return error.reason;
@@ -39,7 +40,7 @@ function startFailure(error: unknown): NonNullable<RoomEvent['cause']> {
 export type VoiceClip = { seconds: 7; signal: AbortSignal };
 export type PreviewOutcome = 'completed' | 'busy' | 'cancelled' | 'no-call' | 'media' | 'join' | 'muted' | 'stream-ended-early' | 'stream-failed' | 'stream-timeout';
 export class PreviewStartError extends Error {
-  constructor(readonly stage: 'no-call' | 'media' | 'join' | 'muted') { super(stage); }
+  constructor(readonly stage: 'no-call' | 'media' | 'join' | 'muted', cause?: unknown) { super(stage, { cause }); }
 }
 type Preview = { abort: AbortController; settle: (outcome: PreviewOutcome) => void;
   timer?: ReturnType<typeof setTimeout>; detach?: () => void };
@@ -248,7 +249,7 @@ export class Rooms {
   private emit(id: number) {
     // UI delivery must never turn an already-applied control into a failure.
     try { this.changed(id, this.view(id)); }
-    catch { console.warn('Playback status observer failed.'); }
+    catch (error) { logFailure('playback', 'Playback status observer failed.', error, id); }
   }
   private async retire(id: number, r: Session) {
     const playing = !!r.current;
@@ -320,7 +321,7 @@ export class Rooms {
             await this.next(id, r, false, r.loop === 'track' ? current : undefined);
           }
           this.emit(id);
-        }).catch(() => {});
+        }).catch(error => logFailure('playback', 'Stream-end transition failed', error, id));
       }, offset, undefined, controller.signal, record);
       controller.signal.throwIfAborted();
       // A paused seek/reconnect must not silently resume audio if the engine refuses pause.
@@ -332,12 +333,13 @@ export class Rooms {
     } catch (error) {
       r.run = undefined; r.current = undefined; r.paused = false;
       if (!controller.signal.aborted) {
+        logFailure('playback', 'Playback startup failed: ' + startFailure(error), error, id);
         this.event(id, { phase: 'failed', track, elapsed: offset, queue: r.pending.length, startedMs: this.now() - startedAt, timings, cause: startFailure(error), ...(mediaDiagnostic(error) ? { media: mediaDiagnostic(error) } : {}) }, onRequest);
         r.interrupted = { token: randomUUID(), track, offset, paused, ...(phase === 'started' ? { unstarted: true } : {}) };
         r.failed = true;
       }
       try { await this.voice.stop(id); }
-      catch { /* Preserve the primary failure or cancellation. */ }
+      catch (cleanupError) { logFailure('playback', 'Voice cleanup after startup failed', cleanupError, id); }
       finally { this.slots.delete(id); }
       throw controller.signal.aborted ? controller.signal.reason : error;
     } finally {
@@ -359,7 +361,8 @@ export class Rooms {
     this.slots.add(id);
     void this.serial(id, async () => {
       let readyAt: number | undefined;
-      const stop = (outcome: PreviewOutcome) => void this.serial(id, () => this.finishPreview(id, preview, outcome)).catch(() => {});
+      const stop = (outcome: PreviewOutcome) => void this.serial(id, () => this.finishPreview(id, preview, outcome))
+        .catch(error => logFailure('playback', 'Preview stream-end transition failed', error, id));
       try {
         stopSignal.throwIfAborted();
         const duration = await this.voice.start(id, track, failed => {
@@ -380,10 +383,11 @@ export class Rooms {
         stopSignal.addEventListener('abort', cancel, { once: true });
         preview.detach = () => stopSignal.removeEventListener('abort', cancel);
       } catch (error) {
+        if (!stopSignal.aborted) logFailure('playback', 'Preview startup failed', error, id);
         await this.finishPreview(id, preview, stopSignal.aborted ? 'cancelled' :
           error instanceof PreviewStartError ? error.stage : 'join');
       }
-    }).catch(() => preview.settle('join'));
+    }).catch(error => { logFailure('playback', 'Preview worker failed', error, id); preview.settle('join'); });
     return promise;
   }
   previewing(id: number) { return this.previews.has(id); }
@@ -392,7 +396,7 @@ export class Rooms {
     if (preview.timer) clearTimeout(preview.timer);
     preview.detach?.();
     try { await this.voice.stop(id); }
-    catch { if (outcome === 'completed') outcome = 'stream-failed'; }
+    catch (error) { logFailure('playback', 'Preview voice cleanup failed', error, id); if (outcome === 'completed') outcome = 'stream-failed'; }
     finally {
       this.previews.delete(id);
       this.slots.delete(id);

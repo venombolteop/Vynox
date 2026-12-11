@@ -16,14 +16,14 @@ const cap = 64 * 1024 * 1024;
 const playlistId = /^[A-Za-z0-9_-]{8,64}$/;
 const videoId = /^[A-Za-z0-9_-]{11}$/;
 const watch = (id: string) => 'https://www.youtube.com/watch?v=' + id;
-const error = (message: string, reason: LocalReason = 'unknown') => new LocalYoutubeError(message, reason);
+const error = (message: string, reason: LocalReason = 'unknown', cause?: unknown) => new LocalYoutubeError(message, reason, undefined, cause);
 const executable = (file: string) => access(file, constants.X_OK).then(() => true, () => false);
 class SolverFailure extends Error {}
 
 async function privateText(path: string, max: number, label: string, optional: boolean) {
   const fd = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((e: NodeJS.ErrnoException) => {
     if (optional && e.code === 'ENOENT') return undefined;
-    throw error(label + ' cannot be opened.', 'credentials');
+    throw error(label + ' cannot be opened.', 'credentials', e);
   });
   if (!fd) return '';
   try {
@@ -180,8 +180,8 @@ export class LocalYoutube {
           if (size > 2 * 1024 * 1024) { chunks = []; stop(error('response exceeded the size limit.')); }
           else chunks.push(chunk);
         });
-        child.stdout.on('error', () => stop(error('could not read downloader output.')));
-        child.on('error', () => stop(error('yt-dlp is unavailable. Run npm run setup:youtube.', 'runtime')));
+        child.stdout.on('error', cause => stop(error('could not read downloader output.', 'unknown', cause)));
+        child.on('error', cause => stop(error('yt-dlp is unavailable. Run npm run setup:youtube.', 'runtime', cause)));
         child.once('close', code => {
           signal.removeEventListener('abort', abort);
           if (monitor) clearInterval(monitor);

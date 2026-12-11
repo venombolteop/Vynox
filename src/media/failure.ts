@@ -1,3 +1,4 @@
+import { logFailure } from '../log.js';
 import { isServerRef, mediaApiCodes, type ApiFailureFields } from './api-failure.js';
 
 /** Only enumerated outcomes cross from a media process into a Telegram log. */
@@ -44,10 +45,10 @@ export type MediaDiagnostic = { stage: MediaStage; api?: ApiIncident; local?: Lo
   decoderInput?: 'Media API' | 'Local yt-dlp' | 'Telegram' | 'Local sample' };
 
 export class LocalYoutubeError extends Error {
-  constructor(message: string, readonly reason: LocalReason, public webSearch?: keyof typeof webSearchReasons) { super('Local YouTube: ' + message); }
+  constructor(message: string, readonly reason: LocalReason, public webSearch?: keyof typeof webSearchReasons, cause?: unknown) { super('Local YouTube: ' + message, { cause }); }
 }
 export class MediaFailure extends Error {
-  constructor(message: string, readonly diagnostic: MediaDiagnostic) { super(message); }
+  constructor(message: string, readonly diagnostic: MediaDiagnostic, cause?: unknown) { super(message, { cause }); }
 }
 export const mediaDiagnostic = (error: unknown) => error instanceof MediaFailure ? error.diagnostic : undefined;
 
@@ -113,3 +114,9 @@ export const playbackCommands = ['/play', '/playlist', '/vplay', '/search'] as c
 export const playbackSources = ['YouTube playlist', 'YouTube video', 'Keyword search', 'Telegram attachment', 'Unsupported link',
   'Spotify', 'Apple Music', 'SoundCloud', 'JioSaavn', 'Resso'] as const;
 export type PlaybackTrace = { reference: string; command: typeof playbackCommands[number]; source: typeof playbackSources[number] };
+
+/** Host diagnostics use the same bounded provider categories, with the underlying exception. */
+export function logMediaFailure(stage: string, error: unknown, chatId?: number) {
+  const detail = mediaFailureRows(mediaDiagnostic(error)).map(([name, value]) => name + '=' + value).join('; ');
+  logFailure('media', stage + (detail ? ': ' + detail : ''), error, chatId);
+}

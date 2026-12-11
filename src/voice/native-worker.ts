@@ -1,7 +1,9 @@
 import { NTgCalls, LogLevel, setLogLevel, type MediaDescription, type StreamMode } from 'ntgcalls';
-import { operations } from './engine.js';
+import { nativeLogLevel, operations } from './engine.js';
 
-setLogLevel(LogLevel.ERROR);
+import { safeError } from '../log.js';
+
+setLogLevel(LogLevel[nativeLogLevel(process.env.VM_NTGCALLS_LOG)]);
 const engine = new NTgCalls();
 let chat: bigint | undefined;
 let work: Promise<void> = Promise.resolve();
@@ -29,6 +31,6 @@ process.on('message', (message: unknown) => {
         case 'stop': await engine.stop(chat); break;
       }
       emit({ kind: 'answer', id, ok: true, value });
-    } catch { emit({ kind: 'answer', id, ok: false }); }
+    } catch (error) { emit({ kind: 'answer', id, ok: false, error: safeError(error, false) }); }
   });
 });

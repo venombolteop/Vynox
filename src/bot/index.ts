@@ -1,3 +1,4 @@
+import { log, logFailure } from '../log.js';
 import { randomBytes } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -22,7 +23,7 @@ import { temporaryPlayReply } from './play-reply-anchor.js';
 import { canCleanCommand, commandReplyAnchor, cleanHandledCommand } from './command-cleanup.js';
 import { startupAnnouncer } from './startup.js';
 import { PresenceDedupe, presenceFromMember, presenceFromMessage, type ChatPresence } from './chat-lifecycle.js';
-import { mediaDiagnostic, type PlaybackTrace } from '../media/failure.js';
+import { logMediaFailure, mediaDiagnostic, type PlaybackTrace } from '../media/failure.js';
 import { Media } from '../media/provider.js';
 import { requestSource } from '../media/platforms/catalogs.js';
 import { downloadTelegram, telegramTrack } from '../media/platforms/telegram.js';
@@ -50,13 +51,19 @@ import { beginCommandTrace, captureCommandTrace, markCapturedCommandTrace, markC
 import { installPampa, pampaCommands } from '../modules/pampa/install.js';
 
 process.umask(0o077);
-const cfg = config();
+const cfg = (() => {
+  try { return config(); }
+  catch (error) { logFailure('startup', 'Bot configuration failed', error); throw new Error('Bot configuration could not be loaded.'); }
+})();
 const emojiCatalog = await readEmojiCatalog(cfg.emojiFile);
 const { palette: emoji, entries: emojiCount, emojiFor } = makePalette(emojiCatalog, cfg.emoji);
 const updater = new Updater(cfg.ownerId, cfg.enableUpdates);
 const revision = await deployedRevision();
 if (!cfg.botToken || !/^\d+:[A-Za-z0-9_-]{25,}$/.test(cfg.botToken)) throw new Error('Set a dedicated VM_BOT_TOKEN.');
-await mkdir(cfg.stateDir, { recursive: true, mode: 0o700 });
+await mkdir(cfg.stateDir, { recursive: true, mode: 0o700 }).catch(error => {
+  logFailure('startup', 'State directory initialization failed', error);
+  throw new Error('Could not initialize bot state.');
+});
 const client = (name: string) => new TelegramClient({ apiId: cfg.apiId, apiHash: cfg.apiHash,
   storage: join(cfg.stateDir, name + '.session') });
 const tg = client('bot');
@@ -71,7 +78,8 @@ let autoMediaStage: AutoMediaStage | undefined;
 const assistant = client('assistant');
 const boot = performance.now();
 const startedAt = new Date();
-const me = await tg.start({ botToken: cfg.botToken }).catch(async () => {
+const me = await tg.start({ botToken: cfg.botToken }).catch(async error => {
+  logFailure('startup', 'Bot authorization failed', error);
   await Promise.allSettled([assistant.destroy(), tg.destroy()]);
   throw new Error('Bot login failed. Verify the dedicated bot token.');
 });
@@ -83,7 +91,7 @@ const authorized = await bounded((async () => {
   await assistant.connect();
   const account = await assistant.getMe();
   return account.isBot || account.isDeleted ? null : account;
-})(), 10_000).catch(() => null);
+})(), 10_000).catch(error => { logFailure('startup', 'Assistant connection failed', error); return null; });
 if (!authorized) void assistant.destroy().catch(() => {});
 const botHandles = botCommandHandles(me);
 const group = (chat: Chat | User): chat is Chat => isMusicGroup(chat);
@@ -97,7 +105,7 @@ function checkRichReceipt(sent: Message, markup: string, isGroup: boolean) {
     const issue = richReceiptIssue(sent, expected, isGroup);
     if (issue) {
       lastRichWarning = Date.now();
-      console.warn('Next rich card:', issue, 'catalogue entries:', emojiCount);
+      log('warn', 'telegram', 'Rich card receipt: ' + issue + '; catalogue entries=' + emojiCount, sent.chat.id);
     }
   } catch { /* diagnostics should not change a confirmed delivery */ }
 }
@@ -113,11 +121,15 @@ const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, ori
   replyAnchors.remember(m);
   // Optional art must not block commands. The shared cache warms in parallel.
   const artwork = commandArt.take(m.chat.id, peer, photo);
+  const rpcReceipt = <T>(pending: Promise<T>) => pending.catch(error => {
+    if (rpcError(error)) logFailure('telegram', 'Telegram reply attempt rejected', error, m.chat.id);
+    throw error;
+  });
   const sendTo = (replyTo: number, quote?: TextWithEntities) => {
     const emit = (content: Parameters<Parameters<typeof renderPlayerUi<Message>>[1]>[0]) =>
-      tg.sendRichMessage(peer, { content, ...options(replyTo), ...(quote ? { quote, quoteOffset: 0 } : {}) });
+      rpcReceipt(tg.sendRichMessage(peer, { content, ...options(replyTo), ...(quote ? { quote, quoteOffset: 0 } : {}) }));
     return bounded(strict || group(m.chat) ? renderPlayerUi(markup, emit, artwork, emoji) :
-      render(markup, emit, text => tg.sendText(peer, text, options(replyTo)), artwork, emoji), 18000);
+      render(markup, emit, text => rpcReceipt(tg.sendText(peer, text, options(replyTo))), artwork, emoji), 18000);
   };
   const remove = (id: number) => bounded(tg.deleteMessagesById(peer, [id]), 4500);
   const tryTemporary = async () => {
@@ -127,8 +139,8 @@ const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, ori
     const icon: TextWithEntities = { text: glyph, ...(documentId ? { entities: [{
       _: 'messageEntityCustomEmoji', offset: 0, length: glyph.length, documentId: Long.fromString(documentId),
     }] } : {}) };
-    const sendIcon = (text: TextWithEntities) => bounded(tg.sendText(peer, text,
-      { silent: true, ...(scope > 1 ? { replyTo: scope } : {}), abortSignal: AbortSignal.timeout(6500) }), 8000);
+    const sendIcon = (text: TextWithEntities) => bounded(rpcReceipt(tg.sendText(peer, text,
+      { silent: true, ...(scope > 1 ? { replyTo: scope } : {}), abortSignal: AbortSignal.timeout(6500) })), 8000);
     let quote: TextWithEntities | undefined;
 
     const result = await temporaryPlayReply({
@@ -172,6 +184,7 @@ const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, ori
       explicit: explicitSameChatTarget(m) }, attempted, shutdown.signal)
     : undefined))().catch((error: unknown) => {
       markCommandTrace(m.raw, 'reply-failed', error);
+      logFailure('telegram', 'Command reply failed', error, m.chat.id);
       throw error;
     });
   markCommandTrace(m.raw, 'reply-sent');
@@ -183,7 +196,8 @@ const send = async (m: Message, markup: string) => (await sendCardReply(m, marku
 class CommandDeliveryError extends Error {
   constructor(readonly failure: unknown) { super('Telegram command delivery did not complete.'); }
 }
-function recordCommandDeliveryFailure(error: unknown) {
+function recordCommandDeliveryFailure(error: unknown, chatId?: number) {
+  logFailure('telegram', 'Music command delivery failed', error, chatId);
   if (error instanceof ReplyTargetMissing) reportDiagnostic('music-no-reply-target');
   else {
     const code = rpcError(error);
@@ -202,7 +216,7 @@ const commandReply = (m: Message) => {
       // retained an independent native reply target in this same chat.
       const result = await sendCardReply(m, markup, cover, anchor.original, quick, strict, temporary).catch((error: unknown) => {
         if (!group(m.chat)) throw error;
-        recordCommandDeliveryFailure(error);
+        recordCommandDeliveryFailure(error, m.chat.id);
         throw new CommandDeliveryError(error);
       });
       const actualReply = result.sent.replyToMessage;
@@ -222,7 +236,10 @@ const editPanel = (chatId: number, peer: Chat['inputPeer'], id: number, markup: 
     tg.editMessage({ chatId: peer, message: id, richMessage });
   return bounded(strict ? renderPlayerUi(markup, emit, artwork, emoji) :
     render(markup, emit, text => tg.editMessage({ chatId: peer, message: id, text }), artwork, emoji), 14000)
-    .then(sent => { checkRichReceipt(sent, markup, false); return sent; });
+    .then(sent => { checkRichReceipt(sent, markup, false); return sent; }, error => {
+      if (rpcError(error) !== 'MESSAGE_NOT_MODIFIED') logFailure('telegram', 'Player card edit failed', error, chatId);
+      throw error;
+    });
 };
 function keepRecent<K, V>(map: Map<K, V>, key: K, value: V, limit = 128) {
   map.delete(key);
@@ -313,15 +330,18 @@ function updatePanel(chatId: number, v: PlayView) {
     else await editPanel(chatId, panel.peer, panel.id, playerCard(latest, emoji, panel.queue), photo, true).catch(() => {});
   });
   revisions.set(chatId, task);
-  void task.catch(() => console.warn('A background player card could not be refreshed.'))
+  void task.catch(error => logFailure('telegram', 'Background player card refresh failed', error, chatId))
     .finally(() => { if (revisions.get(chatId) === task) revisions.delete(chatId); });
 }
-const settings = new Settings(join(cfg.stateDir, 'groups.sqlite'));
+const settings = (() => {
+  try { return new Settings(join(cfg.stateDir, 'groups.sqlite')); }
+  catch (error) { logFailure('startup', 'Group settings initialization failed', error); throw new Error('Could not initialize group settings.'); }
+})();
 const playbackLogger = new PlaybackLogger({
   tg, stateDir: cfg.stateDir, ownerId: cfg.ownerId, destination: cfg.scope.loggerId, emoji, signal: shutdown.signal, covers,
 });
 const logPlay: (event: RoomEvent) => void = event => {
-  void playbackLogger.log(event).catch(() => console.warn('A /play log was not delivered.'));
+  void playbackLogger.log(event).catch(error => logFailure('logger', 'Playback logger delivery failed', error, event.chatId));
 };
 const unavailable: VoicePort = {
   async start() { throw new Error('Playback assistant is offline. Authorize it locally, then restart Next.'); },
@@ -329,7 +349,7 @@ const unavailable: VoicePort = {
 };
 const mixtapes = (() => {
   try { return new Mixtapes(join(cfg.stateDir, 'mixtapes.sqlite')); }
-  catch { console.warn('Mixtape storage unavailable; listening history and shared mixes will not survive restart.'); return new Mixtapes(); }
+  catch (error) { logFailure('mixtape', 'Persistent mixtape storage unavailable', error); return new Mixtapes(); }
 })();
 const rooms = new Rooms(authorized ? new TelegramVoice(assistant, { audio: (...args) => media.audio(...args) }, undefined, id => hints.get(id)) : unavailable,
   updatePanel, undefined, cfg.scope.max, event => {
@@ -337,7 +357,7 @@ const rooms = new Rooms(authorized ? new TelegramVoice(assistant, { audio: (...a
     if ((event.phase === 'failed' || event.phase === 'interrupted') && trace)
       reportPlaybackFailure({ trace, cause: event.cause, media: event.media, startedMs: event.startedMs });
     try { mixtapes.observe(event); }
-    catch { console.warn('Mixtape could not store a playback event.'); }
+    catch (error) { logFailure('mixtape', 'Playback event persistence failed', error, event.chatId); }
   });
 const blindbeat = new Blindbeat(rooms, emoji);
 const menus = new MenuSessions();
@@ -361,7 +381,7 @@ async function sendMenu(m: Message, actor: User, action: 'start' | 'help' | 'sta
   if (action === 'status' && !mayReadPrivateStatus(m.chat, actor, cfg.ownerId)) return;
   const groupCommand = arg.trim().replace(/^\//, '').toLowerCase();
   if (action === 'help' && pampaCommands.some(command => command === groupCommand)) {
-    await pampa.sendHelp(m, groupCommand).catch(() => console.warn('A group help card could not be delivered.'));
+    await pampa.sendHelp(m, groupCommand).catch(error => logFailure('telegram', 'Group help delivery failed', error, m.chat.id));
     return;
   }
   const token = menus.open(m.chat.id, actor.id);
@@ -374,7 +394,7 @@ async function sendMenu(m: Message, actor: User, action: 'start' | 'help' | 'sta
     menus.bind(token, sent.id);
     await response.finish();
   }
-  catch { menus.discard(token); console.warn('A music menu could not be delivered.'); }
+  catch (error) { menus.discard(token); logFailure('telegram', 'Music menu delivery failed', error instanceof CommandDeliveryError ? error.failure : error, m.chat.id); }
 }
 const progress = setInterval(() => {
   for (const [chat, panel] of panels) {
@@ -400,7 +420,8 @@ const pampa = await installPampa({
   updating: async () => requestingUpdate || await updater.waiting() || requestingUpdate,
   updateStatus: async () => (await updater.status(cfg.ownerId
     ? { mode: 'dm', userId: cfg.ownerId } : undefined, revision)) ?? 'Updater status unavailable.',
-}).catch(async () => {
+}).catch(async error => {
+  logFailure('startup', 'Community storage initialization failed', error);
   clearInterval(progress);
   settings.close();
   await Promise.allSettled([tg.destroy(), assistant.destroy()]);
@@ -412,7 +433,7 @@ const autoUpdate = cfg.autoUpdate && revision ? setInterval(() => {
   requestingUpdate = true;
   void updater.autoRequest(revision, () => occupied() || shutdown.signal.aborted)
     .then(state => { if (state === 'queued') console.log('Automatic Next update queued while idle.'); })
-    .catch(() => console.warn('Automatic Next update check failed.'))
+    .catch(error => logFailure('update', 'Automatic update check failed', error))
     .finally(() => { requestingUpdate = false; });
 }, 60_000) : undefined;
 autoUpdate?.unref();
@@ -439,6 +460,8 @@ const add = async (chat: number, u: User, tracks: Track[], log = false, trace?: 
       if (log) logPlay(event);
     } : undefined, admission);
   } catch (error) {
+    if (!recorded && !shutdown.signal.aborted && !(error instanceof PlaybackPreparationCancelled))
+      logFailure('playback', 'Queue admission failed', error, chat);
     if (trace && !recorded && !shutdown.signal.aborted && !(error instanceof PlaybackPreparationCancelled)) {
       const message = error instanceof Error ? error.message : '';
       const reason = message === 'This would exceed the 30-track queue.' ? 'queue-full' :
@@ -461,10 +484,10 @@ function trackPresence(event: ChatPresence | undefined) {
     hints.delete(event.chat.id);
     replyAnchors.leave(event.chat.id);
     try { mixtapes.forget(event.chat.id); }
-    catch { console.warn('Mixtape could not clear the departed group’s recent history.'); }
-    void Promise.resolve(blindbeat.leave(event.chat.id)).catch(() => console.warn('Could not release a Blindbeat round.'));
+    catch (error) { logFailure('mixtape', 'Departed group history cleanup failed', error, event.chat.id); }
+    void Promise.resolve(blindbeat.leave(event.chat.id)).catch(error => logFailure('playback', 'Blindbeat group cleanup failed', error, event.chat.id));
     for (const [key, selection] of selections) if (selection.group === event.chat.id) selections.delete(key);
-    void rooms.leave(event.chat.id).catch(() => console.warn('Could not release playback after the bot left a chat.'));
+    void rooms.leave(event.chat.id).catch(error => logFailure('playback', 'Departed group playback cleanup failed', error, event.chat.id));
   }
 }
 dispatcher.onChatMemberUpdate(update => trackPresence(presenceFromMember(update, me.id)), -4);
@@ -526,7 +549,7 @@ async function startBlindbeat(m: Message, chat: Chat, actor: User, args: string)
     blindbeatLookups++;
     let tracks;
     try { tracks = await findBlindbeatTracks(args, (query, limit) => media.search(query, limit), shutdown.signal); }
-    catch { await say('The YouTube provider did not answer the Blindbeat search. Try again shortly.'); return; }
+    catch (error) { logMediaFailure('Blindbeat lookup failed', error, chat.id); await say('The YouTube provider did not answer the Blindbeat search. Try again shortly.'); return; }
     finally { blindbeatLookups--; }
     if (shutdown.signal.aborted || absent.has(chat.id) || requestingUpdate || await updater.waiting() || requestingUpdate) return;
     if (!await isAdmin(tg, actor, chat) || absent.has(chat.id) || shutdown.signal.aborted || requestingUpdate) return;
@@ -536,7 +559,8 @@ async function startBlindbeat(m: Message, chat: Chat, actor: User, args: string)
     });
     if (message) await say(message);
     await response.finish();
-  } catch {
+  } catch (error) {
+    logFailure('playback', 'Blindbeat setup failed', error instanceof CommandDeliveryError ? error.failure : error, chat.id);
     await say('Could not prepare a round. Check the YouTube provider and open a group Voice Chat.');
     await response.finish();
   } finally { busy.delete(chat.id); }
@@ -554,6 +578,7 @@ async function browse(m: Message, name: 'play' | 'search' | 'playlist' | 'vplay'
       tracks = name === 'playlist' ? await media.playlist(args) : (await media.candidates(args, ownerPreview)).tracks;
       if (name === 'vplay') tracks = tracks.filter(t => t.source === 'api' && !!t.seconds && t.seconds <= 180);
     } catch (error) {
+      logMediaFailure('Preview lookup failed', error, m.chat.id);
       const reason = error instanceof Error && /^(?:Give |Use |Media API|Local YouTube:|Spotify did not|Apple Music did not|SoundCloud did not|JioSaavn did not|Resso did not)/.test(error.message) ?
         error.message : 'The source did not return usable tracks. Try another name or link.';
       await send(m, info('Preview unavailable', reason, emoji));
@@ -568,9 +593,9 @@ const isPreview = (cmd: string): cmd is 'play' | 'search' | 'playlist' | 'vplay'
 const isControl = (op: string): op is Operation => ['pause', 'resume', 'skip', 'stop'].includes(op);
 async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, args: string, reply: MusicReply) {
   const status = async (heading: string, body: string) => { await reply(info(heading, body, emoji)); };
-  const report = (markup: string) => reply(markup).catch(() => {
+  const report = (markup: string) => reply(markup).catch(error => {
     // An unconfirmed receipt is not a failed playback action. Never resend blindly.
-    console.warn('A music result card could not be confirmed.');
+    logFailure('telegram', 'Music result card was not confirmed', error instanceof CommandDeliveryError ? error.failure : error, chat.id);
   });
   if (name === 'ping') { await reply(botHealth(emoji, !!authorized, (performance.now() - boot) / 1000)); return; }
   if (name === 'settings' || name === 'playmode') {
@@ -585,8 +610,10 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
   }
   if (name === 'lyrics') {
     const current = rooms.view(chat.id);
-    const card = await currentLyrics(media, current, emoji).catch(() =>
-      info('Lyrics unavailable', 'The lyrics provider did not answer. Try again shortly.', emoji));
+    const card = await currentLyrics(media, current, emoji).catch(error => {
+      logMediaFailure('Lyrics lookup failed', error, chat.id);
+      return info('Lyrics unavailable', 'The lyrics provider did not answer. Try again shortly.', emoji);
+    });
     if (current.run !== rooms.view(chat.id).run) {
       await status('Lyrics', 'The track changed during the lookup. Send /lyrics again.'); return;
     }
@@ -605,7 +632,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
   if (name === 'voteskip') {
     const live = rooms.view(chat.id);
     if (!live.current || !live.run) { await status('Skip vote', 'Nothing is playing.'); return; }
-    const member = await bounded(tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }), 8000).catch(() => null);
+    const member = await bounded(tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }), 8000).catch(error => { logFailure('telegram', 'Group member lookup failed', error, chat.id); return null; });
     if (!member || !['member', 'admin', 'creator'].includes(member.status)) {
       await status('Skip vote', 'Only verified group members can vote.'); return;
     }
@@ -649,7 +676,8 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
       }
       if (ok) await report(actionReceipt(emoji, name, rooms.view(chat.id), name === 'remove' ? args : undefined));
       else await status('Control unavailable', 'That action is not available for the current queue or playback position.');
-    } catch {
+    } catch (error) {
+      logFailure('playback', 'Music control failed: ' + name, error instanceof CommandDeliveryError ? error.failure : error, chat.id);
       await report(info('Control not completed', name === 'seek' || name === 'reconnect' ?
         'Check Voice Chat and the assistant’s access. Use /now before retrying. Ref: ' + playbackLogger.reference(chat.id) :
         'Check /queue before trying this action again.', emoji));
@@ -745,6 +773,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
         return;
       }
       markCommandTrace(m.raw, 'playback-failed');
+      if (!shutdown.signal.aborted) logMediaFailure('Playback lookup failed', error, chat.id);
       const problem = error instanceof Error ? error.message : '';
       const detail = /^(?:Use |Give |Reply to |Protected audio|Media API|Local YouTube:|Spotify did not|Apple Music did not|SoundCloud did not|JioSaavn did not|Resso did not)/.test(problem)
         ? problem : 'This source could not be read. Try a song name or a supported audio file.';
@@ -760,6 +789,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
       t.source === 'api' && t.seconds && t.seconds <= 180 ? [{ ...t, video: true }] : []) : result.tracks;
     if (!tracks.length) {
       markCommandTrace(m.raw, 'playback-failed');
+      logMediaFailure('Playback lookup failed', new Error('No matching playable tracks.'), chat.id);
       reportPlaybackFailure({ trace, cause: 'source-failed', media: { stage: 'match', reason: 'no-match' } });
       const detail = name === 'vplay' ? 'Try a YouTube video up to three minutes long.' : 'Try a different song or playlist.';
       await show(info('No tracks found', detail + ' · Ref: ' + trace.reference, emoji)); return;
@@ -789,7 +819,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
         markCommandTrace(m.raw, 'playback-failed');
         await show(info('Playback unavailable', (error instanceof Error ? error.message : 'Try again.') +
           ' · Ref: ' + trace.reference, emoji))
-          .catch(() => console.warn('Playback failure card could not be edited.'));
+          .catch(error => logFailure('telegram', 'Playback failure card edit failed', error, chat.id));
         return;
       }
       const started = !!v.current && v.run !== before.run;
@@ -816,7 +846,7 @@ dispatcher.onNewMessage(m => {
   if (!scope || scope.userId !== cfg.ownerId) { markCommandTrace(m.raw, 'owner-only'); return; }
   markCommandTrace(m.raw, 'owner');
   void playbackLogger.command({ chatId: m.chat.id, actorId: scope.userId }, input.args,
-    async markup => (await send(m, markup)).id).catch(() => console.warn('Playback logger control failed.'));
+    async markup => (await send(m, markup)).id).catch(error => logFailure('logger', 'Playback logger control failed', error, m.chat.id));
   return PropagationAction.Stop;
 }, -2);
 dispatcher.onNewMessage(m => {
@@ -840,12 +870,12 @@ dispatcher.onNewMessage(m => {
       if (state === 'queued') pampa.updateRequested();
       if (state) await send(m, updateCard(state, emoji));
     } finally { requestingUpdate = false; }
-  })().catch(() => console.error('Update command response could not be delivered.'));
+  })().catch(error => logFailure('update', 'Update command delivery failed', error, m.chat.id));
   return PropagationAction.Stop;
 }, -2);
 dispatcher.onNewMessage(m => {
   if (m.chat.type === 'chat' && m.chat.id === cfg.scope.loggerId) {
-    void announce(m.chat.id).catch(() => console.warn('The startup log was not delivered.'));
+    void announce(m.chat.id).catch(error => logFailure('logger', 'Startup log delivery failed', error, m.chat.id));
   }
 }, -3);
 let sendingTestReport = false;
@@ -866,7 +896,7 @@ dispatcher.onNewMessage(m => {
       const fileName = 'venommusic-tests' + (revision ? '-' + revision.slice(0, 12) : '') + '.txt';
       await tg.sendMedia(m.chat.inputPeer, { type: 'document', file, fileName, fileMime: 'text/plain' },
         { replyTo: m.id, mustReply: true, silent: true, abortSignal: AbortSignal.timeout(15_000) });
-    })().catch(() => console.warn('Test report could not be delivered.')).finally(() => { sendingTestReport = false; });
+    })().catch(error => logFailure('telegram', 'Test report delivery failed', error, m.chat.id)).finally(() => { sendingTestReport = false; });
   }
   return PropagationAction.Stop;
 }, -2);
@@ -884,7 +914,7 @@ dispatcher.onNewMessage(m => {
     markCommandTrace(m.raw, 'sender-blocked');
     reportDiagnostic('music-anonymous-sender');
     void send(m, info('Send as yourself', 'Switch from the group identity to your personal account, then try the command again.', emoji))
-      .catch(recordCommandDeliveryFailure);
+      .catch(error => recordCommandDeliveryFailure(error, m.chat.id));
     return;
   }
   const scope = commandContext(chat, actor);
@@ -893,7 +923,7 @@ dispatcher.onNewMessage(m => {
     markCommandTrace(m.raw, 'owner-only');
     return;
   }
-  const quiet = () => console.warn('A command response could not be delivered.');
+  const quiet = (error: unknown) => logFailure('telegram', 'Command delivery failed', error instanceof CommandDeliveryError ? error.failure : error, m.chat.id);
   if (scope === 'channel') {
     const ctx: MenuContext = { assistantOnline: !!authorized, mediaConfigured: false, owner: false, inGroup: false };
     if (parsed.name === 'help') void send(m, helpForInput(emoji, ctx, parsed.args)).catch(quiet);
@@ -942,7 +972,8 @@ dispatcher.onNewMessage(m => {
     if (error instanceof CommandDeliveryError) return;
     markCommandTrace(m.raw, 'handler-failed', error);
     reportDiagnostic('music-command-failed');
-    return send(m, info('Request not completed', 'Check /now before retrying.', emoji)).catch(recordCommandDeliveryFailure);
+    logFailure('bot', 'Music command handler failed: ' + parsed.name, error, chat.id);
+    return send(m, info('Request not completed', 'Check /now before retrying.', emoji)).catch(error => recordCommandDeliveryFailure(error, m.chat.id));
   });
 });
 dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.test(query.dataStr ?? ''), query => { void (async () => {
@@ -953,9 +984,12 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
     const art = commandArt.take(chat.id, chat.inputPeer);
     const emit = (richMessage: Parameters<Parameters<typeof renderPlayerUi<Message>>[1]>[0]) => query.editMessage({ richMessage });
     return bounded(group(chat) ? renderPlayerUi(content, emit, art, emoji) :
-      render(content, emit, text => query.editMessage({ text }), art, emoji), 14000);
+      render(content, emit, text => query.editMessage({ text }), art, emoji), 14000).catch(error => {
+      if (rpcError(error) !== 'MESSAGE_NOT_MODIFIED') logFailure('telegram', 'Playback callback card edit failed', error, chat.id);
+      throw error;
+    });
   };
-  const answer = (text?: string) => bounded(Promise.resolve().then(() => query.answer(text ? { text } : undefined)), 4000).catch(() => {});
+  const answer = (text?: string) => bounded(Promise.resolve().then(() => query.answer(text ? { text } : undefined)), 4000).catch(error => logFailure('telegram', 'Callback answer failed', error, chat.id));
   if (data.startsWith('vmlog:')) {
     if (actor.id !== cfg.ownerId) { await answer('Owner only.'); return; }
     const result = await playbackLogger.callback({ chatId: chat.id, actorId: actor.id, messageId: query.messageId },
@@ -1010,6 +1044,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
         await edit(info('Mixtape queued', tracks.length + ' tracks added.' + (skipped ? ' ' + skipped + ' unavailable.' : ''), emoji));
       }
     } catch (error) {
+      if (!(error instanceof PlaybackPreparationCancelled)) logFailure('playback', 'Mixtape replay failed', error, chat.id);
       await edit(error instanceof PlaybackPreparationCancelled
         ? info('Mixtape cancelled', 'This attempt will not add more tracks.', emoji)
         : info('Mixtape not confirmed', 'Check /queue before trying the share code again.', emoji)).catch(() => {});
@@ -1022,7 +1057,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
   }
   if (data.startsWith(blindbeatCallback)) {
     if (absent.has(chat.id)) return;
-    const member = await bounded(tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }), 6000).catch(() => null);
+    const member = await bounded(tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }), 6000).catch(error => { logFailure('telegram', 'Group member lookup failed', error, chat.id); return null; });
     if (!member || !(['member', 'admin', 'creator'].includes(member.status) ||
       (member.status === 'restricted' && member.isMember))) { await answer('Only verified group members can join this round.'); return; }
     const play = blindbeatPlay(data);
@@ -1046,7 +1081,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
         updatePanel(chat.id, next);
         if (!started) await edit(info('Blindbeat track queued', 'The full track was added to this group’s queue.', emoji));
       }
-    } catch { await edit(info('Playback not confirmed', 'Check /queue before retrying.', emoji)).catch(() => {}); }
+    } catch (error) { logFailure('playback', 'Button playback failed', error, chat.id); await edit(info('Playback not confirmed', 'Check /queue before retrying.', emoji)).catch(() => {}); }
     finally { if (play) busy.delete(chat.id); }
     return;
   }
@@ -1080,6 +1115,7 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
         await edit(playerCard(rooms.view(chat.id), emoji, true)).catch(() => {});
       }
     } catch (error) {
+      if (!(error instanceof PlaybackPreparationCancelled)) logFailure('playback', 'Selected track failed', error, chat.id);
       await edit(error instanceof PlaybackPreparationCancelled
         ? info('Playback cancelled', 'The requester or an admin ended this attempt.', emoji)
         : info('Playback unavailable', 'Check /now before retrying. Ref: ' + entry.trace.reference, emoji)).catch(() => {});
@@ -1118,13 +1154,13 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vmlog|vmmix|vmbb|vm):/.t
       if (target && panels.get(chat.id)?.id !== query.messageId)
         await editPanel(chat.id, chat.inputPeer, query.messageId, playerCard(target.view, emoji), target.photo, true).catch(() => {});
     }
-  } catch { await edit(info('Control not completed', 'Use /now to check the current stream.', emoji)).catch(() => {}); }
+  } catch (error) { logFailure('playback', 'Button control failed: ' + op, error, chat.id); await edit(info('Control not completed', 'Use /now to check the current stream.', emoji)).catch(() => {}); }
   finally { busy.delete(chat.id); }
-})().catch(() => console.warn('A playback button could not be processed.')); });
+})().catch(error => logFailure('telegram', 'Playback button failed', error, query.chat.id)); });
 dispatcher.onError((error, update) => {
   if (update.name === 'new_message') markCommandTrace(update.data.raw, 'handler-failed', error);
   reportDiagnostic('dispatcher');
-  console.error('A Telegram update could not be processed.');
+  logFailure('telegram', 'Dispatcher update failed', error, update.name === 'new_message' ? update.data.chat.id : undefined);
   return true;
 });
 let mediaSetupTimer: ReturnType<typeof setInterval> | undefined;
@@ -1132,7 +1168,8 @@ if (revision && authorized) {
   // Acknowledge this exact process only after bot/assistant authorization
   // and handler installation. An old PID cannot satisfy host verification.
   try { await markReady(cfg.stateDir, revision); }
-  catch {
+  catch (error) {
+    logFailure('startup', 'Release readiness could not be recorded', error);
     await close();
     throw new Error('Could not write managed release readiness.');
   }
@@ -1161,20 +1198,20 @@ const provisionMedia = async () => {
           localYoutube = local;
           fallbackYoutube = fallback;
         }
-      } catch { autoMediaStage = 'partial'; }
+      } catch (error) { autoMediaStage = 'partial'; logFailure('media', 'Managed media refresh failed', error); }
     }, () => {
       const tools = inspectMediaTools(cfg.stateDir, cfg.ffmpeg, false);
       return tools.ytDlp && tools.ffmpeg && tools.aria2 && tools.runtimes.length === 4 && tools.wpc === 'detected';
     });
-  } catch {
+  } catch (error) {
     autoMediaStage = 'unavailable';
-    console.warn('Managed YouTube setup could not be verified.');
+    logFailure('media', 'Managed YouTube setup verification failed', error);
   } finally { mediaProvisionRunning = false; }
 };
 mediaSetupTimer = managedSetup ? setInterval(() => { void provisionMedia(); }, 30 * 60_000) : undefined;
 mediaSetupTimer?.unref();
 void provisionMedia();
-void announce().catch(() => console.warn('The startup log was not delivered.'));
+void announce().catch(error => logFailure('logger', 'Startup log delivery failed', error, cfg.scope.loggerId));
 async function close() {
   if (shutdown.signal.aborted) return;
   shutdown.abort();
@@ -1190,6 +1227,6 @@ async function close() {
   await Promise.allSettled([tg.destroy(), assistant.destroy()]);
   pampa.stop();
 }
-const terminate = () => { void close().catch(() => { process.exitCode = 1; }); };
+const terminate = () => { void close().catch(error => { logFailure('shutdown', 'Bot shutdown failed', error); process.exitCode = 1; }); };
 process.once('SIGTERM', terminate);
 process.once('SIGINT', terminate);
