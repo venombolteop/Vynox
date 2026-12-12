@@ -65,7 +65,8 @@ export class TelegramVoice implements VoicePort {
     const current = this.prefetch.get(chat);
     if (track && current && sameTrack(track, current.track)) return;
     if (current) this.discardPrepared(chat);
-    if (!track || track.video || this.preparingCount >= 2 || this.prefetch.size >= 2) return;
+    // Public post permissions are checked at use, not speculatively while queued.
+    if (!track || track.video || track.telegram?.publicUsername || this.preparingCount >= 2 || this.prefetch.size >= 2) return;
     const cancel = new AbortController();
     this.preparingCount++;
     const result = Promise.resolve().then(() => inLogChat(chat, () => this.media.audio(track, 0, undefined, cancel.signal)))

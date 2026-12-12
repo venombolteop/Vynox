@@ -43,6 +43,11 @@ export class AssistantRecovery<A extends AssistantAccount, C extends AssistantCl
   }
 
   get account(): A | null { return this.active?.account ?? null; }
+  /** Only the verified, currently connected assistant may fetch linked public media. */
+  get mediaClient(): C | undefined {
+    const active = this.active;
+    return !this.closing && active?.online() ? active.client : undefined;
+  }
   get voice(): V | undefined { return this.active?.voice; }
   get online(): boolean {
     return this.active?.online() ?? false;

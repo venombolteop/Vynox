@@ -277,7 +277,7 @@ export class Media {
     const signal = signals.length ? AbortSignal.any(signals) : undefined;
     signal?.throwIfAborted();
     if (!Number.isInteger(offset) || offset < 0 || offset >= limitSeconds) throw new Error('Invalid playback position.');
-    if (track.video && (track.source !== 'api' || !track.seconds || track.seconds > videoSeconds || offset >= track.seconds)) {
+    if (track.video && (track.source !== 'api' && !(track.source === 'telegram' && track.telegram?.publicUsername) || !track.seconds || track.seconds > videoSeconds || offset >= track.seconds)) {
       throw new Error('Video playback requires an available clip of up to three minutes.');
     }
     const dir = await mkdtemp(join(tmpdir(), 'venommusic-next-')).catch(error => {
@@ -297,8 +297,8 @@ export class Media {
         const meta = await stat(input);
         if (!meta.isFile() || meta.size < 1 || meta.size > sampleBytes) throw new Error('Test file must be 1 byte to 64 MiB.');
       } else if (track.source === 'telegram') {
-        if (!this.telegram) throw new Error('Telegram audio is not configured.');
-        input = join(dir, 'telegram-audio');
+        if (!this.telegram) throw new Error('Telegram media is not configured.');
+        input = join(dir, 'telegram-media');
         await pipeline(this.telegram(track, signal), createWriteStream(input, { mode: 0o600 }), { signal });
       } else {
         const partial = join(dir, 'source');

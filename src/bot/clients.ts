@@ -44,12 +44,11 @@ export async function createBotClients(deps: {
   const shutdown = new AbortController();
   const covers = new TrackCovers(tg, fetch, Date.now, shutdown.signal);
   const commandArt = new CommandArt(tg, shutdown.signal);
-  const createMedia = (options: typeof cfg) => new Media(options, fetch,
-    (track, signal) => downloadTelegram(tg, track, signal), shutdown.signal);
-  const mediaState = {
-    current: createMedia(cfg), localYoutube: cfg.localYoutube, fallbackYoutube: cfg.fallbackYoutube,
-    stage: undefined as AutoMediaStage | undefined,
-  };
+  const createMedia = (options: typeof cfg): Media => new Media(options, fetch, (track, signal) => {
+    const reader = track.telegram?.publicUsername ? assistant.mediaClient : tg;
+    if (!reader) throw new Error('The playback assistant is offline.');
+    return downloadTelegram(reader, track, signal);
+  }, shutdown.signal);
   const unavailable: VoicePort = {
     async start() { throw new Error('Playback assistant is offline. Authorize it locally, then restart Next.'); },
     async stop() {}, async pause() { return false; }, async resume() { return false; },
@@ -73,6 +72,10 @@ export async function createBotClients(deps: {
     onOnline: () => { recovery.onOnline?.(); },
     onFailure: error => logFailure('startup', 'Playback assistant login or cleanup failed. Automatic retry is enabled.', error),
   });
+  const mediaState = {
+    current: createMedia(cfg), localYoutube: cfg.localYoutube, fallbackYoutube: cfg.fallbackYoutube,
+    stage: undefined as AutoMediaStage | undefined,
+  };
   const boot = performance.now();
   const startedAt = new Date();
   const me = await tg.start({ botToken: cfg.botToken }).catch(async error => {

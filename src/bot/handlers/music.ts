@@ -206,9 +206,9 @@ export function createMusicHandler(deps: {
     }
     if (blocked(chat.id)) { await status('One request at a time', 'A music request is already being prepared.'); return; }
     const logThisPlay = name === 'play' && /^\/play(?:@[a-z0-9_]+)?(?:\s|$)/i.test(m.text.trim());
-    const telegramLink = name === 'play' && isTelegramPostInput(args);
+    const telegramLink = (name === 'play' || name === 'vplay') && isTelegramPostInput(args);
     const trace = playbackTrace(name === 'playlist' ? '/playlist' : name === 'search' ? '/search' :
-      name === 'vplay' ? '/vplay' : '/play', telegramLink ? 'Telegram audio post' : requestSource(args, name === 'playlist'));
+      name === 'vplay' ? '/vplay' : '/play', telegramLink ? (name === 'vplay' ? 'Telegram video post' : 'Telegram audio post') : requestSource(args, name === 'playlist'));
     const ticket = name === 'search' ? undefined : admissions.begin(chat.id, actor.id);
     if (name !== 'search' && !ticket) return;
     busy.add(chat.id);
@@ -218,7 +218,7 @@ export function createMusicHandler(deps: {
         try {
           return await waitForAdmission(ticket, async () => name === 'playlist' ? { tracks: await mediaState.current.playlist(args), playlist: true as const } :
             !args ? { tracks: [await telegramTrack(tg, m)] } :
-              telegramLink ? { tracks: [await telegramLinkTrack(tg, args, ticket?.signal)] } :
+              telegramLink ? { tracks: [await telegramLinkTrack(assistant.mediaClient, args, ticket?.signal, name === 'vplay')] } :
               name === 'play' ? mediaState.current.playRequest(args) : mediaState.current.candidates(args));
         } finally { markCommandTrace(m.raw, 'lookup-done'); }
       }, () => reply(info('Working on your request',
@@ -257,12 +257,12 @@ export function createMusicHandler(deps: {
       }
       const { catalog } = result;
       const tracks: Track[] = name === 'vplay' ? result.tracks.flatMap(t =>
-        t.source === 'api' && t.seconds && t.seconds <= 180 ? [{ ...t, video: true }] : []) : result.tracks;
+        (t.source === 'api' || t.source === 'telegram' && t.video) && t.seconds && t.seconds <= 180 ? [{ ...t, video: true }] : []) : result.tracks;
       if (!tracks.length) {
         markCommandTrace(m.raw, 'playback-failed');
         logMediaFailure('Playback lookup failed', new Error('No matching playable tracks.'), chat.id);
         reportPlaybackFailure({ trace, cause: 'source-failed', media: { stage: 'match', reason: 'no-match' } });
-        const detail = name === 'vplay' ? 'Try a YouTube video up to three minutes long.' : 'Try a different song or playlist.';
+        const detail = name === 'vplay' ? 'Try a YouTube video or a public Telegram video post up to three minutes long.' : 'Try a different song or playlist.';
         await show(info('No tracks found', detail + ' · Ref: ' + trace.reference, emoji)); return;
       }
       if (name === 'search' || catalog) {

@@ -112,7 +112,7 @@ export function mediaFailureRows(media: MediaDiagnostic | undefined): Detail[] {
 }
 
 export const playbackCommands = ['/play', '/playlist', '/vplay', '/search'] as const;
-export const playbackSources = ['YouTube playlist', 'YouTube video', 'Keyword search', 'Telegram attachment', 'Telegram audio post', 'Unsupported link',
+export const playbackSources = ['YouTube playlist', 'YouTube video', 'Keyword search', 'Telegram attachment', 'Telegram audio post', 'Telegram video post', 'Unsupported link',
   'Spotify', 'Apple Music', 'SoundCloud', 'JioSaavn', 'Resso'] as const;
 export type PlaybackTrace = { reference: string; command: typeof playbackCommands[number]; source: typeof playbackSources[number] };
 

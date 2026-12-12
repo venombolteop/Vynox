@@ -65,10 +65,12 @@ test('assistant retries after boot failure, updating live health and the existin
   login.resolve();
   await until(() => controller.online);
   assert.equal(controller.account, human);
+  assert.equal(controller.mediaClient?.isConnected, true);
   await port.start(123);
   assert.deepEqual(played, [123]);
   assert.equal(port.hasSession(123), true);
   connectionChanged('offline');
+  assert.equal(controller.mediaClient, undefined);
   assert.equal(controller.online, false);
   assert.equal(port.hasSession(123), true, 'retain session ownership during MTProto reconnect');
   connectionChanged('connecting');
@@ -76,6 +78,7 @@ test('assistant retries after boot failure, updating live health and the existin
   connectionChanged('connected');
   assert.equal(controller.online, true);
   controller.stopAttempts();
+  assert.equal(controller.mediaClient, undefined);
   assert.equal(controller.online, true);
   await controller.close();
   assert.equal(controller.online, false);

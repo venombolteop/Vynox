@@ -1,16 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { createMusicHandler } from '../dist/bot/handlers/music.js';
+import { TelegramVoice } from '../dist/voice/telegram.js';
+import { Media } from '../dist/media/provider.js';
+import { openDecoder } from '../dist/media/ffmpeg-stream.js';
 import { PlaybackAdmissions } from '../dist/playback/admission.js';
 import { downloadTelegram, isTelegramPostInput, parseTelegramAudioLink, telegramLinkTrack } from '../dist/media/platforms/telegram.js';
 
 const example = 'https://t.me/FixtureMediaArchive_qa/552208';
 const peer = { _: 'inputPeerChannel', channelId: 6789 };
-const chat = { id: -1000000006789, type: 'chat', username: 'FixtureMediaArchive_qa', inputPeer: peer };
+const chat = { id: -1000000006789, type: 'chat', chatType: 'supergroup', username: 'FixtureMediaArchive_qa', inputPeer: peer };
 const audio = { type: 'audio', raw: { id: 900n }, fileSize: 1024, duration: 261, title: 'Fixture Song', performer: 'Fixture Artist' };
 const post = { id: 552208, chat, media: audio, canBeForwarded: true };
 function fixture() {
-  const state = { peer, post, read: 0, resolved: 0, downloaded: 0 };
+  const state = { peer, post, chat, read: 0, resolved: 0, downloaded: 0, bytes: Buffer.from('audio') };
   return { state, tg: {
     async resolvePeer(name, force) {
       assert.equal(name, '@fixturemediaarchive_qa');
@@ -18,6 +25,7 @@ function fixture() {
       state.resolved++;
       return state.peer;
     },
+    async getFullChat(input) { assert.equal(input, state.peer); return state.chat; },
     async getMessages(input, ids) {
       assert.equal(input, state.peer);
       assert.deepEqual(ids, [552208]);
@@ -25,9 +33,9 @@ function fixture() {
       return [state.post];
     },
     async *downloadAsIterable(media) {
-      assert.equal(media, audio);
+      assert.equal(media, state.post.media);
       state.downloaded++;
-      yield Buffer.from('audio');
+      yield state.bytes;
     },
   } };
 }
@@ -41,7 +49,7 @@ test('Telegram link parsing accepts exact public posts and topic links, not priv
     'https://t.me/FixtureMediaArchive_qa/0', example + '?comment=3', example + '?single&single', example + '#comment',
     'https://t.me.evil.test/FixtureMediaArchive_qa/552208', 'https://me@t.me/FixtureMediaArchive_qa/552208', 'https://t.me:443/FixtureMediaArchive_qa/552208']) {
     assert.equal(parseTelegramAudioLink(link), undefined);
-    await assert.rejects(telegramLinkTrack({ resolvePeer: () => assert.fail('invalid URL must not resolve') }, link), /public Telegram audio post link/);
+    await assert.rejects(telegramLinkTrack({ resolvePeer: () => assert.fail('invalid URL must not resolve') }, link), /public Telegram post link/);
   }
 });
 
@@ -51,16 +59,18 @@ test('/play admits the linked Telegram attachment, never a YouTube search or med
   const actor = { id: 42 };
   const additions = [];
   const handler = createMusicHandler({
-    tg, assistant: { online: true }, updater: { waiting: async () => false }, updates: { requesting: false },
+    tg: { resolvePeer: () => assert.fail('public media must not use the bot account'),
+      getMessages: () => assert.fail('public media must not use the bot account') },
+    assistant: { online: true, mediaClient: tg }, updater: { waiting: async () => false }, updates: { requesting: false },
     settings: { mode: () => 'open' }, blocked: () => false, busy: new Set(), admissions: new PlaybackAdmissions(),
     emoji: {}, rooms: { view: () => ({}) }, editPanel: async () => ({ id: 2 }), updatePanel: () => {},
     playerCard: () => 'card', shutdown: new AbortController(),
-    mediaState: { current: { playRequest: () => assert.fail('not a YouTube query') } },
+    mediaState: { current: { playRequest: () => assert.fail('not a YouTube query'), candidates: () => assert.fail('not a YouTube query') } },
     async add(groupId, sender, tracks, log, trace) {
       assert.equal(groupId, destination.id);
       assert.equal(sender, actor);
-      assert.equal(log, true);
-      assert.equal(trace.source, 'Telegram audio post');
+      assert.equal(log, trace.command === '/play');
+      assert.ok(['Telegram audio post', 'Telegram video post'].includes(trace.source));
       additions.push(...tracks);
       return {};
     },
@@ -74,20 +84,30 @@ test('/play admits the linked Telegram attachment, never a YouTube search or med
   assert.equal(state.downloaded, 0);
   assert.equal((await Array.fromAsync(downloadTelegram(tg, track)))[0].toString(), 'audio');
   assert.equal(state.resolved, 2);
+
+  state.post = { ...post, media: { ...audio, type: 'video', duration: 90, fileName: 'clip.mp4' } };
+  const videoChat = { ...chat, chatType: 'channel' };
+  state.chat = videoChat;
+  state.post.chat = videoChat;
+  await handler({ id: 11, chat: destination, text: '/vplay ' + example, raw: {} }, destination, actor,
+    'vplay', example, async () => ({ id: 3 }));
+  assert.equal(additions.length, 2);
+  assert.equal(additions[1].title, 'clip.mp4');
+  assert.equal(additions[1].video, true);
 });
 
 test('missing, wrong, protected, expired, oversize or unsupported public posts stay unplayable', async () => {
   const { tg, state } = fixture();
   for (const value of [null, { ...post, id: 123 }, { ...post, canBeForwarded: false }, { ...post, ttlPeriod: 12 },
-    { ...post, chat: { ...chat, hasContentProtection: true } }, { ...post, chat: { ...chat, username: null } },
-    { ...post, chat: { ...chat, isRestricted: true } }, { ...post, media: { ...audio, type: 'video' } },
+    { ...post, chat: { ...chat, hasContentProtection: true } }, { ...post, chat: { ...chat, id: -1000000009999 } },
+    { ...post, chat: { ...chat, isRestricted: true } }, { ...post, media: { ...audio, type: 'video', isAnimation: true } },
     { ...post, media: { ...audio, fileSize: 64 * 1024 * 1024 + 1 } }, { ...post, media: { ...audio, duration: 721 } }]) {
     state.post = value;
-    await assert.rejects(telegramLinkTrack(tg, example), /public post the bot can open/);
+    await assert.rejects(telegramLinkTrack(tg, example), /public Telegram post the assistant can open/);
   }
   state.peer = { _: 'inputPeerUser', userId: 45 };
   const reads = state.read;
-  await assert.rejects(telegramLinkTrack(tg, example), /public post/);
+  await assert.rejects(telegramLinkTrack(tg, example), /public Telegram post/);
   assert.equal(state.read, reads);
   assert.equal(state.downloaded, 0);
 });
@@ -95,11 +115,11 @@ test('missing, wrong, protected, expired, oversize or unsupported public posts s
 test('queued audio is not fetched from a private, renamed, or replaced source', async () => {
   const { tg, state } = fixture();
   const track = await telegramLinkTrack(tg, example);
-  for (const replacement of [{ ...post, chat: { ...chat, username: null } },
+  for (const replacement of [{ ...post, chat: { ...chat, id: -1000000009999 } },
     { ...post, media: { ...audio, raw: { id: 901n } } },
     { ...post, chat: { ...chat, id: -1000000009876 } }]) {
     state.post = replacement;
-    await assert.rejects(Array.fromAsync(downloadTelegram(tg, track)), /changed or is unavailable/);
+    await assert.rejects(Array.fromAsync(downloadTelegram(tg, track)), /changed or is unavailable|did not return the requested/);
   }
   const denied = new Error('CHANNEL_PRIVATE');
   await assert.rejects(telegramLinkTrack({ ...tg, resolvePeer: async () => { throw denied; } }, example),
@@ -113,4 +133,63 @@ test('cancelling public-post preparation after peer resolution avoids looking up
     async resolvePeer() { controller.abort(new Error('cancelled')); return peer; },
     getMessages() { assert.fail('aborted lookup must not start another RPC'); },
   }, example, controller.signal), /cancelled/);
+});
+
+test('public media lookup does not read posts using private membership privileges', async () => {
+  const { tg, state } = fixture();
+  for (const replacement of [
+    { ...chat, username: null }, { ...chat, hasJoinRequests: true },
+    { ...chat, hasHiddenHistory: true }, { ...chat, historyMinId: 552209 },
+    { ...chat, hasContentProtection: true }, { ...chat, chatType: 'monoforum' },
+  ]) {
+    state.chat = replacement;
+    await assert.rejects(telegramLinkTrack(tg, example), /public Telegram post/);
+  }
+  assert.equal(state.read, 0, 'no message lookup in any rejected chat');
+  state.chat = chat;
+  const track = await telegramLinkTrack(tg, example);
+  state.chat = { ...chat, id: -1000000005678 };
+  await assert.rejects(Array.fromAsync(downloadTelegram(tg, track)), /no longer public/);
+  assert.equal(state.read, 1, 'reassigned peer never gets read on download');
+  assert.equal(state.downloaded, 0);
+});
+
+test('Telegram video streams through existing FFmpeg playback, and /play extracts only its audio', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'vm-telegram-video-test-'));
+  try {
+    const clip = join(directory, 'clip.mp4');
+    execFileSync('/usr/bin/ffmpeg', ['-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=96x64:rate=15',
+      '-f', 'lavfi', '-i', 'sine=frequency=900', '-t', '0.5', '-c:v', 'mpeg4', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-threads', '1', clip]);
+    const { tg, state } = fixture();
+    state.bytes = await readFile(clip);
+    state.post = { ...post, media: { type: 'video', raw: { id: 901n }, fileSize: state.bytes.length, duration: 0.5 } };
+    const provider = new Media({ ffmpeg: '/usr/bin/ffmpeg' }, () => assert.fail('media API must never fetch a Telegram post'),
+      (track, signal) => downloadTelegram(tg, track, signal));
+    for (const video of [false, true]) {
+      const track = await telegramLinkTrack(tg, example, undefined, video);
+      assert.equal(!!track.video, video);
+      const prepared = await provider.audio(track);
+      try {
+        assert.equal(!!prepared.video, video);
+        assert.deepEqual(await readdir(dirname(prepared.path)), ['telegram-media']);
+        const decoder = openDecoder({ ...prepared, offset: 0 }, video ? 'video' : 'audio');
+        try { assert.ok((await decoder.read(video ? 96 * 64 * 3 / 2 : 1920)).length > 0); }
+        finally { await decoder.close(); }
+      } finally { await prepared.dispose(); }
+    }
+    state.post.media.duration = 181;
+    await assert.rejects(telegramLinkTrack(tg, example, undefined, true), /3 minutes/);
+    assert.equal((await telegramLinkTrack(tg, example)).seconds, 181);
+    await assert.rejects(telegramLinkTrack(undefined, example), /assistant is offline/);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('queued public Telegram posts are not downloaded speculatively', async () => {
+  const { tg } = fixture();
+  const track = await telegramLinkTrack(tg, example);
+  let requests = 0;
+  const voice = new TelegramVoice({}, { async audio() { requests++; throw new Error('unexpected preparation'); } });
+  voice.prepareNext(-10009999, track);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests, 0);
 });
