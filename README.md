@@ -46,6 +46,31 @@ chmod 600 .env
 
 4. Try `/ping` in Telegram, then `/play sample` in the test group. Join the call from another account to confirm the audio is audible. See the [live test checklist](docs/voice-test.md) before deploying over an existing service.
 
+### Optional: assistant mtcute string session
+
+By default, `npm run assistant:login` authorizes the assistant into
+`assistant.session` under the state directory. To use an existing **mtcute
+string session** instead:
+
+1. Export a session for a dedicated user account you control with [mtcute's local
+   session export](https://mtcute.dev/guide/topics/storage#session-strings).
+   Don't use a bot token, a Pyrogram/Telethon string, or your personal account.
+2. Save the single-line string to a regular file outside the checkout. Make
+   the file readable only by the service user (`chmod 600` and appropriate
+   ownership). Keep the file and its contents out of Git, logs, and chat.
+3. Set `VM_ASSISTANT_SESSION_FILE=/absolute/path/to/assistant-string.txt` in the
+   deployment environment. In Docker, mount the file read-only and use its
+   container path. Start Next directly; skip `npm run assistant:login`.
+4. Check `/ping` for assistant readiness, then try playback in a private test
+   group.
+
+The bot token still authorizes the bot separately. In string mode, the assistant
+imports into memory; it never replaces the existing `assistant.session`. If the
+configured string is invalid or revoked, the assistant stays offline rather
+than silently connecting as another account. Unset the option and restart to
+return to the existing SQLite session. A string is an account credential:
+never enter OTPs, 2FA passwords, or session strings into a Telegram bot.
+
 ### Configuration
 
 See [`.env.example`](.env.example) for the full template. Keep tokens, login codes, sessions, media keys and SQLite state off Git and out of chat.
@@ -53,6 +78,7 @@ See [`.env.example`](.env.example) for the full template. Keep tokens, login cod
 | Setting | When to use it |
 | --- | --- |
 | `VM_API_ID`, `VM_API_HASH`, `VM_BOT_TOKEN` | Required for the Next bot and assistant setup. |
+| `VM_ASSISTANT_SESSION_FILE` | Optional absolute path to a private mtcute string-session file. Leave unset to use the default SQLite assistant login. |
 | `VM_MEDIA_MODE` | `auto` (configured API first, installed yt-dlp on outages or when no API is configured), `api` (API only), or `local` (yt-dlp first). See [standalone YouTube setup](docs/local-youtube.md). |
 | `VM_MEDIA_URL`, `VM_MEDIA_KEY` | Optional [Venom media API](https://github.com/venombolteop/venom-media-api) for search, playback, playlists and lyrics. HTTP is loopback-only; other hosts require HTTPS. |
 | `VM_STATE_DIR` | Persistent state directory. Standalone YouTube tools, quality settings and optional credentials live in its private `youtube/` subdirectory. |

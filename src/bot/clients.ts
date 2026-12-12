@@ -1,11 +1,12 @@
 import { logFailure } from '../log.js';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { TelegramClient, type Chat, type User } from '@mtcute/node';
+import { MemoryStorage, TelegramClient, type Chat, type User } from '@mtcute/node';
 import { config } from '../config/env.js';
 import { type AutoMediaStage } from '../modules/update/media-setup.js';
 import { isMusicGroup } from '../config/scope.js';
 import { AssistantRecovery } from './assistant-recovery.js';
+import { importAssistantSessionFile } from './assistant-session-file.js';
 import { botCommandHandles } from './command-input.js';
 import { Media } from '../media/provider.js';
 import { downloadTelegram } from '../media/platforms/telegram.js';
@@ -54,8 +55,13 @@ export async function createBotClients(deps: {
     async stop() {}, async pause() { return false; }, async resume() { return false; },
   };
   const recovery: { onOnline?: () => void } = {};
+  const sessionFile = cfg.assistantSessionFile;
   const assistant = new AssistantRecovery<User, TelegramClient, TelegramVoice>({
-    create: () => client('assistant'),
+    create: () => sessionFile
+      ? new TelegramClient({ apiId: cfg.apiId, apiHash: cfg.apiHash, storage: new MemoryStorage(), logLevel: 0 })
+      : client('assistant'),
+    prepare: sessionFile ? (assistantClient, signal) =>
+      importAssistantSessionFile(assistantClient, sessionFile, signal) : undefined,
     watchConnection: (connected, listener) => {
       const events = connected._client.onConnectionState;
       events.add(listener);

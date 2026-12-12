@@ -13,6 +13,7 @@ export type AssistantConnectionState = 'offline' | 'connecting' | 'updating' | '
 
 interface Options<A extends AssistantAccount, C extends AssistantClient<A>, V extends VoicePort> {
   create(): C;
+  prepare?(client: C, signal: AbortSignal): Promise<void>;
   voice(client: C): V;
   watchConnection?(client: C, listener: (state: AssistantConnectionState) => void): () => void;
   fallback: VoicePort;
@@ -102,6 +103,8 @@ export class AssistantRecovery<A extends AssistantAccount, C extends AssistantCl
       unwatch = this.options.watchConnection?.(client, state => { connection = state; });
       const account = await Promise.race([
         (async () => {
+          if (this.options.prepare) await this.options.prepare(client, signal);
+          signal.throwIfAborted();
           await client.connect();
           signal.throwIfAborted();
           return client.getMe();
