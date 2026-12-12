@@ -9,7 +9,7 @@ import { replyScope } from '../reply-anchors.js';
 import { mediaDiagnostic } from '../../media/failure.js';
 import { Media } from '../../media/provider.js';
 import { requestSource } from '../../media/platforms/catalogs.js';
-import { telegramTrack } from '../../media/platforms/telegram.js';
+import { isTelegramPostInput, telegramLinkTrack, telegramTrack } from '../../media/platforms/telegram.js';
 import { PlaybackAdmissions, PlaybackPreparationCancelled, waitForAdmission } from '../../playback/admission.js';
 import { Rooms, type PlayView, type Track, type Operation } from '../../playback/rooms.js';
 import { isAdmin, mayControl, seekSeconds, type MusicCommand } from '../../modules/music/access.js';
@@ -206,8 +206,9 @@ export function createMusicHandler(deps: {
     }
     if (blocked(chat.id)) { await status('One request at a time', 'A music request is already being prepared.'); return; }
     const logThisPlay = name === 'play' && /^\/play(?:@[a-z0-9_]+)?(?:\s|$)/i.test(m.text.trim());
+    const telegramLink = name === 'play' && isTelegramPostInput(args);
     const trace = playbackTrace(name === 'playlist' ? '/playlist' : name === 'search' ? '/search' :
-      name === 'vplay' ? '/vplay' : '/play', requestSource(args, name === 'playlist'));
+      name === 'vplay' ? '/vplay' : '/play', telegramLink ? 'Telegram audio post' : requestSource(args, name === 'playlist'));
     const ticket = name === 'search' ? undefined : admissions.begin(chat.id, actor.id);
     if (name !== 'search' && !ticket) return;
     busy.add(chat.id);
@@ -217,6 +218,7 @@ export function createMusicHandler(deps: {
         try {
           return await waitForAdmission(ticket, async () => name === 'playlist' ? { tracks: await mediaState.current.playlist(args), playlist: true as const } :
             !args ? { tracks: [await telegramTrack(tg, m)] } :
+              telegramLink ? { tracks: [await telegramLinkTrack(tg, args, ticket?.signal)] } :
               name === 'play' ? mediaState.current.playRequest(args) : mediaState.current.candidates(args));
         } finally { markCommandTrace(m.raw, 'lookup-done'); }
       }, () => reply(info('Working on your request',
