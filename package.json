@@ -6,6 +6,9 @@
   "engines": {
     "node": ">=24 <25"
   },
+  "allowScripts": {
+    "better-sqlite3@12.11.1": true
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "doctor": "node --env-file-if-exists=.env dist/tools/doctor.js",
