@@ -1,29 +1,38 @@
 <p align="center">
-  <img src="docs/assets/venommusic-next.svg" width="960" alt="VenomMusic Next — Telegram Voice Chat playback and group tools">
+  <img src="docs/assets/venommusic-next.svg" width="960" alt="VenomMusic Next — Music for Telegram Voice Chat">
 </p>
 
-# VenomMusic Next
+<h1 align="center">VenomMusic Next</h1>
 
-**Play music in Telegram Voice Chat. Keep the queue, moderation and community tools in the same bot.**
+<p align="center"><strong>Run the soundtrack and the group from the same Telegram bot.</strong></p>
 
-A private TypeScript rebuild of [VenomMusic](https://github.com/venombolteop/VenomMusic) with PampaRobot group tools built in. **mtcute** handles Telegram over MTProto; a separate Telegram assistant uses **NTgCalls** to play audio and short videos in Voice Chat. No HTTP Bot API or Python playback worker is used.
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#music-commands">Commands</a> ·
+  <a href="#group-tools">Group tools</a> ·
+  <a href="#deployment-and-updates">Deploy</a> ·
+  <a href="#architecture">Architecture</a>
+</p>
 
-[Quick start](#quick-start) · [Music commands](#music-commands) · [Group tools](#group-tools) · [Telegram UI](#telegram-ui) · [Deployment](#deployment-and-updates) · [Architecture](#architecture)
+<p align="center"><code>Node.js 24</code> · <code>TypeScript</code> · <code>MTProto / mtcute</code> · <code>NTgCalls</code> · <code>FFmpeg</code></p>
 
-## What you get
+A TypeScript rebuild of [VenomMusic](https://github.com/venombolteop/VenomMusic) with PampaRobot group tools built in. The bot handles commands and rich cards over MTProto; a separate Telegram account joins the call and plays the audio. No HTTP Bot API or Python playback worker.
 
-| Feature | What it does |
-| --- | --- |
-| **Live player** | Play tracks, browse the queue, loop, seek and vote to skip. Each group has its own player. |
-| **Mixtape** | Turn tracks that actually played in your group into a shareable mix. |
-| **Blindbeat** | Play a seven-second Voice Chat clip and let the group guess the song. |
-| **Group tools** | Moderation, filters, reports, profiles, sticker packs and custom emoji in the same bot. |
-| **Rich Telegram UI** | Clickable song titles, spoiler artwork, custom emoji, tables and a segmented progress button. |
-| **Operator tools** | Separate startup, playback and report logs, private diagnostic exports, and an owner-only updater. |
+## What makes Next different
+
+| 🎧 Live player | 🎶 Music for the group | 🛡️ Group tools |
+| --- | --- | --- |
+| Queue, seek or loop without the assistant leaving and rejoining a healthy call. | Turn recent plays into a **Mixtape**, or guess a seven-second clip in **Blindbeat**. | Moderate, share notes and filters, and manage sticker or custom emoji packs without another bot. |
+| **Try:** `/play Mann Mera` → `/queue` → `/seek 0:45` | **Try:** `/mixtape Friday Night` or `/blindbeat Bollywood` | **Try:** `/grouphelp` |
+
+The player card keeps the song title linked inside the table, covers hidden behind a native spoiler, and playback progress on its own button. [See how the Telegram UI works →](#telegram-ui)
 
 ## Quick start
 
-Start on an **isolated Linux test host** with **Node.js 24**, **FFmpeg** and **Git**. You need access to this private repo, Telegram application API credentials, a separate BotFather test token and a Telegram account you control for the playback assistant. Do not reuse production sessions.
+**You need:** Linux, Node.js 24, FFmpeg (including FFprobe), Git and access to this private repo. On Telegram, bring an application API ID/hash, a BotFather test token, and a separate user account for the playback assistant.
+
+> [!IMPORTANT]
+> Start in a private test group and use dedicated credentials. The bot token handles commands; it does not replace the assistant account.
 
 ```sh
 git clone https://github.com/venombolteop/VenomMusic-Next.git
@@ -76,6 +85,9 @@ never enter OTPs, 2FA passwords, or session strings into a Telegram bot.
 
 ### Configuration
 
+<details>
+<summary>Environment variables and what they control</summary>
+
 See [`.env.example`](.env.example) for the full template. Keep tokens, login codes, sessions, media keys and SQLite state off Git and out of chat.
 
 | Setting | When to use it |
@@ -94,6 +106,8 @@ See [`.env.example`](.env.example) for the full template. Keep tokens, login cod
 | `VM_LOGGER_CHAT_ID` (or `LOGGER_ID`), `VM_START_LOGGER` | Explicit logger group/channel; set the second variable to `0` to turn off DM start logging. |
 | `VM_OWNER_PROFILE`, `VM_SUPPORT_CHANNEL`, `VM_SUPPORT_GROUP` | Override the public Telegram links on `/start`. |
 | `VM_OWNER_ID`, `VM_ENABLE_UPDATES`, `VM_AUTO_UPDATE` | Owner identity and opt-in systemd updates. The systemd backend must be installed first. |
+
+</details>
 
 ## Music commands
 
@@ -114,7 +128,7 @@ Start with `/help`, or open an exact guide such as `/help seek`. The bot works a
 
 **Sources:** YouTube playback uses either the configured media API or local yt-dlp; eligible Telegram audio is read from the original chat. Spotify, Apple Music, SoundCloud, JioSaavn and legacy Resso single-track links are resolved to **YouTube match choices**, not direct streams. The requester picks a match. Live broadcasts, private media and external catalogue playlists are not supported. Local mode supports public YouTube playlists; lyrics still need the media API.
 
-External catalog links are matched using available track title, artist and duration; alternate versions such as covers and remixes rank lower unless requested. This does not play Spotify, Apple Music, SoundCloud, JioSaavn or Resso directly. Run `npm run setup:youtube:full` for the full local stack. See the [local YouTube guide](docs/local-youtube.md) for prerequisites and component-only setup.
+Catalogue matching uses title, artist and duration where available; covers and remixes rank lower unless requested. Run `npm run setup:youtube:full` for the full local stack. See the [local YouTube guide](docs/local-youtube.md) for prerequisites and component-only setup.
 
 ### Mixtape and Blindbeat
 
@@ -222,6 +236,13 @@ Do not post raw system journals, credentials, or state files in a public chat.
 
 ## Architecture
 
+```text
+Telegram commands  →  mtcute bot  →  per-group queue
+API / yt-dlp / Telegram audio  →  FFprobe + FFmpeg
+Compact source file  →  streamed audio / video  →  NTgCalls worker
+NTgCalls worker + assistant account  →  Telegram Voice Chat
+```
+
 **Voice session lifecycle.** The mtcute bot receives commands; the separate
 assistant account joins the group's existing Telegram Voice Chat. Each active
 group has its own queue and isolated NTgCalls worker. The worker verifies its
@@ -251,4 +272,8 @@ Download limits, preview duration, and source access checks still apply.
 
 `npm run check` type-checks; `npm test` builds and runs the suite; `npm run smoke:native` exercises the native addon without connecting to Telegram. Use [Voice Chat acceptance checks](docs/voice-test.md) for live audio, mobile card rendering and permissions. See [PampaRobot attribution](docs/third-party/PampaRobot-NOTICE) and [its included license](docs/third-party/PampaRobot-LICENSE).
 
-[Support Channel](https://t.me/TomatoFist) · [Support Group](https://t.me/venom_chatting) · [Original VenomMusic](https://github.com/venombolteop/VenomMusic)
+<p align="center">
+  <a href="https://t.me/TomatoFist">Support channel</a> ·
+  <a href="https://t.me/venom_chatting">Support group</a> ·
+  <a href="https://github.com/venombolteop/VenomMusic">Original VenomMusic</a>
+</p>
