@@ -64,6 +64,9 @@ string session** instead:
 4. Check `/ping` for assistant readiness, then try playback in a private test
    group.
 
+Project companion: [@stringapp](https://t.me/stringapp) lists an mtcute generator.
+Use the local export above to keep your login credentials on your own device.
+
 The bot token still authorizes the bot separately. In string mode, the assistant
 imports into memory; it never replaces the existing `assistant.session`. If the
 configured string is invalid or revoked, the assistant stays offline rather
