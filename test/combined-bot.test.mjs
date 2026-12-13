@@ -210,13 +210,14 @@ test('detailed playback export sends a protected document only to the configured
   const invoke = (message, from, peerId) => dispatcher.dispatchUpdateNow({name:'new_message', data:{_peers:peers, raw:{
     _:'message', id:241, date:Math.floor(Date.now()/1000), message, fromId:{_:'peerUser',userId:from}, peerId,
   }}});
-  await invoke('/logs private', 72, { _: 'peerChat', chatId: 123 });
-  await invoke('/logs private', 73, { _: 'peerUser', userId: 73 });
+  await invoke('/logs', 72, { _: 'peerChat', chatId: 123 });
+  await invoke('/logs', 73, { _: 'peerUser', userId: 73 });
   assert.equal(sent.length, 0);
-  await invoke('/logs private', 72, { _: 'peerUser', userId: 72 });
+  await invoke('/logs', 72, { _: 'peerUser', userId: 72 });
   assert.equal(sent.length, 1);
-  assert.equal(sent[0].doc.fileName, 'private-playback-diagnostics.txt');
+  assert.equal(sent[0].doc.fileName, 'private-bot-diagnostics.txt');
   assert.match(sent[0].doc.file.toString(), /private song fixture/);
+  assert.match(sent[0].doc.file.toString(), /LATEST UPDATER STATUS/);
   assert.equal(sent[0].options.forbidForwards, true);
   await invoke('/logs file', 72, { _: 'peerUser', userId: 72 });
   assert.equal(sent.length, 2);

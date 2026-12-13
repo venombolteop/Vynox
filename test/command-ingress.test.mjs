@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { BaseTelegramClient, MemoryStorage, TelegramClient } from '@mtcute/node';
 import { observePlaybackIngress, tracePlaybackIngress } from '../dist/bot/command-ingress.js';
-import { beginCommandTrace, diagnosticRequest, diagnosticsFile, markCommandTrace, privatePlaybackFile, rememberPlaybackDetail, RuntimeLogs, setRuntimeLogSink } from '../dist/modules/pampa/diagnostics/runtime-logs.js';
+import { beginCommandTrace, diagnosticRequest, diagnosticsFile, markCommandTrace, rememberPlaybackDetail, RuntimeLogs, setRuntimeLogSink } from '../dist/modules/pampa/diagnostics/runtime-logs.js';
 
 const rawMessage = (message, extras = {}) => ({ _: 'message', id: 4400101,
   peerId: { _: 'peerChat', chatId: 4400102 }, fromId: { _: 'peerUser', userId: 4400103 }, message, ...extras });
@@ -108,7 +111,7 @@ test('private export has a marked group ID, requester, sanitized song, and IST t
   assert.equal(diagnosticRequest(' private '), 'private');
   const normal = diagnosticsFile([], 'ready', now, logs.retainedCommands(now)).toString();
   assert.doesNotMatch(normal, /440010[23]|Example Title|Official Music Video/);
-  const details = privatePlaybackFile(logs.retainedPrivatePlayback(now), now).toString();
+  const details = diagnosticsFile([], 'ready', now, logs.retainedCommands(now), logs.retainedPrivatePlayback()).toString();
   assert.match(details, /Chat ID: -4400102/);
   assert.match(details, /Requester ID: 4400103/);
   assert.match(details, /Song query: Example Title \[mention\]/);
@@ -116,7 +119,7 @@ test('private export has a marked group ID, requester, sanitized song, and IST t
   assert.match(details, /Voice transport ready/);
   assert.match(details, /IST/);
   assert.doesNotMatch(details, /@someone/);
-  assert.deepEqual(logs.retainedPrivatePlayback(now + 60 * 60 * 1000 + 1), []);
+  assert.equal(logs.retainedPrivatePlayback().length, 1);
 });
 
 test('private export omits URLs, credentials and commands addressed to another bot', t => {
@@ -125,8 +128,31 @@ test('private export omits URLs, credentials and commands addressed to another b
   tracePlaybackIngress(info(external), []);
   rememberPlaybackDetail(external, { resolvedTitle: 'My Song authorization: abcdef' });
   tracePlaybackIngress(info(rawMessage('/play@someone_else Other Bot Song')), ['own_bot']);
-  const details = privatePlaybackFile(logs.retainedPrivatePlayback()).toString();
+  const details = diagnosticsFile([], 'ready', Date.now(), [], logs.retainedPrivatePlayback()).toString();
   assert.match(details, /Command addressed to a different bot/);
   assert.match(details, /Matched track: My Song authorization: \[redacted\]/);
   assert.doesNotMatch(details, /example\.org|token=private|abcdef|someone_else|Other Bot Song/);
+});
+
+test('detailed playback outlives the normal trace age in RAM and disappears on reopening', t => {
+  const folder = mkdtempSync(join(tmpdir(), 'vm-ingress-restart-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const file = join(folder, 'logs.sqlite');
+  const now = Date.now();
+  let logs = new RuntimeLogs(file);
+  try {
+    const old = 'GC-010101010101';
+    logs.beginCommand(old, '/play (plain, with arguments)', now - 3 * 86_400_000);
+    logs.rememberPlaybackDetail(old, { chatId: -123, userId: 73, songQuery: 'old private song' });
+    logs.markCommand(old, 'reply-sent', 42);
+    // A later insert purges the aged SQLite trace, not the in-memory report.
+    logs.beginCommand('GC-010101010102', '/play (plain, with arguments)', now);
+    assert.doesNotMatch(logs.retainedCommands(now).map(x => x.text).join(), /010101010101/);
+    assert.match(logs.retainedPrivatePlayback().at(-1).text, /old private song[\s\S]*42 ms/);
+  } finally { logs.close(); }
+  logs = new RuntimeLogs(file);
+  try {
+    assert.deepEqual(logs.retainedPrivatePlayback(), []);
+    assert.equal(logs.retainedCommands(now).length, 1);
+  } finally { logs.close(); }
 });

@@ -7,7 +7,8 @@ import { RuntimeLogs, playbackTrace, reportPlaybackFailure, setRuntimeLogSink, d
 import { renderView } from '../../dist/modules/pampa/ui/cards.js';
 
 test('diagnostic command requests the full file by default and supports a bounded summary', () => {
-  assert.equal(diagnosticRequest(''), 'file');
+  assert.equal(diagnosticRequest(''), 'private');
+  assert.equal(diagnosticRequest(' private '), 'private');
   assert.equal(diagnosticRequest(' File '), 'file');
   assert.equal(diagnosticRequest('10'), 10);
   for (const input of ['0', '16', 'file ../journal', '/etc/passwd', '10 | echo x']) {

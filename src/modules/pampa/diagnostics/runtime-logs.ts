@@ -52,9 +52,7 @@ type PlaybackFailure = { cause?: keyof typeof playbackFailureReasons; media?: Me
   trace?: PlaybackTrace; startedMs?: number };
 type Entry = { time: number; text: string; section?: 'playback' };
 type PlaybackDetail = { chatId?: number; userId?: number; songQuery?: string; resolvedTitle?: string };
-type RecentPlaybackDetail = { expires: number; timer: ReturnType<typeof setTimeout>; value: PlaybackDetail };
-
-const detailLifetime = 60 * 60 * 1000;
+type RecentPlaybackDetail = { time: number; header: string; steps: string; value: PlaybackDetail };
 function safeSongText(raw: string | undefined): string | undefined {
   if (!raw || /:\/\/|(?:^|\s)(?:www\.|t\.me\/|youtu\.be\/)|\b[a-z0-9-]+\.[a-z]{2,}(?:[/?#]|\s|$)/i.test(raw)) return;
   const text = redact(raw, 160).replace(/@[a-z0-9_]+/gi, '[mention]')
@@ -148,7 +146,6 @@ export class RuntimeLogs {
     ) STRICT;`);
   }
   close() {
-    for (const detail of this.details.values()) clearTimeout(detail.timer);
     this.details.clear();
     this.db.close();
   }
@@ -188,9 +185,17 @@ export class RuntimeLogs {
   }
   beginCommand(ref: string, header: string, now = Date.now(), origin: 'dispatcher' | 'raw' = 'dispatcher') {
     if (!commandRef.test(ref) || !commandHeader.test(header) || !validTime(now)) return;
+    const firstStep = origin === 'raw' ? 'Raw playback trace opened' : commandSteps.received;
+    if (/^\/v?play \(/.test(header) && !this.details.has(ref)) {
+      if (this.details.size >= commandMax) {
+        const oldest = this.details.keys().next().value;
+        if (oldest !== undefined) this.details.delete(oldest);
+      }
+      this.details.set(ref, { time: now, header, steps: firstStep, value: {} });
+    }
     try {
       this.db.prepare('INSERT INTO group_command_traces(ts,ref,command,steps) VALUES(?,?,?,?)')
-        .run(now, ref, header, origin === 'raw' ? 'Raw playback trace opened' : commandSteps.received);
+        .run(now, ref, header, firstStep);
       this.db.prepare(`DELETE FROM group_command_traces WHERE ts < ? OR seq NOT IN
         (SELECT seq FROM group_command_traces ORDER BY seq DESC LIMIT ?)`).run(now - commandAge, commandMax);
     } catch { this.warnCommandStorage(); /* Never break dispatch. */ }
@@ -202,56 +207,36 @@ export class RuntimeLogs {
     const measured = typeof stageMs === 'number' && Number.isFinite(stageMs) && stageMs >= 0 && stageMs <= 600_000
       ? ' (' + Math.round(stageMs) + ' ms)' : '';
     const line = '\n+' + Math.round(elapsed) + ' ms: ' + commandSteps[stage] + measured + (safe ? ' (' + safe + ')' : '');
+    const detail = this.details.get(ref);
+    if (detail && detail.steps.length + line.length <= 1000 && !detail.steps.includes(': ' + commandSteps[stage])) {
+      detail.steps += line;
+    }
     try {
       this.db.prepare(`UPDATE group_command_traces SET steps = steps || ? WHERE ref = ? AND length(steps) + length(?) <= 1000 AND instr(steps, ?) = 0`)
         .run(line, ref, line, ': ' + commandSteps[stage]);
     } catch { this.warnCommandStorage(); /* Never break dispatch. */ }
   }
-  rememberPlaybackDetail(ref: string, detail: PlaybackDetail, now = Date.now()): void {
-    if (!commandRef.test(ref) || !validTime(now)) return;
+  rememberPlaybackDetail(ref: string, detail: PlaybackDetail): void {
+    const entry = this.details.get(ref);
+    if (!entry) return;
     const chatId = Number.isSafeInteger(detail.chatId) && detail.chatId! < 0 ? detail.chatId : undefined;
     const userId = Number.isSafeInteger(detail.userId) && detail.userId! > 0 ? detail.userId : undefined;
     const songQuery = safeSongText(detail.songQuery);
     const resolvedTitle = safeSongText(detail.resolvedTitle);
-    const next = { ...(chatId ? { chatId } : {}), ...(userId ? { userId } : {}),
-      ...(songQuery ? { songQuery } : {}), ...(resolvedTitle ? { resolvedTitle } : {}) };
-    const entry = this.details.get(ref);
-    if (entry && entry.expires > now) {
-      Object.assign(entry.value, next);
-      return;
-    }
-    // Do not collect a detached title without identifying an actual group.
-    if (!chatId) return;
-    if (entry) clearTimeout(entry.timer);
-    if (this.details.size >= commandMax) {
-      const oldest = this.details.keys().next().value;
-      if (oldest !== undefined) {
-        clearTimeout(this.details.get(oldest)!.timer);
-        this.details.delete(oldest);
-      }
-    }
-    const value: RecentPlaybackDetail = {
-      value: next, expires: now + detailLifetime,
-      timer: setTimeout(() => this.details.delete(ref), detailLifetime).unref(),
-    };
-    this.details.set(ref, value);
+    Object.assign(entry.value, { ...(chatId ? { chatId } : {}), ...(userId ? { userId } : {}),
+      ...(songQuery ? { songQuery } : {}), ...(resolvedTitle ? { resolvedTitle } : {}) });
   }
-  retainedPrivatePlayback(now = Date.now()): Entry[] {
-    return this.retainedCommands(now).flatMap(row => {
-      if (row.time < now - detailLifetime || !/^\/v?play \(/.test(row.text)) return [];
-      const [headline, ...steps] = row.text.split('\n');
-      const ref = / · (GC-[A-F0-9]{12})$/.exec(headline!)?.[1];
-      const saved = ref ? this.details.get(ref) : undefined;
-      const d = saved && saved.expires > now ? saved.value : undefined;
-      return [{ time: row.time, text: [
-        headline,
-        ...(d?.chatId ? ['Chat ID: ' + d.chatId] : []),
-        ...(d?.userId ? ['Requester ID: ' + d.userId] : []),
-        ...(d?.songQuery ? ['Song query: ' + d.songQuery] : []),
-        ...(d?.resolvedTitle ? ['Matched track: ' + d.resolvedTitle] : []),
-        ...steps,
-      ].join('\n') }];
-    });
+  retainedPrivatePlayback(): Entry[] {
+    return [...this.details.entries()].reverse().map(([ref, { time, header, steps, value: d }]) => ({
+      time, text: [
+        header + ' · ' + ref,
+        ...(d.chatId ? ['Chat ID: ' + d.chatId] : []),
+        ...(d.userId ? ['Requester ID: ' + d.userId] : []),
+        ...(d.songQuery ? ['Song query: ' + d.songQuery] : []),
+        ...(d.resolvedTitle ? ['Matched track: ' + d.resolvedTitle] : []),
+        steps,
+      ].join('\n'),
+    }));
   }
   retainedCommands(now = Date.now()): Entry[] {
     const rows = this.db.prepare('SELECT ts AS time, ref, command, steps FROM group_command_traces WHERE ts >= ? ORDER BY seq DESC LIMIT ?')
@@ -302,8 +287,8 @@ export function reportPlaybackFailure(failure: PlaybackFailure) { sink?.writePla
 
 export function diagnosticRequest(arg: string): 'file' | 'private' | number | undefined {
   const input = arg.trim().toLowerCase();
-  if (!input || input === 'file') return 'file';
-  if (input === 'private') return 'private';
+  if (!input || input === 'private') return 'private';
+  if (input === 'file') return 'file';
   return /^(?:[1-9]|1[0-5])$/.test(input) ? Number(input) : undefined;
 }
 
@@ -314,14 +299,15 @@ export function diagnosticEntries(runtime: Entry[], packs: readonly PackLog[], p
 
 export function diagnosticsView(entries: readonly Entry[], status: 'ok' | 'usage' | 'unavailable' = 'ok'): View {
   const base: View = { title: 'Bot logs', icon: 'guide', iconEmoji: '🧾', quote: 'Owner-only diagnostics · IST' };
-  if (status === 'usage') return { ...base, rows: [['Download report', '/logs file'], ['Latest events', '/logs 10 (1–15)'], ['Recent playback details', '/logs private']] };
+  if (status === 'usage') return { ...base, rows: [['Detailed report', '/logs'], ['Redacted report', '/logs file'], ['Latest events', '/logs 10 (1–15)']] };
   if (status === 'unavailable') return { ...base, featured: 'Could not read a diagnostic store.' };
   return { ...base, featured: entries.length ? undefined : 'No retained events yet.',
     columns: ['TIME (IST)', 'EVENT'], rows: entries.map(row => [formatIst(row.time), row.text]),
-    lines: ['Use /logs file for the full retained diagnostics report.'] };
+    lines: ['Use /logs for the owner report or /logs file for the redacted export.'] };
 }
 
-export function diagnosticsFile(entries: readonly Entry[], updaterStatus: string, now = Date.now(), commands: readonly Entry[] = []): Buffer {
+export function diagnosticsFile(entries: readonly Entry[], updaterStatus: string, now = Date.now(), commands: readonly Entry[] = [],
+  details?: readonly Entry[]): Buffer {
   const playback = entries.filter(entry => entry.section === 'playback');
   const runtime = entries.filter(entry => entry.section !== 'playback');
   const routine = runtime.filter(row => row.text === labels.ready || row.text === labels['update-request']);
@@ -331,7 +317,8 @@ export function diagnosticsFile(entries: readonly Entry[], updaterStatus: string
     'Bot diagnostic report',
     `Exported: ${formatIst(now)}`,
     'Scope: playback failures, bot events and emoji-pack diagnostics (up to 50 each, last 7 days).',
-    'No raw journal, message contents, Telegram IDs, paths, or credentials.',
+    details === undefined ? 'No raw journal, message contents, Telegram IDs, paths, or credentials.' :
+      'Owner DM only. The private playback section can contain group and requester IDs and safe song text. No raw journal, paths, or credentials.',
     '', 'LATEST UPDATER STATUS', updaterStatus,
     '', 'PLAYBACK FAILURES (newest first, IST)',
     ...(playback.length ? playback.map((row, index) => {
@@ -345,6 +332,12 @@ export function diagnosticsFile(entries: readonly Entry[], updaterStatus: string
       const [headline, ...steps] = row.text.split('\n');
       return [String(i + 1) + '. ' + formatIst(row.time) + '  ' + headline, ...steps.map(step => '   ' + step)].join('\n');
     }).join('\n\n').split('\n') : ['No retained group command traces.']),
+    ...(details === undefined ? [] : [
+      '', 'PRIVATE PLAYBACK DETAILS (current process · newest 150 · IST)',
+      'Kept in memory and cleared on restart. An exported copy remains in the owner DM.',
+      ...(details.length ? details.map(({ time, text }, i) => (i + 1) + '. ' + formatIst(time) + '  ' +
+        text.split('\n').join('\n   ')).join('\n\n').split('\n') : ['No playback details in this process yet.']),
+    ]),
     '', 'OTHER EVENTS (newest first, IST)',
     ...(other.length ? lines(other) : ['No other retained events.']),
     '', 'RECENT STARTUPS AND UPDATES (IST)',
@@ -353,15 +346,3 @@ export function diagnosticsFile(entries: readonly Entry[], updaterStatus: string
   ].join('\n'), 'utf8');
 }
 
-export function privatePlaybackFile(commands: readonly Entry[], now = Date.now()): Buffer {
-  return Buffer.from([
-    'Private playback troubleshooting · Owner DM only',
-    'Exported: ' + formatIst(now),
-    'Last hour, newest first. Private details are kept in process memory only and are lost on restart.',
-    'Only playback commands are shown. Missing fields were unavailable or omitted for privacy.',
-    '',
-    ...(commands.length ? commands.map(({ time, text }, i) => (i + 1) + '. ' + formatIst(time) + '  ' +
-      text.split('\n').join('\n   ')) : ['No recent playback traces.']),
-    '',
-  ].join('\n'), 'utf8');
-}
