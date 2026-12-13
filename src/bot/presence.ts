@@ -8,7 +8,7 @@ import { PresenceDedupe, presenceFromMember, presenceFromMessage, type ChatPrese
 import { PlaybackAdmissions } from '../playback/admission.js';
 import { Rooms } from '../playback/rooms.js';
 import { canonicalMusicCommand } from '../modules/music/access.js';
-import { beginCommandTrace } from '../modules/pampa/diagnostics/runtime-logs.js';
+import { beginCommandTrace, markCommandTrace } from '../modules/pampa/diagnostics/runtime-logs.js';
 import { type BotClients, group } from './clients.js';
 import { type BotReplies } from './replies.js';
 import { type PlayerPanels } from './panels.js';
@@ -54,13 +54,15 @@ export function registerPresence(deps: {
   }
   dispatcher.onChatMemberUpdate(update => trackPresence(presenceFromMember(update, me.id)), -4);
   dispatcher.onNewMessage(message => {
-    trackPresence(presenceFromMessage(message, me.id));
-    replyAnchors.remember(message);
     if (!message.isOutgoing && !message.isService && group(message.chat)) {
       const parsed = readBotCommand(message.text, botHandles);
       if (parsed && (canonicalMusicCommand(parsed.word) || groupToolCommands.has(parsed.word) ||
-          ['logger', 'update', 'updatestatus', 'test'].includes(parsed.word)))
+          ['logger', 'update', 'updatestatus', 'test'].includes(parsed.word))) {
         beginCommandTrace(message.raw, parsed.word, parsed.addressed, !!parsed.args);
+        if (parsed.word === 'play' || parsed.word === 'vplay') markCommandTrace(message.raw, 'parser-accepted');
+      }
     }
+    trackPresence(presenceFromMessage(message, me.id));
+    replyAnchors.remember(message);
   }, -4);
 }

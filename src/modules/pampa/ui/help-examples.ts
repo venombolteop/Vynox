@@ -95,7 +95,7 @@ export const helpExamples: ReadonlyMap<string, readonly [string, string]> = new 
   ['pickwinner', ['/pickwinner Asha, Ravi, Meera', 'Pick one entry from the comma-separated list.']],
   ['weebify', ['/weebify hello', 'Format the word hello.']],
   ['stats', ['/stats', 'Show runtime and storage information.']],
-  ['logs', ['/logs file', 'Export retained diagnostics in the configured owner’s DM.']],
+  ['logs', ['/logs file', 'Export redacted diagnostics in the owner’s DM. Use /logs private for recent playback details.']],
   ['grouphelp', ['/grouphelp packkang', 'Jump straight to pack-copy usage.']],
   ['updatestatus', ['/updatestatus', 'Owner only: check the last deployment result.']],
 ]);

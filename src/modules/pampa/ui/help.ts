@@ -219,6 +219,7 @@ const helpPages: readonly { title: string; modules: readonly HelpModule[] }[] = 
       section('Deployment (owner only)', '🧰', [
         ['/update · /updatestatus', 'Queue an update on configured hosts, or check the last deployment result.'],
         ['/logs · /logs file · /logs 10', 'Download the retained diagnostics or view 1–15 events in a private chat (owner only).'],
+        ['/logs private', 'Owner DM only: recent playback stages and in-memory requester, group, and safe song details.'],
       ])),
   ]},
 ];

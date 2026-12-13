@@ -7,7 +7,7 @@ import { Dispatcher } from '@mtcute/dispatcher';
 import { PeersIndex } from '@mtcute/core';
 import { installPampa, pampaCommands } from '../dist/modules/pampa/install.js';
 import { GroupState } from '../dist/modules/pampa/community/group-state.js';
-import { RuntimeLogs, beginCommandTrace } from '../dist/modules/pampa/diagnostics/runtime-logs.js';
+import { RuntimeLogs, beginCommandTrace, rememberPlaybackDetail } from '../dist/modules/pampa/diagnostics/runtime-logs.js';
 import { botCommandHandles, readBotCommand } from '../dist/bot/command-input.js';
 import { commandNames, musicAliases, parseCommand } from '../dist/modules/music/access.js';
 
@@ -185,4 +185,40 @@ test('every registered command spelling works plain and addressed with arguments
     }, command);
     assert.equal(readBotCommand(`/${command}@OtherBot ${args}`, ['ActiveBot']), null);
   }
+});
+
+test('detailed playback export sends a protected document only to the configured owner DM', async t => {
+  const stateDir = await mkdtemp(join(tmpdir(), 'venom-private-log-'));
+  const owner = { _: 'user', id: 72, firstName: 'Owner', accessHash: 123n };
+  const other = { ...owner, id: 73, firstName: 'Other' };
+  const group = { _: 'chat', id: 123, title: 'Test Group' };
+  const peers = PeersIndex.from({ users: [owner, other], chats: [group] });
+  const sent = [];
+  const event = { add() {}, remove() {} };
+  const tg = { onUpdate: event, onRawUpdate: event,
+    storage: { self: { getCached: () => ({ isBot: true, usernames: ['TestBot'] }) } },
+    async sendMedia(peer, doc, options) { sent.push({ peer, doc, options }); return { id: 91 }; },
+  };
+  const dispatcher = Dispatcher.for(tg);
+  const pampa = await installPampa({ tg, dispatcher, stateDir, owner: owner.id,
+    self: { id: 999, username: 'TestBot' }, updating: async () => false,
+    commandArt: { take() {} }, emojiCatalog: {}, updateStatus: async () => 'Ready.' });
+  t.after(async () => { await pampa.stop(); await rm(stateDir, { recursive: true, force: true }); });
+  const original = {};
+  beginCommandTrace(original, 'play', false, true);
+  rememberPlaybackDetail(original, { chatId: -123, userId: 73, songQuery: 'private song fixture' });
+  const invoke = (message, from, peerId) => dispatcher.dispatchUpdateNow({name:'new_message', data:{_peers:peers, raw:{
+    _:'message', id:241, date:Math.floor(Date.now()/1000), message, fromId:{_:'peerUser',userId:from}, peerId,
+  }}});
+  await invoke('/logs private', 72, { _: 'peerChat', chatId: 123 });
+  await invoke('/logs private', 73, { _: 'peerUser', userId: 73 });
+  assert.equal(sent.length, 0);
+  await invoke('/logs private', 72, { _: 'peerUser', userId: 72 });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].doc.fileName, 'private-playback-diagnostics.txt');
+  assert.match(sent[0].doc.file.toString(), /private song fixture/);
+  assert.equal(sent[0].options.forbidForwards, true);
+  await invoke('/logs file', 72, { _: 'peerUser', userId: 72 });
+  assert.equal(sent.length, 2);
+  assert.doesNotMatch(sent[1].doc.file.toString(), /private song fixture|Requester ID|Chat ID:/);
 });

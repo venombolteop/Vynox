@@ -23,7 +23,7 @@ import { deliverReply, editInPlace, mayReplaceEdit } from './ui/anchored-card.js
 import { photoUploader, RichBanners } from './ui/banner.js';
 import { ImageDeadline, ImageTimeout } from './ui/image-deadline.js';
 import { canReadPackLogs } from './stickers/pack-logs.js';
-import { diagnosticEntries, diagnosticRequest, diagnosticsFile, diagnosticsView, markCommandTrace, reportDiagnostic,
+import { diagnosticEntries, diagnosticRequest, diagnosticsFile, diagnosticsView, markCommandTrace, privatePlaybackFile, reportDiagnostic,
   RuntimeLogs, setRuntimeLogSink } from './diagnostics/runtime-logs.js';
 import { deliverFilterMedia } from './community/filter-delivery.js';
 import { profileCommand } from './profiles/profile.js';
@@ -284,6 +284,22 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         if (!canReadPackLogs(mode, chat.id, sender, userId =>
           userId === owner)) { markCommandTrace(message.raw, 'owner-only'); return; }
         const request = diagnosticRequest(arg);
+        if (request === 'private') {
+          // This branch is behind the existing exact owner-DM gate. Do not
+          // reuse the public/group logger, even for an owner-issued command.
+          let file: Buffer;
+          try {
+            if (!runtimeLogs) throw new Error('Diagnostics unavailable');
+            file = privatePlaybackFile(runtimeLogs.retainedPrivatePlayback());
+          } catch {
+            await respond(chat.id, chat.inputPeer, diagnosticsView([], 'unavailable'), target);
+            return;
+          }
+          await deliverReply(commandTarget(mode, message.id, anchorScope), reply => tg.sendMedia(chat.inputPeer, {
+            type: 'document', file, fileName: 'private-playback-diagnostics.txt', fileMime: 'text/plain',
+          }, { ...reply, silent: true, forbidForwards: true, abortSignal: AbortSignal.timeout(15_000) }));
+          return;
+        }
         let entries;
         try { entries = diagnosticEntries(runtimeLogs?.retained() ?? [], stickerPacks.logs.retained(), runtimeLogs?.retainedPlayback() ?? []); }
         catch {

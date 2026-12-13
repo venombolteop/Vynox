@@ -7,7 +7,7 @@ import { DmStartLogger } from '../modules/logger/dm-start.js';
 import { botHealth } from '../ui/replies.js';
 import { info } from '../ui/cards.js';
 import { helpForInput, type MenuContext } from '../ui/menus.js';
-import { markCommandTrace, reportDiagnostic } from '../modules/pampa/diagnostics/runtime-logs.js';
+import { markCommandTrace, rememberPlaybackDetail, reportDiagnostic } from '../modules/pampa/diagnostics/runtime-logs.js';
 import { type BotClients, group, human } from './clients.js';
 import { type BotReplies, CommandDeliveryError, recordCommandDeliveryFailure } from './replies.js';
 import { type BotMenus } from './menus.js';
@@ -47,7 +47,11 @@ export function registerMusicCommands(deps: {
     const chat = m.chat;
     const actor = chat.type === 'chat' && chat.chatType === 'channel' ? undefined : m.sender;
     const inGroup = group(chat);
-    if (inGroup) markCommandTrace(m.raw, 'music');
+    if (inGroup) {
+      markCommandTrace(m.raw, 'music');
+      if (name === 'play' || name === 'vplay') rememberPlaybackDetail(m.raw, { chatId: chat.id,
+        ...(actor?.type === 'user' && human(actor) ? { userId: actor.id } : {}), songQuery: input.args });
+    }
     if (inGroup && actor?.type === 'chat' && actor.id === chat.id && parsed.name !== 'status') {
       markCommandTrace(m.raw, 'sender-blocked');
       reportDiagnostic('music-anonymous-sender');
@@ -70,7 +74,7 @@ export function registerMusicCommands(deps: {
       else void send(m, info('Channel commands', 'Use /search, /playlist, /help or /ping here. Playback and group controls need a group Voice Chat.', emoji)).catch(quiet);
       return;
     }
-    if (!actor || !human(actor)) return;
+    if (!actor || !human(actor)) { markCommandTrace(m.raw, 'sender-blocked'); return; }
     const literalStart = parsed.name === 'start' && /^\/start(?:@[a-z0-9_]+)?(?:\s|$)/i.test(m.text.trim());
     if (literalStart && scope === 'dm') {
       dmStarts.record({ user: actor, at: m.date.getTime(), withArgument: !!parsed.args });

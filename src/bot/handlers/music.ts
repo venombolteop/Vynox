@@ -19,7 +19,7 @@ import { Settings } from '../../modules/settings/store.js';
 import { currentLyrics } from '../../modules/lyrics/view.js';
 import { actionReceipt, botHealth, loopStatus, requestMode, voteReceipt } from '../../ui/replies.js';
 import { info, searchCard } from '../../ui/cards.js';
-import { captureCommandTrace, markCommandTrace, playbackTrace, reportPlaybackFailure } from '../../modules/pampa/diagnostics/runtime-logs.js';
+import { captureCommandTrace, markCommandTrace, playbackTrace, rememberPlaybackDetail, reportPlaybackFailure } from '../../modules/pampa/diagnostics/runtime-logs.js';
 import { type BotClients } from '../clients.js';
 import { type BotReplies, type MusicReply, CommandDeliveryError } from '../replies.js';
 import { type PlayerPanels } from '../panels.js';
@@ -193,6 +193,7 @@ export function createMusicHandler(deps: {
       await status('Assistant offline', 'Music playback needs the authorized assistant. /ping shows its state.'); return;
     }
     if (updates.requesting || await updater.waiting() || updates.requesting) {
+      markCommandTrace(m.raw, 'update-blocked');
       await status('Update pending', 'Wait for the host update before queuing more music.'); return;
     }
     if (name !== 'search' && settings.mode(chat.id) === 'admins' && !await isAdmin(tg, actor, chat)) {
@@ -202,6 +203,7 @@ export function createMusicHandler(deps: {
       await status('Play music', 'Use /play <song>, /search <song>, /playlist <link>, or reply with /play to Telegram audio.'); return;
     }
     if (updates.requesting || await updater.waiting() || updates.requesting) {
+      markCommandTrace(m.raw, 'update-blocked');
       await status('Update pending', 'Wait for the host update before queuing more music.'); return;
     }
     if (blocked(chat.id)) { await status('One request at a time', 'A music request is already being prepared.'); return; }
@@ -210,7 +212,7 @@ export function createMusicHandler(deps: {
     const trace = playbackTrace(name === 'playlist' ? '/playlist' : name === 'search' ? '/search' :
       name === 'vplay' ? '/vplay' : '/play', telegramLink ? (name === 'vplay' ? 'Telegram video post' : 'Telegram audio post') : requestSource(args, name === 'playlist'));
     const ticket = name === 'search' ? undefined : admissions.begin(chat.id, actor.id);
-    if (name !== 'search' && !ticket) return;
+    if (name !== 'search' && !ticket) { markCommandTrace(m.raw, 'admission-busy'); return; }
     busy.add(chat.id);
     try {
       const { receipt: note, result: lookup } = await lookupWithReceipt(async () => {
@@ -273,6 +275,7 @@ export function createMusicHandler(deps: {
         try { entry.messageId = note.id; await show(searchCard(tracks, token, emoji, catalog ? catalog.platform + ' · ' + catalog.title : undefined)); }
         catch (error) { selections.delete(token); throw error; }
       } else {
+        if (name === 'play' || name === 'vplay') rememberPlaybackDetail(m.raw, { resolvedTitle: tracks[0]?.title });
         const before = rooms.view(chat.id);
         const loading = note;
         // The loading card is already sent. Start media work without another Telegram edit.

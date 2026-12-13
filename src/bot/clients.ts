@@ -1,13 +1,14 @@
 import { logFailure } from '../log.js';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { MemoryStorage, TelegramClient, type Chat, type User } from '@mtcute/node';
+import { BaseTelegramClient, MemoryStorage, TelegramClient, type Chat, type User } from '@mtcute/node';
 import { config } from '../config/env.js';
 import { type AutoMediaStage } from '../modules/update/media-setup.js';
 import { isMusicGroup } from '../config/scope.js';
 import { AssistantRecovery } from './assistant-recovery.js';
 import { importAssistantSessionFile } from './assistant-session-file.js';
 import { botCommandHandles } from './command-input.js';
+import { observePlaybackIngress } from './command-ingress.js';
 import { Media } from '../media/provider.js';
 import { downloadTelegram } from '../media/platforms/telegram.js';
 import { type VoicePort } from '../playback/rooms.js';
@@ -40,8 +41,13 @@ export async function createBotClients(deps: {
   });
   const client = (name: string) => new TelegramClient({ apiId: cfg.apiId, apiHash: cfg.apiHash,
     storage: join(cfg.stateDir, name + '.session') });
-  const tg = client('bot');
   const shutdown = new AbortController();
+  const botHandles: string[] = [];
+  const botBase = new BaseTelegramClient({ apiId: cfg.apiId, apiHash: cfg.apiHash,
+    storage: join(cfg.stateDir, 'bot.session') });
+  // Attach before TelegramClient installs its high-level parser on the same emitter.
+  observePlaybackIngress(botBase, botHandles, shutdown.signal);
+  const tg = new TelegramClient({ client: botBase });
   const covers = new TrackCovers(tg, fetch, Date.now, shutdown.signal);
   const commandArt = new CommandArt(tg, shutdown.signal);
   const createMedia = (options: typeof cfg): Media => new Media(options, fetch, (track, signal) => {
@@ -88,7 +94,7 @@ export async function createBotClients(deps: {
     throw new Error('Stored bot session is not for the configured token. Use a fresh state directory.');
   }
   await assistant.start();
-  const botHandles = botCommandHandles(me);
+  botHandles.push(...botCommandHandles(me));
   return { cfg, emojiCatalog, emoji, emojiCount, emojiFor, updater, revision, tg, shutdown, covers, commandArt, createMedia, mediaState, recovery, assistant, boot, startedAt, me, botHandles };
 }
 
