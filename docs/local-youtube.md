@@ -21,7 +21,7 @@ Cookies and proxy files must be owned by the runtime user or otherwise readable 
 
 **API mode:** Keep `VM_MEDIA_MODE=auto` and `VM_MEDIA_URL` set if you're already using the Media API. Choose `VM_MEDIA_MODE=local` to use yt-dlp for YouTube; a configured API can still supply lyrics. If there's no API URL and the binary is installed, auto selects local. With both installed, auto tries the API first, then uses local yt-dlp for network errors, API timeouts or server errors. Authorization failures and other client rejections do not trigger fallback. Keyword searches can also fall through on an empty result when the key-free chain below is available. Lyrics remain API-only. Set `VM_MEDIA_MODE=api` to opt out entirely.
 
-**Managed systemd:** Use the service's actual user and state directory. For the stock managed Next unit those are `venom-next` and `/var/lib/venommusic-next`. From a checkout containing the updated script, if the managed Node 24 runtime is in its standard migration location:
+**Managed systemd:** Use the service's actual user and state directory. For the stock managed Vynox unit those are `venom-next` and `/var/lib/venommusic-next`. From a checkout containing the updated script, if the managed Node 24 runtime is in its standard migration location:
 
 ```sh
 sudo -u venom-next env PATH=/opt/venommusic-next-node24/bin:/usr/bin:/bin \

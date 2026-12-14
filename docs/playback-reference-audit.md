@@ -1,6 +1,6 @@
 # Playback reference audit
 
-References: [VenomMusic (Python), 83516a1](https://github.com/venombolteop/VenomMusic/tree/83516a144efd4a605f119bd1cae253039fdb5733), [TheTeamVivek/YukkiMusic dev (Go), ae5171a](https://github.com/TheTeamVivek/YukkiMusic/tree/ae5171aadd4f1a36b833b95d4fb8cc8682894060), and the Venom Media API's published response contract as implemented in its `errors.py`, `routers/media.py`, and `ytdlp_runner.py`. The references remain unchanged. Next still uses TypeScript, mtcute/MTProto and NTgCalls.
+References: [Original Python bot, 83516a1](https://github.com/venombolteop/VenomMusic/tree/83516a144efd4a605f119bd1cae253039fdb5733), [TheTeamVivek/YukkiMusic dev (Go), ae5171a](https://github.com/TheTeamVivek/YukkiMusic/tree/ae5171aadd4f1a36b833b95d4fb8cc8682894060), and the Venom Media API's published response contract as implemented in its `errors.py`, `routers/media.py`, and `ytdlp_runner.py`. The references remain unchanged. Next still uses TypeScript, mtcute/MTProto and NTgCalls.
 
 | Area | Reference behavior reviewed | Next behavior and remaining differences |
 |---|---|---|

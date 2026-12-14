@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="docs/assets/venommusic-next.svg" width="960" alt="VenomMusic Next — Music for Telegram Voice Chat">
+  <img src="docs/assets/vynox.png" width="960" alt="Vynox — Music for Telegram Voice Chat">
 </p>
 
-<h1 align="center">🎧 VenomMusic Next</h1>
+<h1 align="center">🎧 Vynox</h1>
 
 <p align="center">
   <b>Run the soundtrack <i>and</i> the group from one Telegram bot.</b><br>
@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/venombolteop/VenomMusic-Next/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/venombolteop/VenomMusic-Next?style=flat-square&logo=github&color=f5c542"></a>
+  <a href="https://github.com/venombolteop/Vynox/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/venombolteop/Vynox?style=flat-square&logo=github&color=f5c542"></a>
   <a href="https://t.me/TomatoFist"><img alt="Support channel" src="https://img.shields.io/badge/Telegram-Channel-2AABEE?style=flat-square&logo=telegram&logoColor=white"></a>
   <a href="https://t.me/venom_chatting"><img alt="Support group" src="https://img.shields.io/badge/Telegram-Support%20Group-2AABEE?style=flat-square&logo=telegram&logoColor=white"></a>
 </p>
@@ -34,9 +34,9 @@
 
 ---
 
-A TypeScript rebuild of [VenomMusic](https://github.com/venombolteop/VenomMusic) with PampaRobot group tools built in. The bot handles commands and rich cards over **MTProto**; a separate Telegram account joins the call and plays the audio. **No HTTP Bot API. No Python playback worker.**
+A TypeScript rebuild of [the original Python bot](https://github.com/venombolteop/VenomMusic) with PampaRobot group tools built in. The bot handles commands and rich cards over **MTProto**; a separate Telegram account joins the call and plays the audio. **No HTTP Bot API. No Python playback worker.**
 
-## ✨ Why Next?
+## ✨ Why Vynox?
 
 | 🎧 Live player | 🎶 Music for the group | 🛡️ Group tools |
 | --- | --- | --- |
@@ -56,8 +56,8 @@ A TypeScript rebuild of [VenomMusic](https://github.com/venombolteop/VenomMusic)
 > Start in a private test group and use dedicated credentials. The bot token handles commands; it does not replace the assistant account.
 
 ```sh
-git clone https://github.com/venombolteop/VenomMusic-Next.git
-cd VenomMusic-Next
+git clone https://github.com/venombolteop/Vynox.git
+cd Vynox
 npm ci
 npm test
 npm run smoke:native
@@ -87,7 +87,7 @@ By default, `npm run assistant:login` authorizes the assistant into `assistant.s
 
 1. Export a session for a dedicated user account you control with [mtcute's local session export](https://mtcute.dev/guide/topics/storage#session-strings). Don't use a bot token, a Pyrogram/Telethon string, or your personal account.
 2. Save the single-line string to a regular file outside the checkout. Make the file readable only by the service user (`chmod 600` and appropriate ownership). Keep the file and its contents out of Git, logs, and chat.
-3. Set `VM_ASSISTANT_SESSION_FILE=/absolute/path/to/assistant-string.txt` in the deployment environment. In Docker, mount the file read-only and use its container path. Start Next directly; skip `npm run assistant:login`.
+3. Set `VM_ASSISTANT_SESSION_FILE=/absolute/path/to/assistant-string.txt` in the deployment environment. In Docker, mount the file read-only and use its container path. Start Vynox directly; skip `npm run assistant:login`.
 4. Check `/ping` for assistant readiness, then try playback in a private test group.
 
 Project companion: [@stringapp](https://t.me/stringapp) lists an mtcute generator. Use the local export above to keep your login credentials on your own device.
@@ -108,7 +108,7 @@ See [`.env.example`](.env.example) for the full template. Keep tokens, login cod
 
 | Setting | When to use it |
 | --- | --- |
-| `VM_API_ID`, `VM_API_HASH`, `VM_BOT_TOKEN` | Required for the Next bot and assistant setup. |
+| `VM_API_ID`, `VM_API_HASH`, `VM_BOT_TOKEN` | Required for the Vynox bot and assistant setup. |
 | `VM_ASSISTANT_SESSION_FILE` | Optional absolute path to a private mtcute string-session file. Leave unset to use the default SQLite assistant login. |
 | `VM_MEDIA_MODE` | `auto` (configured API first, installed yt-dlp on outages or when no API is configured), `api` (API only), or `local` (yt-dlp first). See [standalone YouTube setup](docs/local-youtube.md). |
 | `VM_MEDIA_URL`, `VM_MEDIA_KEY` | Optional [Venom media API](https://github.com/venombolteop/venom-media-api) for search, playback, playlists and lyrics. HTTP is loopback-only; other hosts require HTTPS. |
@@ -144,7 +144,7 @@ Start with `/help`, or open an exact guide such as `/help seek`. The bot works a
 | 🎛️ Control the current track | `/pause`, `/resume` (`/unpause`), `/skip` (`/next`), `/seek 0:45`, `/end`. These controls are for the requester or eligible admins. |
 | 🔁 Manage the queue | `/loop track`, `/loop queue`, `/loop off`, `/shuffle`, `/remove <position>`, `/clearqueue`. Manual Skip advances even when loop is on. |
 | 🗳️ Vote to skip | `/voteskip`; three distinct verified members can skip the current track. |
-| 🔌 Resume an interrupted track | `/reconnect`; Next retains the interrupted track and its position in memory rather than repeatedly rejoining. |
+| 🔌 Resume an interrupted track | `/reconnect`; Vynox retains the interrupted track and its position in memory rather than repeatedly rejoining. |
 | 📝 Lyrics, permissions | `/lyrics` (`/lyricsget`), `/settings`, `/playmode open` or `/playmode admins`. |
 
 ### 🌐 Sources
@@ -171,7 +171,7 @@ Catalogue matching uses title, artist and duration where available; covers and r
 
 ## 🛡️ Group tools
 
-Open `/grouphelp` for the full directory, or use `/grouphelp ban` or `/grouphelp sticker` to jump to a topic. Grant required moderation rights to the **Next bot**, not to the playback assistant.
+Open `/grouphelp` for the full directory, or use `/grouphelp ban` or `/grouphelp sticker` to jump to a topic. Grant required moderation rights to the **Vynox bot**, not to the playback assistant.
 
 | Category | Examples |
 | --- | --- |
@@ -185,7 +185,7 @@ Open `/grouphelp` for the full directory, or use `/grouphelp ban` or `/grouphelp
 > [!WARNING]
 > **Different commands on purpose:** `/end` ends music and clears the queue. `/stop <keyword>` and `/stopfilter <keyword>` remove a group filter. `/settings` is for music; `/groupsettings` is for group tools.
 
-Next does not import the standalone PampaRobot database, permissions, sessions or report destinations. See [migration coverage](docs/coverage.md#pampa-group-tools).
+Vynox does not import the standalone PampaRobot database, permissions, sessions or report destinations. See [migration coverage](docs/coverage.md#pampa-group-tools).
 
 ---
 
@@ -198,12 +198,12 @@ Next does not import the standalone PampaRobot database, permissions, sessions o
   <details>
   <summary>How reply recovery and command cleanup work</summary>
 
-  If the original message has disappeared, Next can use a recent real message in the same chat and topic; it doesn't post a standalone replacement or delete and resend the card. Optional command cleanup only runs in non-forum groups after Telegram confirms the reply to a separate message: the original replied-to message or a recent stable message in the same group. With no safe alternative or no delete permission, the command stays.
+  If the original message has disappeared, Vynox can use a recent real message in the same chat and topic; it doesn't post a standalone replacement or delete and resend the card. Optional command cleanup only runs in non-forum groups after Telegram confirms the reply to a separate message: the original replied-to message or a recent stable message in the same group. With no safe alternative or no delete permission, the command stays.
 
   </details>
 
-- 🖼️ **Artwork & emoji:** a 15-second preparation limit for the shared SFW gallery keeps missing images from blocking usable cards. Configure a readable local PampaRobot-format JSON catalogue, for example `{"🎧":{"ids":["5170245200409644210"]}}`. Next can also read `smart_emoji_db.json` from its working directory. Use a path outside `/home` for the managed systemd service, such as `/var/lib/venommusic-next/smart_emoji_db.json`. If an icon is unavailable or rejected, the card can use standard emoji.
-- 👋 **Welcome:** `/start` greets the requester and introduces the bot, with Help, Owner, Support and Repo buttons. The Repo button points to the original public VenomMusic.
+- 🖼️ **Artwork & emoji:** a 15-second preparation limit for the shared SFW gallery keeps missing images from blocking usable cards. Configure a readable local PampaRobot-format JSON catalogue, for example `{"🎧":{"ids":["5170245200409644210"]}}`. Vynox can also read `smart_emoji_db.json` from its working directory. Use a path outside `/home` for the managed systemd service, such as `/var/lib/venommusic-next/smart_emoji_db.json`. If an icon is unavailable or rejected, the card can use standard emoji.
+- 👋 **Welcome:** `/start` greets the requester and introduces the bot, with Help, Owner, Support and Repo buttons. The Repo button points to the original public Python bot.
 
 ---
 
@@ -213,9 +213,9 @@ Next does not import the standalone PampaRobot database, permissions, sessions o
 | --- | --- |
 | 🧪 Throwaway test host | Follow [Quick start](#-quick-start); no systemd updater needed. |
 | 🐳 Docker on Linux (amd64 or arm64) | Use the [Docker setup](#-docker) with a state volume and separate temp media storage. |
-| 🖥️ First managed Next deployment | Follow the [one-time Next test VPS setup](docs/update.md#one-time-setup-on-the-next-test-vps). |
-| 🔄 Existing Next service using Ubuntu/NVM | Follow the [standalone migration](docs/update.md#migrate-the-existing-ubuntunvm-vps-once), not the first-deployment instructions. |
-| 🆘 Bot cannot answer | Use [Next-only recovery](docs/update.md#recover-when-the-bot-cannot-answer); don't reset the working tree or restart the original bot. |
+| 🖥️ First managed Vynox deployment | Follow the [one-time Vynox test VPS setup](docs/update.md#one-time-setup-on-the-vynox-test-vps). |
+| 🔄 Existing Vynox service using Ubuntu/NVM | Follow the [standalone migration](docs/update.md#migrate-the-existing-ubuntunvm-vps-once), not the first-deployment instructions. |
+| 🆘 Bot cannot answer | Use [Vynox-only recovery](docs/update.md#recover-when-the-bot-cannot-answer); don't reset the working tree or restart the original bot. |
 
 After setup, the owner can use `/update` and `/updatestatus`. Check the exact running revision in the bot's DM. The updater builds and tests before promoting, waits for Telegram readiness, and rolls back if the new release cannot start. Active, queued or interrupted playback blocks updates. The [optional timer](docs/update.md#enable-automatic-checks) checks `main` and requests an update only when idle. The bot process does not need sudo or a GitHub deploy key.
 
@@ -295,7 +295,7 @@ flowchart LR
 | [`src/modules/`](src/modules) | Music, lyrics, Mixtape, Blindbeat, settings, logging, updates and PampaRobot modules. |
 | [`src/playback/`](src/playback), [`src/voice/`](src/voice) | Per-group player state and a supervised native Voice Chat worker. |
 | [`src/media/`](src/media), [`src/ui/`](src/ui) | Media providers, bounded preparation and Telegram cards. |
-| [`deploy/`](deploy), [`test/`](test) | Next-only systemd deployment and automated checks. |
+| [`deploy/`](deploy), [`test/`](test) | Vynox-only systemd deployment and automated checks. |
 
 ### 🧪 Development
 
@@ -316,7 +316,7 @@ See [PampaRobot attribution](docs/third-party/PampaRobot-NOTICE) and [its includ
 <p align="center">
   <a href="https://t.me/TomatoFist">📣 Support channel</a> ·
   <a href="https://t.me/venom_chatting">💬 Support group</a> ·
-  <a href="https://github.com/venombolteop/VenomMusic">🕰️ Original VenomMusic</a>
+  <a href="https://github.com/venombolteop/VenomMusic">🕰️ Original Python bot</a>
 </p>
 
 <p align="center"><sub>Made with 🍅 by <a href="https://github.com/venombolteop">Venom</a> · TomatoFist</sub></p>

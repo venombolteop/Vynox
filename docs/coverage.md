@@ -1,6 +1,6 @@
 # Migration coverage
 
-This is a private rebuild, not an in-place update to original VenomMusic. All bot and assistant code runs on Node/TypeScript; NTgCalls and FFmpeg are native dependencies. The existing, separately operated media API remains optional for the local audio smoke test and is required for external search and downloads.
+This is a private rebuild, not an in-place update to the original Python bot. All bot and assistant code runs on Node/TypeScript; NTgCalls and FFmpeg are native dependencies. The existing, separately operated media API remains optional for the local audio smoke test and is required for external search and downloads.
 
 | Area | Port status |
 | --- | --- |
