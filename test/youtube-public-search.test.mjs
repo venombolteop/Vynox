@@ -24,9 +24,10 @@ const haseen = [video(1,'TALWIINDER - HASEEN (feat. SIMAR) | NDS | RIPPY | BOWDH
 test('reads only primary song videos, handles JSON escapes, validates metadata, deduplicates and ignores live broadcasts', () => {
   const first = video(1,'Aaya Karo "}"', 'R DYNO', { title: { runs: [{ text: 'Aaya ' }, { text: 'Karo "}"' }] } });
   const rows = [first, first, video(2,'stream','x',{ thumbnailOverlays: [{ thumbnailOverlayTimeStatusRenderer: { style: 'LIVE' } }] }),
-    video(3,'upcoming','x',{ upcomingEventData: {} }), video(4,'hour','x',{ lengthText: { simpleText: '1:01:01' } }),
+    video(3,'upcoming','x',{ upcomingEventData: {} }), video(4,'hour','x',{ lengthText: { simpleText: '3:00:00' } }),
+    video(9,'over the cap','x',{ lengthText: { simpleText: '3:00:01' } }),
     { shelfRenderer: { contents: [video(5,'shelf','x')] } }, { videoRenderer: { videoId: '../notvalid', title: { simpleText:'invalid' } } }];
-  assert.deepEqual(publicSearchResults(html(rows, [video(8,'sidebar','x')])), [{ id:id(1), title:'Aaya Karo "}"', channel:'R DYNO', duration:204 }]);
+  assert.deepEqual(publicSearchResults(html(rows, [video(8,'sidebar','x')])), [{ id:id(1), title:'Aaya Karo "}"', channel:'R DYNO', duration:204 }, { id:id(4), title:'hour', channel:'x', duration:10800 }]);
   assert.equal(publicSearchResults('<script>var ytInitialData={"broken":'), undefined);
 });
 

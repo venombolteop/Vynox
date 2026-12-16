@@ -37,7 +37,9 @@ export async function isAdmin(tg: Pick<TelegramClient, 'getChatMember'>, actor: 
 }
 
 export function seekSeconds(input: string): number | undefined {
-  if (/^\d{1,4}$/.test(input)) return Number(input);
+  if (/^\d{1,5}$/.test(input)) return Number(input);
+  const hours = /^(\d{1,2}):([0-5]\d):([0-5]\d)$/.exec(input);
+  if (hours) return Number(hours[1]) * 3600 + Number(hours[2]) * 60 + Number(hours[3]);
   const match = /^(\d{1,3}):([0-5]\d)$/.exec(input);
   return match ? Number(match[1]) * 60 + Number(match[2]) : undefined;
 }

@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { dirname, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { bounded } from '../bot/time.js';
+import { previewSourceMaxSeconds } from './limits.js';
 
 const exec = promisify(execFile);
 export const decodeFormats = 'mp3,wav,matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,ogg,flac,aac';
@@ -43,7 +44,7 @@ export async function probeFile(ffmpeg: string, path: string, signal?: AbortSign
 }
 
 export function decoderSeconds({ offset, decoder }: DecodeInput) {
-  return Math.max(0, Math.min(decoder.limit, decoder.duration - offset, (decoder.clip ? 720 : decoder.limit) - offset));
+  return Math.max(0, Math.min(decoder.limit, decoder.duration - offset, (decoder.clip ? previewSourceMaxSeconds : decoder.limit) - offset));
 }
 
 export function decoderArgs(input: DecodeInput, kind: 'audio' | 'video') {

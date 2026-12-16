@@ -1,5 +1,6 @@
 import { inLogChat, log, logFailure } from '../log.js';
 import { setTimeout as delay } from 'node:timers/promises';
+import { longDownloadThresholdSeconds } from '../media/limits.js';
 import { getMarkedPeerId, type TelegramClient, type tl } from '@mtcute/node';
 import { native, isolatedEngine, type Engine } from './engine.js';
 import { floodWaitMs } from '../bot/flood-wait.js';
@@ -66,7 +67,7 @@ export class TelegramVoice implements VoicePort {
     if (track && current && sameTrack(track, current.track)) return;
     if (current) this.discardPrepared(chat);
     // Public post permissions are checked at use, not speculatively while queued.
-    if (!track || track.video || track.telegram?.publicUsername || this.preparingCount >= 2 || this.prefetch.size >= 2) return;
+    if (!track || track.video || (track.seconds ?? 0) > longDownloadThresholdSeconds || track.telegram?.publicUsername || this.preparingCount >= 2 || this.prefetch.size >= 2) return;
     const cancel = new AbortController();
     this.preparingCount++;
     const result = Promise.resolve().then(() => inLogChat(chat, () => this.media.audio(track, 0, undefined, cancel.signal)))

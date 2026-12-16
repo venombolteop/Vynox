@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { openDecoder, type DecodeSource } from '../media/ffmpeg-stream.js';
 import { isAbsolute } from 'node:path';
+import { playbackMaxSeconds, previewSourceMaxSeconds } from '../media/limits.js';
 import type { FrameData, NTgCalls, StreamDevice } from 'ntgcalls';
 
 export type PlaybackFile = { generation: number; path: string; offset: number; decoder?: DecodeSource;
@@ -12,10 +13,10 @@ export function isPlaybackFile(value: unknown): value is PlaybackFile {
   if (!value || typeof value !== 'object') return false;
   const { generation, path, offset, video, decoder } = value as PlaybackFile;
   return Number.isSafeInteger(generation) && generation > 0 && typeof path === 'string' && isAbsolute(path) && path.length <= 4096 &&
-    Number.isInteger(offset) && offset >= 0 && offset < 720 &&
+    Number.isInteger(offset) && offset >= 0 && offset < (decoder ? playbackMaxSeconds : previewSourceMaxSeconds) &&
     (decoder === undefined || !!decoder && typeof decoder.ffmpeg === 'string' && isAbsolute(decoder.ffmpeg) &&
-      decoder.ffmpeg.length <= 4096 && Number.isFinite(decoder.duration) && decoder.duration > offset && decoder.duration <= 720 &&
-      Number.isInteger(decoder.limit) && decoder.limit >= 1 && decoder.limit <= (video ? 180 : 720) &&
+      decoder.ffmpeg.length <= 4096 && Number.isFinite(decoder.duration) && decoder.duration > offset && decoder.duration <= (decoder.clip ? previewSourceMaxSeconds : playbackMaxSeconds) &&
+      Number.isInteger(decoder.limit) && decoder.limit >= 1 && decoder.limit <= playbackMaxSeconds &&
       (decoder.clip === undefined || decoder.clip === true && decoder.limit === 7 && !video)) &&
     (video === undefined || !!video && typeof video.path === 'string' && isAbsolute(video.path) && video.path.length <= 4096 &&
       Number.isInteger(video.width) && video.width >= 2 && video.width <= 1920 && !(video.width % 2) &&
@@ -31,7 +32,7 @@ async function pcmInput(path: string, pos: number): Promise<Input> {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = await file.stat();
-    if (!stat.isFile() || stat.size > 720 * 192_000 + audioBytes || pos >= stat.size || stat.size % 4)
+    if (!stat.isFile() || stat.size > previewSourceMaxSeconds * 192_000 + audioBytes || pos >= stat.size || stat.size % 4)
       throw new Error('Invalid PCM capture file.');
     return { async read() {
       const size = Math.min(audioBytes, stat.size - pos);

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { LookupCache } from '../lookup-cache.js';
+import { playbackMaxSeconds } from '../limits.js';
 
 export type SearchVideo = { id: string; title: string; channel?: string; duration?: number };
 const videoId = /^[A-Za-z0-9_-]{11}$/;
@@ -59,7 +60,7 @@ export function publicSearchResults(html: string): SearchVideo[] | undefined {
         ? length.split(':').reduce((total, part) => total * 60 + Number(part), 0) : undefined;
       const overlays = list(v.thumbnailOverlays).slice(0, 12);
       const styles = overlays.map(item => record(record(item).thumbnailOverlayTimeStatusRenderer).style);
-      if (title && duration && duration <= 720 && !v.upcomingEventData &&
+      if (title && duration && duration <= playbackMaxSeconds && !v.upcomingEventData &&
           !styles.some(style => ['LIVE', 'UPCOMING', 'SHORTS'].includes(String(style))) &&
           !record(v.navigationEndpoint).reelWatchEndpoint) {
         seen.add(v.videoId);

@@ -1,12 +1,12 @@
 import type { Message, TelegramClient } from '@mtcute/node';
 import type { Track } from '../../playback/rooms.js';
 import { bounded } from '../../bot/time.js';
+import { playbackMaxSeconds, audioDownloadMaxBytes, videoDownloadMaxBytes, longDownloadThresholdSeconds } from '../limits.js';
+import { mediaTimeouts } from '../timeouts.js';
 type TelegramReader = Pick<TelegramClient, 'getMessages'>;
 type TelegramPublicReader = TelegramReader & Pick<TelegramClient, 'resolvePeer' | 'getFullChat'>;
 type Telegram = TelegramPublicReader & Pick<TelegramClient, 'downloadAsIterable'>;
-const MAX = 64 * 1024 * 1024;
-const DURATION = 12 * 60;
-const VIDEO_DURATION = 3 * 60;
+const byteLimit = (video: boolean) => video ? videoDownloadMaxBytes : audioDownloadMaxBytes;
 
 function playableMedia(message: Message | null | undefined, allowVideo = false, video = false) {
   if (!message || message.isService || !message.canBeForwarded || message.chat.type === 'chat' && message.chat.hasContentProtection) return;
@@ -16,8 +16,8 @@ function playableMedia(message: Message | null | undefined, allowVideo = false, 
     if (!allowVideo || media.isAnimation || media.ttlSeconds) return;
   } else if (video || media.type !== 'audio' && media.type !== 'voice' || media.type === 'voice' && media.ttlSeconds) return;
   const size = Number(media.fileSize);
-  if (!Number.isSafeInteger(size) || size < 1 || size > MAX ||
-      !Number.isFinite(media.duration) || media.duration <= 0 || media.duration > (video ? VIDEO_DURATION : DURATION)) return;
+  if (!Number.isSafeInteger(size) || size < 1 || size > byteLimit(video) ||
+      !Number.isFinite(media.duration) || media.duration <= 0 || media.duration > playbackMaxSeconds) return;
   return media;
 }
 export async function telegramTrack(tg: TelegramReader, message: Message): Promise<Track> {
@@ -28,7 +28,7 @@ export async function telegramTrack(tg: TelegramReader, message: Message): Promi
   const [original] = await bounded(tg.getMessages(message.chat.inputPeer, [reply.id]), 8000);
   const media = playableMedia(original);
   if (!media || original?.id !== reply.id || original.chat.id !== message.chat.id)
-    throw new Error('Use accessible audio up to 64 MiB and 12 minutes. Protected audio is not copied.');
+    throw new Error('Use accessible audio up to 512 MiB and 3 hours. Protected audio is not copied.');
   return trackFromMedia(media, message.chat.id, reply.id);
 }
 
@@ -45,8 +45,8 @@ const messageIdPattern = /^[1-9]\d{0,9}$/;
 const validMessageId = (id: string) => messageIdPattern.test(id) && Number(id) <= 2_147_483_647;
 const publicLink = 'Use a public Telegram post link (https://t.me/group/123).';
 const unavailable = (video: boolean) => video
-  ? 'Use a public Telegram post the assistant can open with an unprotected video (up to 64 MiB and 3 minutes).'
-  : 'Use a public Telegram post the assistant can open with unprotected audio, voice or video (up to 64 MiB and 12 minutes).';
+  ? 'Use a public Telegram post the assistant can open with an unprotected video (up to 2 GiB and 3 hours).'
+  : 'Use a public Telegram post the assistant can open with unprotected audio, voice or video (up to 512 MiB and 3 hours).';
 
 export function isTelegramPostInput(input: string) {
   return /^(?:https?:\/\/)?(?:t\.me|telegram\.me)(?=[/:?#]|$)|^tg:\/\//i.test(input);
@@ -132,12 +132,12 @@ export async function* downloadTelegram(tg: Telegram, track: Track, cancelled?: 
   cancelled?.throwIfAborted();
   if (media.raw.id.toString() !== track.id) throw new Error('The original Telegram media changed or is unavailable.');
   let bytes = 0;
-  const deadline = AbortSignal.timeout(45_000);
+  const deadline = AbortSignal.timeout(media.duration > longDownloadThresholdSeconds ? mediaTimeouts.longDownload : 120_000);
   const signal = cancelled ? AbortSignal.any([cancelled, deadline]) : deadline;
   for await (const part of tg.downloadAsIterable(media, { abortSignal: signal })) {
     signal.throwIfAborted();
     bytes += part.length;
-    if (bytes > MAX) throw new Error('Telegram audio exceeds the size limit.');
+    if (bytes > byteLimit(!!track.video)) throw new Error('Telegram media exceeds the size limit.');
     yield part;
   }
   if (!bytes) throw new Error('Telegram audio is empty.');

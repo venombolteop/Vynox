@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { youtubeSearchCookieHeader } from './youtube-search-cookies.js';
 import { PublicYoutubeSearch } from './youtube-public-search.js';
 import { mediaTimeouts } from '../timeouts.js';
+import { playbackMaxSeconds, previewSourceMaxSeconds, audioDownloadMaxBytes, videoDownloadMaxBytes, longDownloadThresholdSeconds, longVideoHeight } from '../limits.js';
 import { classifyYoutubeFailure, LocalYoutubeError, type LocalReason } from '../failure.js';
 
 export type LocalYoutubeConfig = { bin: string; cookies?: string; proxy?: string; cookieFile?: string; proxyFile?: string;
@@ -296,22 +297,23 @@ export class LocalYoutube {
     return this.entries((await this.metadata(['--yes-playlist', '--flat-playlist', '--playlist-end', '15', '--ignore-errors'],
       'https://www.youtube.com/playlist?list=' + id, mediaTimeouts.localPlaylist)).entries).slice(0, 15);
   }
-  async download(id: string, video: boolean, dir: string, clip: boolean, signal?: AbortSignal) {
+  async download(id: string, video: boolean, dir: string, clip: boolean, signal?: AbortSignal, duration?: number) {
     if (!videoId.test(id)) throw error('invalid video ID.');
-    const bound = video ? 180 : 720;
-    const height = Math.min(this.config.maxHeight ?? playableVideoHeight, playableVideoHeight);
+    const bound = clip ? previewSourceMaxSeconds : playbackMaxSeconds;
+    const long = (duration ?? 0) > longDownloadThresholdSeconds;
+    const height = Math.min(this.config.maxHeight ?? playableVideoHeight, long ? longVideoHeight : playableVideoHeight);
     const tiers = [...new Set([height, 720, 480, 360].filter(cap => cap <= height))];
     const format = video ? tiers.flatMap((cap, index) => {
       const next = tiers[index + 1];
       const filter = `[height<=${cap}]${next ? `[height>${next}]` : ''}`;
       return [`bv${filter}+ba`, `b${filter}`];
     }).join('/') : 'bestaudio/best';
-    const fileCap = (video ? 384 : 64) * 1024 * 1024;
-    await this.run(['--no-playlist', '--no-simulate', '--max-filesize', video ? '384M' : '64M',
+    const fileCap = clip ? 64 * 1024 * 1024 : video ? videoDownloadMaxBytes : audioDownloadMaxBytes;
+    await this.run(['--no-playlist', '--no-simulate', '--max-filesize', String(fileCap),
       '--concurrent-fragments', String(this.config.fragments ?? 4), '--abort-on-unavailable-fragments',
       '--match-filters', 'duration <= ' + bound + ' & !is_live & !was_live & availability = public',
       '--format', format, '--format-sort', video ? 'res,abr,acodec,asr' : 'abr,acodec,asr', '--merge-output-format', 'mkv', '--no-mtime',
-      '--output', join(dir, 'source.%(ext)s')], watch(id), clip ? mediaTimeouts.localClip : video ? mediaTimeouts.localVideo : mediaTimeouts.localAudio, signal, dir, fileCap);
+      '--output', join(dir, 'source.%(ext)s')], watch(id), clip ? mediaTimeouts.localClip : long ? mediaTimeouts.longDownload : video ? mediaTimeouts.localVideo : mediaTimeouts.localAudio, signal, dir, fileCap);
     const files = (await readdir(dir)).filter(name => /^source\.(?:mp4|webm|m4a|mkv|ogg|opus|aac|mp3|3gp|flac|wav)$/.test(name));
     const path = files.length === 1 ? join(dir, files[0]!) : undefined;
     const info = path ? await stat(path) : undefined;

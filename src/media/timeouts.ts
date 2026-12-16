@@ -13,6 +13,7 @@ export const mediaTimeouts = {
   localPlaylist: 35_000,
   localAudio: 120_000,
   localVideo: 180_000,
+  longDownload: 8 * 60_000,
   localClip: 32_000,
   clipPreparation: 45_000,
   socketSeconds: 12,

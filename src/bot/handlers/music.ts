@@ -7,7 +7,8 @@ import { preparingControl } from '../preparing-controls.js';
 import { lookupWithReceipt } from '../lookup-receipt.js';
 import { replyScope } from '../reply-anchors.js';
 import { mediaDiagnostic } from '../../media/failure.js';
-import { Media, videoPlaybackMaxSeconds } from '../../media/provider.js';
+import { Media } from '../../media/provider.js';
+import { playbackMaxSeconds } from '../../media/limits.js';
 import { requestSource } from '../../media/platforms/catalogs.js';
 import { isTelegramPostInput, telegramLinkTrack, telegramTrack } from '../../media/platforms/telegram.js';
 import { PlaybackAdmissions, PlaybackPreparationCancelled, waitForAdmission } from '../../playback/admission.js';
@@ -191,7 +192,7 @@ export function createMusicHandler(deps: {
     }
     // Usage help doesn't start work, so it remains available while the assistant or updater is busy.
     if (!args && (name === 'vplay' || name === 'play' && !m.replyToMessage)) {
-      const usage = name === 'vplay' ? 'Use /vplay <song or video link>. Video limit: 3:00.' :
+      const usage = name === 'vplay' ? 'Use /vplay <song or video link>. Video limit: 3 hours.' :
         'Use /play <song>, /search <song>, /playlist <link>, or reply with /play to Telegram audio.';
       await reply(info(name === 'vplay' ? 'Play video' : 'Play music', usage, emoji),
         undefined, false, false, false, usage);
@@ -268,16 +269,16 @@ export function createMusicHandler(deps: {
       }
       const { catalog } = result;
       const tracks: Track[] = name === 'vplay' ? result.tracks.flatMap(t =>
-        (t.source === 'api' || t.source === 'telegram' && t.video) && t.seconds && t.seconds <= videoPlaybackMaxSeconds ? [{ ...t, video: true }] : []) : result.tracks;
+        (t.source === 'api' || t.source === 'telegram' && t.video) && t.seconds && t.seconds <= playbackMaxSeconds ? [{ ...t, video: true }] : []) : result.tracks;
       if (!tracks.length) {
         markCommandTrace(m.raw, 'playback-failed');
         logMediaFailure('Playback lookup failed', new Error('No matching playable tracks.'), chat.id);
         reportPlaybackFailure({ trace, cause: 'source-failed', media: { stage: 'match', reason: 'no-match' } });
-        const detail = name === 'vplay' ? result.tracks.length && result.tracks.every(t => (t.seconds ?? 0) > videoPlaybackMaxSeconds)
-          ? 'The videos found are longer than 3:00. Try a shorter version or use /play for audio.'
+        const detail = name === 'vplay' ? result.tracks.length && result.tracks.every(t => (t.seconds ?? 0) > playbackMaxSeconds)
+          ? 'The videos found exceed the 3-hour limit. Try a shorter version.'
           : result.tracks.length && result.tracks.some(t => !t.seconds)
-            ? 'No video with a confirmed duration of 3:00 or less. Try a direct link to a short YouTube video.'
-            : 'No playable video matched. Try a YouTube or public Telegram video link up to 3:00.'
+            ? 'No video with a confirmed duration of 3 hours or less. Try a direct link to a short YouTube video.'
+            : 'No playable video matched. Try a YouTube or public Telegram video link up to 3 hours.'
           : 'Try a different song or playlist.';
         await show(info('No tracks found', detail + ' · Ref: ' + trace.reference, emoji)); return;
       }

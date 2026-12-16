@@ -101,7 +101,7 @@ test('missing, wrong, protected, expired, oversize or unsupported public posts s
   for (const value of [null, { ...post, id: 123 }, { ...post, canBeForwarded: false }, { ...post, ttlPeriod: 12 },
     { ...post, chat: { ...chat, hasContentProtection: true } }, { ...post, chat: { ...chat, id: -1000000009999 } },
     { ...post, chat: { ...chat, isRestricted: true } }, { ...post, media: { ...audio, type: 'video', isAnimation: true } },
-    { ...post, media: { ...audio, fileSize: 64 * 1024 * 1024 + 1 } }, { ...post, media: { ...audio, duration: 721 } }]) {
+    { ...post, media: { ...audio, fileSize: 512 * 1024 * 1024 + 1 } }, { ...post, media: { ...audio, duration: 10801 } }]) {
     state.post = value;
     await assert.rejects(telegramLinkTrack(tg, example), /public Telegram post the assistant can open/);
   }
@@ -177,9 +177,13 @@ test('Telegram video streams through existing FFmpeg playback, and /play extract
         finally { await decoder.close(); }
       } finally { await prepared.dispose(); }
     }
-    state.post.media.duration = 181;
-    await assert.rejects(telegramLinkTrack(tg, example, undefined, true), /3 minutes/);
-    assert.equal((await telegramLinkTrack(tg, example)).seconds, 181);
+    state.post.media.duration = 10800;
+    for (const video of [false, true]) {
+      assert.equal((await telegramLinkTrack(tg, example, undefined, video)).seconds, 10800);
+    }
+    state.post.media.duration = 10801;
+    await assert.rejects(telegramLinkTrack(tg, example, undefined, true), /3 hours/);
+    await assert.rejects(telegramLinkTrack(tg, example), /3 hours/);
     await assert.rejects(telegramLinkTrack(undefined, example), /assistant is offline/);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

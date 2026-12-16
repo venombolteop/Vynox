@@ -1,3 +1,4 @@
+import { playbackMaxSeconds } from '../../media/limits.js';
 import { logMediaFailure } from '../../media/failure.js';
 import { type Message } from '@mtcute/node';
 import { mayReadPrivateStatus } from '../../config/scope.js';
@@ -25,8 +26,8 @@ export function createBrowseHandler(deps: {
       let tracks: Track[];
       try {
         const ownerPreview = name === 'search' && mayReadPrivateStatus(m.chat, m.sender, cfg.ownerId);
-        tracks = name === 'playlist' ? await mediaState.current.playlist(args) : (await mediaState.current.candidates(args, ownerPreview)).tracks;
-        if (name === 'vplay') tracks = tracks.filter(t => t.source === 'api' && !!t.seconds && t.seconds <= 180);
+        tracks = name === 'playlist' ? await mediaState.current.playlist(args) : (await (name === 'vplay' ? mediaState.current.videoCandidates(args) : mediaState.current.candidates(args, ownerPreview))).tracks;
+        if (name === 'vplay') tracks = tracks.filter(t => t.source === 'api' && !!t.seconds && t.seconds <= playbackMaxSeconds);
       } catch (error) {
         logMediaFailure('Preview lookup failed', error, m.chat.id);
         const reason = error instanceof Error && /^(?:Give |Use |Media API|Local YouTube:|Spotify did not|Apple Music did not|SoundCloud did not|JioSaavn did not|Resso did not)/.test(error.message) ?

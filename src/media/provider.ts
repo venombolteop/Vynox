@@ -9,14 +9,13 @@ import { LocalYoutube, type LocalYoutubeConfig } from './platforms/youtube.js';
 import { LookupCache } from './lookup-cache.js';
 import { LocalYoutubeError, logMediaFailure, MediaFailure, type ApiIncident, type MediaDiagnostic, type MediaStage } from './failure.js';
 import { mediaTimeouts } from './timeouts.js';
+import { playbackMaxSeconds, playbackDurationLabel, previewSourceMaxSeconds, audioDownloadMaxBytes, videoDownloadMaxBytes, longDownloadThresholdSeconds, longVideoHeight } from './limits.js';
 import { mediaApiFailureFields, retryableMediaApiFailure } from './api-failure.js';
 import { boundedJson } from './json-response.js';
 import { catalogQueries, catalogTrack, rankCatalogTracks, type CatalogTrack } from './platforms/catalogs.js';
 import { playbackVideoProfile, playableVideoHeight, probeFile, type DecodeSource } from './ffmpeg-stream.js';
 import type { Track, VoiceClip } from '../playback/rooms.js';
 
-const limitSeconds = 12 * 60;
-export const videoPlaybackMaxSeconds = 180;
 const sampleBytes = 64 * 1024 * 1024;
 const videoId = /^[a-zA-Z0-9_-]{11}$/;
 const object = (v: unknown): Record<string, unknown> => v && typeof v === 'object' ? v as Record<string, unknown> : {};
@@ -26,7 +25,7 @@ const trackOf = (item: unknown): Track | undefined => {
   const row = object(item);
   if (typeof row.id !== 'string' || !videoId.test(row.id) || row.available === false || row.is_live === true) return;
   const seconds = duration(row.duration);
-  if (seconds && seconds > limitSeconds) return;
+  if (seconds && seconds > playbackMaxSeconds) return;
   return { source: 'api', id: row.id, title: text(row.title, 160) || row.id, artist: text(row.channel ?? row.uploader, 100), seconds };
 };
 
@@ -150,7 +149,9 @@ export class Media {
       return fail(incident);
     }
     if (status === 404 && !fields.serverCode && endpoint !== 'download') return response;
-    throw new MediaFailure(endpoint === 'download' ? 'Audio could not be prepared. The Media API rejected the download.' :
+    throw new MediaFailure(endpoint === 'download' ? fields.serverCode === 'too_long'
+      ? 'The Media API has a lower duration limit. Set VENOM_MAX_SECONDS=10800 on the media server.'
+      : 'Audio could not be prepared. The Media API rejected the download.' :
       'Media API rejected this request.', { stage: endpoint, api: incident });
   }
   private async json(endpoint: 'search' | 'resolve' | 'lyrics' | 'playlist/info', body: object, timeout: number) {
@@ -245,21 +246,23 @@ export class Media {
   }
   private async apiDownload(track: Track, path: string, clip: boolean, signal?: AbortSignal) {
     if (!videoId.test(track.id)) throw new Error('Invalid track ID.');
+    const long = (track.seconds ?? 0) > longDownloadThresholdSeconds;
+    const maxBytes = track.video ? videoDownloadMaxBytes : audioDownloadMaxBytes;
     const response = await this.request('download', { url: 'https://www.youtube.com/watch?v=' + track.id,
-      type: track.video ? 'video' : 'audio', ...(track.video ? { height: playableVideoHeight, convert: 'mp4' } : {}) },
-      this.fallback ? (clip ? mediaTimeouts.apiClipBeforeFallback : mediaTimeouts.apiDownloadBeforeFallback) :
-        (clip ? mediaTimeouts.apiClip : mediaTimeouts.apiDownload), signal);
+      type: track.video ? 'video' : 'audio', ...(track.video ? { height: long ? longVideoHeight : playableVideoHeight, convert: 'mp4' } : {}) },
+      clip ? (this.fallback ? mediaTimeouts.apiClipBeforeFallback : mediaTimeouts.apiClip) :
+        long ? mediaTimeouts.longDownload : this.fallback ? mediaTimeouts.apiDownloadBeforeFallback : mediaTimeouts.apiDownload, signal);
     const size = Number(response.headers.get('content-length'));
     const type = response.headers.get('content-type') ?? '';
-    if (size > sampleBytes || !response.body || /^(?:text\/|application\/(?:json|problem\+json)\b)/i.test(type)) {
+    if (size > maxBytes || !response.body || /^(?:text\/|application\/(?:json|problem\+json)\b)/i.test(type)) {
       void response.body?.cancel().catch(() => {});
-      if (size <= sampleBytes) throw new MediaApiUnavailable({ stage: 'download', reason: 'response' });
-      throw new MediaFailure('Audio exceeds the configured media size limit.', { stage: 'download', api: { stage: 'download', reason: 'response' } });
+      if (size <= maxBytes) throw new MediaApiUnavailable({ stage: 'download', reason: 'response' });
+      throw new MediaFailure('Download exceeds the configured media size limit.', { stage: 'download', api: { stage: 'download', reason: 'response' } });
     }
     let received = 0;
     const cap = new Transform({ transform(chunk: Buffer, _encoding, next) {
       received += chunk.length;
-      next(received > sampleBytes ? new Error('Media too large') : null, chunk);
+      next(received > maxBytes ? new Error('Media too large') : null, chunk);
     } });
     try { await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]), cap, createWriteStream(path, { mode: 0o600 }), { signal }); }
     catch (error) {
@@ -275,15 +278,16 @@ export class Media {
     return path;
   }
   async audio(track: Track, offset = 0, clip?: VoiceClip, playbackSignal?: AbortSignal): Promise<Audio> {
-    if (clip && (clip.seconds !== 7 || track.video || track.source !== 'api' || offset > limitSeconds - clip.seconds))
+    if (clip && (clip.seconds !== 7 || track.video || track.source !== 'api' || offset > previewSourceMaxSeconds - clip.seconds))
       throw new Error('Invalid audio preview.');
     const signals = [this.shutdown, playbackSignal, clip?.signal, clip && AbortSignal.timeout(mediaTimeouts.clipPreparation)]
       .filter((value): value is AbortSignal => !!value);
     const signal = signals.length ? AbortSignal.any(signals) : undefined;
     signal?.throwIfAborted();
-    if (!Number.isInteger(offset) || offset < 0 || offset >= limitSeconds) throw new Error('Invalid playback position.');
-    if (track.video && (track.source !== 'api' && !(track.source === 'telegram' && track.telegram?.publicUsername) || !track.seconds || track.seconds > videoPlaybackMaxSeconds || offset >= track.seconds)) {
-      throw new Error('Video playback requires an available clip of up to three minutes.');
+    if (!Number.isInteger(offset) || offset < 0 || offset >= playbackMaxSeconds) throw new Error('Invalid playback position.');
+    if ((track.seconds ?? 0) > playbackMaxSeconds) throw new Error('Playback is limited to ' + playbackDurationLabel + '.');
+    if (track.video && (track.source !== 'api' && !(track.source === 'telegram' && track.telegram?.publicUsername) || !track.seconds || offset >= track.seconds)) {
+      throw new Error('Video playback requires an available video of up to ' + playbackDurationLabel + '.');
     }
     const dir = await mkdtemp(join(tmpdir(), 'venommusic-next-')).catch(error => {
       logMediaFailure('download workspace failed', error);
@@ -310,7 +314,7 @@ export class Media {
         const local = async (provider: LocalYoutube) => {
           playedLocally = true;
           await rm(partial, { force: true });
-          return provider.download(track.id, !!track.video, dir, !!clip, signal);
+          return provider.download(track.id, !!track.video, dir, !!clip, signal, track.seconds);
         };
         const preferred = this.local ?? (track.youtubeBackend === 'local' ? this.fallback : undefined);
         input = preferred ? await this.localWithDiagnostics('download', () => local(preferred)) : await this.youtubeRoute(
@@ -321,7 +325,7 @@ export class Media {
       const measured = await probeFile(this.options.ffmpeg, input, signal);
       if (!measured.audio || track.video && !measured.video) throw new MediaFailure('Audio could not be prepared.',
         { stage: 'decode', reason: 'invalid-output', decoderInput });
-      const max = track.video ? videoPlaybackMaxSeconds : limitSeconds;
+      const max = clip ? previewSourceMaxSeconds : playbackMaxSeconds;
       const duration = Math.min(max, measured.duration ?? track.seconds ?? max);
       const seconds = Math.min(duration - offset, clip?.seconds ?? max);
       if (!(seconds > 0) || clip && seconds < 6.9) throw new MediaFailure('Audio could not be prepared.',

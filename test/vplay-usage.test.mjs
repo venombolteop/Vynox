@@ -67,10 +67,10 @@ test('unknown topic, ambiguous delivery, or non-help cards never send unanchored
   assert.deepEqual(timeout.sent, []);
 });
 
-test('a /vplay keyword can queue the sixth search result at exactly 3:00, while /play retains the smaller pool', async () => {
+test('a /vplay keyword can queue the sixth search result at exactly 3 hours, while /play retains the smaller pool', async () => {
   const calls = [], queued = [];
-  const results = Array.from({ length: 5 }, (_, i) => ({ id: 'abcdefghij' + i, title: 'Example extended', duration: 181 + i }));
-  results.push({ id: 'abcdefghij5', title: 'Example single', duration: 180 });
+  const results = Array.from({ length: 5 }, (_, i) => ({ id: 'abcdefghij' + i, title: 'Example without known duration' }));
+  results.push({ id: 'abcdefghij5', title: 'Example single', duration: 10800 });
   const media = new Media({ mediaBase: 'http://127.0.0.1:3200', ffmpeg: '/usr/bin/ffmpeg' }, async (url, init) => {
     assert.equal(url.pathname, '/v1/search');
     const { limit } = JSON.parse(init.body); calls.push(limit);
@@ -86,7 +86,7 @@ test('a /vplay keyword can queue the sixth search result at exactly 3:00, while 
   });
   await handle(incoming(gc), gc, { id: 1 }, 'vplay', 'Example single', async () => ({ id: 12 }));
   assert.deepEqual(calls, [5, 15]);
-  assert.deepEqual(queued.map(x => [x.id, x.seconds, x.video]), [['abcdefghij5', 180, true]]);
+  assert.deepEqual(queued.map(x => [x.id, x.seconds, x.video]), [['abcdefghij5', 10800, true]]);
 });
 
 test('bare play still returns usage when the assistant is offline or an update is pending', async () => {
