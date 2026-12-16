@@ -216,7 +216,9 @@ export function createMusicHandler(deps: {
       await status('Update pending', 'Wait for the host update before queuing more music.'); return;
     }
     if (blocked(chat.id)) { await status('One request at a time', 'A music request is already being prepared.'); return; }
-    const logThisPlay = name === 'play' && /^\/play(?:@[a-z0-9_]+)?(?:\s|$)/i.test(m.text.trim());
+    const literalPlayback = /^\/(v?play)(?:@[a-z0-9_]+)?(?:\s|$)/i.exec(m.text.trim());
+    const logThisPlay = literalPlayback?.[1]?.toLowerCase() === name;
+    const temporaryPlay = name === 'play' && logThisPlay;
     const telegramLink = (name === 'play' || name === 'vplay') && isTelegramPostInput(args);
     const trace = playbackTrace(name === 'playlist' ? '/playlist' : name === 'search' ? '/search' :
       name === 'vplay' ? '/vplay' : '/play', telegramLink ? (name === 'vplay' ? 'Telegram video post' : 'Telegram audio post') : requestSource(args, name === 'playlist'));
@@ -234,7 +236,7 @@ export function createMusicHandler(deps: {
                 name === 'vplay' ? mediaState.current.videoCandidates(args) : mediaState.current.candidates(args));
         } finally { markCommandTrace(m.raw, 'lookup-done'); }
       }, () => reply(info('Working on your request',
-        name === 'search' ? 'Searching for matching tracks…' : 'Checking the requested source…', emoji), undefined, true, true, logThisPlay))
+        name === 'search' ? 'Searching for matching tracks…' : 'Checking the requested source…', emoji), undefined, true, true, temporaryPlay))
         .catch(error => { if (ticket) admissions.cancel(chat.id, ticket); throw error; });
       const show = (markup: string) => editPanel(chat.id, chat.inputPeer, note.id, markup).then(sent => {
         markCommandTrace(m.raw, 'reply-edited');

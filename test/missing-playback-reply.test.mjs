@@ -46,7 +46,10 @@ test('plain /vplay queues once after a confirmed rich card using an independent 
   const m=msg('/vplay Ishqa Ve');
   const response=commandReply(m,true);
   const handle=createMusicHandler({
-    add: async (_chat,_actor,tracks) => { assert.deepEqual(tracks,[{...track,video:true}]); events.push(['queue']); return {}; },
+    add: async (_chat,_actor,tracks,log) => {
+      assert.equal(log, true, 'plain /vplay enables the same private lifecycle logger as /play');
+      assert.deepEqual(tracks,[{...track,video:true}]); events.push(['queue']); return {};
+    },
     admissions:new PlaybackAdmissions(),assistant:{online:true},blocked:()=>false,busy:new Set(),emoji:{},
     mediaState:{current:{videoCandidates:async () => ({tracks:[track]})}},settings:{mode:()=> 'open'},
     updater:{waiting:async()=>false},updates:{requesting:false},rooms:{view:()=>({})},

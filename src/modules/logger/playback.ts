@@ -211,11 +211,11 @@ export class PlaybackLogger {
 
   private card(token: string, notice?: string) {
     const ids = this.options.emoji;
-    return title('Playback logger', ids, 'SETTINGS') + quote('Owner controls · /play only', ids) +
+    return title('Playback logger', ids, 'SETTINGS') + quote('Owner controls · /play and /vplay', ids) +
       table([
         ['Status', this.enabled ? 'On' : 'Off', this.enabled ? 'OK' : 'WARN'],
         ['Destination', destinationId(this.options.destination) ? 'Configured logger; private access required' : 'Not configured', 'GROUP'],
-        ['Event details', 'Source group, track, timing and /play outcome', 'MUSIC'],
+        ['Event details', 'Source group, track, timing and playback outcome', 'MUSIC'],
         ['Privacy', 'Group name and ID go only to the private logger. Requesters and Telegram track names stay in their own chat.', 'INFO'],
       ], ids) + (notice ? quote(notice, ids) : '') +
       buttonRow([

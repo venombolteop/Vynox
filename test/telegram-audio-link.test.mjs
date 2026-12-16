@@ -69,7 +69,7 @@ test('/play admits the linked Telegram attachment, never a YouTube search or med
     async add(groupId, sender, tracks, log, trace) {
       assert.equal(groupId, destination.id);
       assert.equal(sender, actor);
-      assert.equal(log, trace.command === '/play');
+      assert.equal(log, true, 'both audio and video playback use the private logger');
       assert.ok(['Telegram audio post', 'Telegram video post'].includes(trace.source));
       additions.push(...tracks);
       return {};
