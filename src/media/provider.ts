@@ -16,7 +16,7 @@ import { playbackVideoProfile, playableVideoHeight, probeFile, type DecodeSource
 import type { Track, VoiceClip } from '../playback/rooms.js';
 
 const limitSeconds = 12 * 60;
-const videoSeconds = 180;
+export const videoPlaybackMaxSeconds = 180;
 const sampleBytes = 64 * 1024 * 1024;
 const videoId = /^[a-zA-Z0-9_-]{11}$/;
 const object = (v: unknown): Record<string, unknown> => v && typeof v === 'object' ? v as Record<string, unknown> : {};
@@ -173,11 +173,16 @@ export class Media {
     }
     return this.candidates(input);
   }
-  async candidates(query: string, ownerPreview = false): Promise<MediaSelection> {
+  async videoCandidates(query: string): Promise<MediaSelection> {
+    // Check more than the default five results; the most popular versions
+    // can all exceed the video limit. Direct links still resolve one track.
+    return this.candidates(query, false, 15);
+  }
+  async candidates(query: string, ownerPreview = false, limit = 5): Promise<MediaSelection> {
     const catalog = await catalogTrack(query, this.fetcher, this.shutdown);
-    if (!catalog) return { tracks: await this.search(query, 5, ownerPreview) };
+    if (!catalog) return { tracks: await this.search(query, limit, ownerPreview) };
     for (const words of catalogQueries(catalog)) {
-      const matches = rankCatalogTracks(catalog, await this.search(words));
+      const matches = rankCatalogTracks(catalog, await this.search(words, limit));
       if (matches.length) return { catalog, tracks: matches };
     }
     return { catalog, tracks: [] };
@@ -277,7 +282,7 @@ export class Media {
     const signal = signals.length ? AbortSignal.any(signals) : undefined;
     signal?.throwIfAborted();
     if (!Number.isInteger(offset) || offset < 0 || offset >= limitSeconds) throw new Error('Invalid playback position.');
-    if (track.video && (track.source !== 'api' && !(track.source === 'telegram' && track.telegram?.publicUsername) || !track.seconds || track.seconds > videoSeconds || offset >= track.seconds)) {
+    if (track.video && (track.source !== 'api' && !(track.source === 'telegram' && track.telegram?.publicUsername) || !track.seconds || track.seconds > videoPlaybackMaxSeconds || offset >= track.seconds)) {
       throw new Error('Video playback requires an available clip of up to three minutes.');
     }
     const dir = await mkdtemp(join(tmpdir(), 'venommusic-next-')).catch(error => {
@@ -316,7 +321,7 @@ export class Media {
       const measured = await probeFile(this.options.ffmpeg, input, signal);
       if (!measured.audio || track.video && !measured.video) throw new MediaFailure('Audio could not be prepared.',
         { stage: 'decode', reason: 'invalid-output', decoderInput });
-      const max = track.video ? videoSeconds : limitSeconds;
+      const max = track.video ? videoPlaybackMaxSeconds : limitSeconds;
       const duration = Math.min(max, measured.duration ?? track.seconds ?? max);
       const seconds = Math.min(duration - offset, clip?.seconds ?? max);
       if (!(seconds > 0) || clip && seconds < 6.9) throw new MediaFailure('Audio could not be prepared.',

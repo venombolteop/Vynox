@@ -7,7 +7,7 @@ import { preparingControl } from '../preparing-controls.js';
 import { lookupWithReceipt } from '../lookup-receipt.js';
 import { replyScope } from '../reply-anchors.js';
 import { mediaDiagnostic } from '../../media/failure.js';
-import { Media } from '../../media/provider.js';
+import { Media, videoPlaybackMaxSeconds } from '../../media/provider.js';
 import { requestSource } from '../../media/platforms/catalogs.js';
 import { isTelegramPostInput, telegramLinkTrack, telegramTrack } from '../../media/platforms/telegram.js';
 import { PlaybackAdmissions, PlaybackPreparationCancelled, waitForAdmission } from '../../playback/admission.js';
@@ -189,6 +189,14 @@ export function createMusicHandler(deps: {
       await report(actionReceipt(emoji, name, rooms.view(chat.id)));
       return;
     }
+    // Usage help doesn't start work, so it remains available while the assistant or updater is busy.
+    if (!args && (name === 'vplay' || name === 'play' && !m.replyToMessage)) {
+      const usage = name === 'vplay' ? 'Use /vplay <song or video link>. Video limit: 3:00.' :
+        'Use /play <song>, /search <song>, /playlist <link>, or reply with /play to Telegram audio.';
+      await reply(info(name === 'vplay' ? 'Play video' : 'Play music', usage, emoji),
+        undefined, false, false, false, usage);
+      return;
+    }
     if (!assistant.online && name !== 'search') {
       await status('Assistant offline', 'Music playback needs the authorized assistant. /ping shows its state.'); return;
     }
@@ -221,7 +229,8 @@ export function createMusicHandler(deps: {
           return await waitForAdmission(ticket, async () => name === 'playlist' ? { tracks: await mediaState.current.playlist(args), playlist: true as const } :
             !args ? { tracks: [await telegramTrack(tg, m)] } :
               telegramLink ? { tracks: [await telegramLinkTrack(assistant.mediaClient, args, ticket?.signal, name === 'vplay')] } :
-              name === 'play' ? mediaState.current.playRequest(args) : mediaState.current.candidates(args));
+              name === 'play' ? mediaState.current.playRequest(args) :
+                name === 'vplay' ? mediaState.current.videoCandidates(args) : mediaState.current.candidates(args));
         } finally { markCommandTrace(m.raw, 'lookup-done'); }
       }, () => reply(info('Working on your request',
         name === 'search' ? 'Searching for matching tracks…' : 'Checking the requested source…', emoji), undefined, true, true, logThisPlay))
@@ -259,12 +268,17 @@ export function createMusicHandler(deps: {
       }
       const { catalog } = result;
       const tracks: Track[] = name === 'vplay' ? result.tracks.flatMap(t =>
-        (t.source === 'api' || t.source === 'telegram' && t.video) && t.seconds && t.seconds <= 180 ? [{ ...t, video: true }] : []) : result.tracks;
+        (t.source === 'api' || t.source === 'telegram' && t.video) && t.seconds && t.seconds <= videoPlaybackMaxSeconds ? [{ ...t, video: true }] : []) : result.tracks;
       if (!tracks.length) {
         markCommandTrace(m.raw, 'playback-failed');
         logMediaFailure('Playback lookup failed', new Error('No matching playable tracks.'), chat.id);
         reportPlaybackFailure({ trace, cause: 'source-failed', media: { stage: 'match', reason: 'no-match' } });
-        const detail = name === 'vplay' ? 'Try a YouTube video or a public Telegram video post up to three minutes long.' : 'Try a different song or playlist.';
+        const detail = name === 'vplay' ? result.tracks.length && result.tracks.every(t => (t.seconds ?? 0) > videoPlaybackMaxSeconds)
+          ? 'The videos found are longer than 3:00. Try a shorter version or use /play for audio.'
+          : result.tracks.length && result.tracks.some(t => !t.seconds)
+            ? 'No video with a confirmed duration of 3:00 or less. Try a direct link to a short YouTube video.'
+            : 'No playable video matched. Try a YouTube or public Telegram video link up to 3:00.'
+          : 'Try a different song or playlist.';
         await show(info('No tracks found', detail + ' · Ref: ' + trace.reference, emoji)); return;
       }
       if (name === 'search' || catalog) {

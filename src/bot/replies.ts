@@ -55,7 +55,7 @@ export function createBotReplies(deps: {
   }
   const playerCard = (view: PlayView, ids: typeof emoji, queue = false) => renderPlayerCard(view, ids, queue, me, emojiFor);
   const temporaryPlayCards = new WeakSet<Message>();
-  const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, original?: number, _quick = false, strict = false, temporary = false) => {
+  const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, original?: number, _quick = false, strict = false, temporary = false, usageFallback?: string) => {
     const peer = m.chat.inputPeer;
     const scope = replyScope(m);
     const options = (replyTo: number) => ({
@@ -122,18 +122,32 @@ export function createBotReplies(deps: {
       } else if (!result) markCommandTrace(m.raw, 'temporary-play-fallback');
       return result;
     };
-    const result = await (async () => await tryTemporary() ?? await stableReply(m.id, original, sendTo, group(m.chat) || strict ? replyAnchors.recent(m.chat.id, scope, [m.id, ...(original ? [original] : [])]) :
-      replyAnchors.before(m.chat.id, scope, m.id), group(m.chat) && scope !== undefined
-      ? attempted => recoverGroupReply(tg, replyAnchors, { chatId: m.chat.id, peer, scope, command: m.id,
-        explicit: explicitSameChatTarget(m) }, attempted, shutdown.signal)
-      : undefined))().catch((error: unknown) => {
+    const result = await (async () => {
+      try {
+        return await tryTemporary() ?? await stableReply(m.id, original, sendTo,
+          group(m.chat) || strict ? replyAnchors.recent(m.chat.id, scope, [m.id, ...(original ? [original] : [])]) :
+            replyAnchors.before(m.chat.id, scope, m.id), group(m.chat) && scope !== undefined
+          ? attempted => recoverGroupReply(tg, replyAnchors, { chatId: m.chat.id, peer, scope, command: m.id,
+            explicit: explicitSameChatTarget(m) }, attempted, shutdown.signal) : undefined);
+      } catch (error) {
+        // Only static usage help may be sent without a message anchor. Never
+        // resend an ambiguous result, cross an unknown topic, or post a player card this way.
+        if (!(error instanceof ReplyTargetMissing) || !usageFallback || !group(m.chat) ||
+            scope === undefined || shutdown.signal.aborted) throw error;
+        const sent = await bounded(rpcReceipt(tg.sendText(peer, usageFallback, {
+          ...(scope > 1 ? { threadId: scope } : {}), silent: true,
+          abortSignal: AbortSignal.any([AbortSignal.timeout(6500), shutdown.signal]),
+        })), 8000);
+        return { sent, replyTo: undefined };
+      }
+    })().catch((error: unknown) => {
         markCommandTrace(m.raw, 'reply-failed', error);
         logFailure('telegram', 'Command reply failed', error, m.chat.id);
         throw error;
       });
     markCommandTrace(m.raw, 'reply-sent');
     replyAnchors.add(m.chat.id, scope, result.sent.id);
-    checkRichReceipt(result.sent, markup, group(m.chat));
+    if (result.replyTo !== undefined) checkRichReceipt(result.sent, markup, group(m.chat));
     return result;
   };
   const send = async (m: Message, markup: string) => (await sendCardReply(m, markup)).sent;
@@ -143,16 +157,16 @@ export function createBotReplies(deps: {
     let keepCommand = anchor.original === undefined;
     let confirmed: number | undefined;
     return {
-      reply: async (markup: string, cover?: TrackPhoto, quick = false, strict = false, temporary = false) => {
+      reply: async (markup: string, cover?: TrackPhoto, quick = false, strict = false, temporary = false, usageFallback?: string) => {
         // When cleanup is enabled, only erase the command if every outgoing card
         // retained an independent native reply target in this same chat.
-        const result = await sendCardReply(m, markup, cover, anchor.original, quick, strict, temporary).catch((error: unknown) => {
+        const result = await sendCardReply(m, markup, cover, anchor.original, quick, strict, temporary, usageFallback).catch((error: unknown) => {
           if (!group(m.chat)) throw error;
           recordCommandDeliveryFailure(error, m.chat.id);
           throw new CommandDeliveryError(error);
         });
         const actualReply = result.sent.replyToMessage;
-        if (temporaryPlayCards.has(result.sent) || result.sent.chat.id !== m.chat.id || result.replyTo !== anchor.original || actualReply?.origin !== 'same_chat' ||
+        if (result.replyTo === undefined || temporaryPlayCards.has(result.sent) || result.sent.chat.id !== m.chat.id || result.replyTo !== anchor.original || actualReply?.origin !== 'same_chat' ||
             actualReply.id !== anchor.original) keepCommand = true;
         confirmed = result.sent.id;
         return result.sent;
