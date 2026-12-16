@@ -108,7 +108,7 @@ export function registerMusicCommands(deps: {
       absent.delete(chat.id);
     }
     know(chat);
-    const response = commandReply(m);
+    const response = commandReply(m, name === 'play' || name === 'vplay' || name === 'end');
     void handle(m, chat, actor, parsed.name, parsed.args, response.reply).then(response.finish).catch((error: unknown) => {
       // The send may already have reached Telegram. Don't post another card.
       if (error instanceof CommandDeliveryError) return;

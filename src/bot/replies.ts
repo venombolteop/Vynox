@@ -55,7 +55,7 @@ export function createBotReplies(deps: {
   }
   const playerCard = (view: PlayView, ids: typeof emoji, queue = false) => renderPlayerCard(view, ids, queue, me, emojiFor);
   const temporaryPlayCards = new WeakSet<Message>();
-  const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, original?: number, _quick = false, strict = false, temporary = false, usageFallback?: string) => {
+  const sendCardReply = async (m: Message, markup: string, photo?: TrackPhoto, original?: number, _quick = false, strict = false, temporary = false, usageFallback?: string, recoverMissing = false) => {
     const peer = m.chat.inputPeer;
     const scope = replyScope(m);
     const options = (replyTo: number) => ({
@@ -76,20 +76,24 @@ export function createBotReplies(deps: {
         render(markup, emit, text => rpcReceipt(tg.sendText(peer, text, options(replyTo))), artwork, emoji), 18000);
     };
     const remove = (id: number) => bounded(tg.deleteMessagesById(peer, [id]), 4500);
-    const tryTemporary = async () => {
+    let attemptedTemporary = false;
+    const tryTemporary = async (recovering = false) => {
+      if (attemptedTemporary || (recovering ? !recoverMissing : !temporary) ||
+          !canCleanCommand(m, recovering || cfg.scope.cleanCommands) || scope === undefined || shutdown.signal.aborted) return;
+      attemptedTemporary = true;
       const match = /^<tg-emoji emoji-id="(\d+)">([^<]+)<\/tg-emoji>$/.exec(premiumIcon('MUSIC', emoji));
-      if (!temporary || !canCleanCommand(m, cfg.scope.cleanCommands) || scope === undefined) return;
       const documentId = match?.[1], glyph = match?.[2] ?? standard.MUSIC;
       const icon: TextWithEntities = { text: glyph, ...(documentId ? { entities: [{
         _: 'messageEntityCustomEmoji', offset: 0, length: glyph.length, documentId: Long.fromString(documentId),
       }] } : {}) };
       const sendIcon = (text: TextWithEntities) => bounded(rpcReceipt(tg.sendText(peer, text,
-        { silent: true, ...(scope > 1 ? { replyTo: scope } : {}), abortSignal: AbortSignal.timeout(6500) })), 8000);
+        { silent: true, ...(scope > 1 ? { threadId: scope } : {}),
+          abortSignal: AbortSignal.any([AbortSignal.timeout(6500), shutdown.signal]) })), 8000);
       let quote: TextWithEntities | undefined;
 
       const result = await temporaryPlayReply({
         command: m.id,
-        cleanCommand: true,
+        cleanCommand: !recovering,
         create: async () => {
           let sent: Message;
           try { sent = await sendIcon(icon); }
@@ -119,7 +123,7 @@ export function createBotReplies(deps: {
       if (result?.temporary) {
         temporaryPlayCards.add(result.sent);
         markCommandTrace(m.raw, 'temporary-play-reply');
-      } else if (!result) markCommandTrace(m.raw, 'temporary-play-fallback');
+      } else if (!result && !recovering) markCommandTrace(m.raw, 'temporary-play-fallback');
       return result;
     };
     const result = await (async () => {
@@ -130,15 +134,20 @@ export function createBotReplies(deps: {
           ? attempted => recoverGroupReply(tg, replyAnchors, { chatId: m.chat.id, peer, scope, command: m.id,
             explicit: explicitSameChatTarget(m) }, attempted, shutdown.signal) : undefined);
       } catch (error) {
-        // Only static usage help may be sent without a message anchor. Never
-        // resend an ambiguous result, cross an unknown topic, or post a player card this way.
-        if (!(error instanceof ReplyTargetMissing) || !usageFallback || !group(m.chat) ||
+        // Only definite missing targets are safe to recover. Keep player cards
+        // as native rich replies, and never send outside a verified topic.
+        if (!(error instanceof ReplyTargetMissing) || !group(m.chat) ||
             scope === undefined || shutdown.signal.aborted) throw error;
-        const sent = await bounded(rpcReceipt(tg.sendText(peer, usageFallback, {
-          ...(scope > 1 ? { threadId: scope } : {}), silent: true,
-          abortSignal: AbortSignal.any([AbortSignal.timeout(6500), shutdown.signal]),
-        })), 8000);
-        return { sent, replyTo: undefined };
+        if (usageFallback) {
+          const sent = await bounded(rpcReceipt(tg.sendText(peer, usageFallback, {
+            ...(scope > 1 ? { threadId: scope } : {}), silent: true,
+            abortSignal: AbortSignal.any([AbortSignal.timeout(6500), shutdown.signal]),
+          })), 8000);
+          return { sent, replyTo: undefined };
+        }
+        const recovered = await tryTemporary(true);
+        if (recovered) return recovered;
+        throw error;
       }
     })().catch((error: unknown) => {
         markCommandTrace(m.raw, 'reply-failed', error);
@@ -151,7 +160,7 @@ export function createBotReplies(deps: {
     return result;
   };
   const send = async (m: Message, markup: string) => (await sendCardReply(m, markup)).sent;
-  const commandReply = (m: Message) => {
+  const commandReply = (m: Message, recoverMissing = false) => {
     const anchor = commandReplyAnchor(m, cfg.scope.cleanCommands,
       () => replyAnchors.cleanupBefore(m.chat.id, replyScope(m), m.id));
     let keepCommand = anchor.original === undefined;
@@ -160,7 +169,7 @@ export function createBotReplies(deps: {
       reply: async (markup: string, cover?: TrackPhoto, quick = false, strict = false, temporary = false, usageFallback?: string) => {
         // When cleanup is enabled, only erase the command if every outgoing card
         // retained an independent native reply target in this same chat.
-        const result = await sendCardReply(m, markup, cover, anchor.original, quick, strict, temporary, usageFallback).catch((error: unknown) => {
+        const result = await sendCardReply(m, markup, cover, anchor.original, quick, strict, temporary, usageFallback, recoverMissing).catch((error: unknown) => {
           if (!group(m.chat)) throw error;
           recordCommandDeliveryFailure(error, m.chat.id);
           throw new CommandDeliveryError(error);
