@@ -73,8 +73,11 @@ test('Blindbeat can request a larger API shortlist without changing the normal m
       id: makeTrack(index).id, title: 'Song ' + index, duration: index < 5 ? 7200 : 180,
     })) }), { headers: { 'content-type': 'application/json' } });
   });
-  assert.deepEqual(await media.search('Bollywood'), []);
+  const normal = await media.search('Bollywood');
+  assert.deepEqual(normal.map(track => track.seconds), [7200, 7200, 7200, 7200, 7200]);
+  assert.equal(ready(normal), undefined, 'long tracks are playable but not eligible for Blindbeat');
   const tracks = await findBlindbeatTracks('Bollywood', (query, limit) => media.search(query, limit));
-  assert.ok(ready(tracks));
+  assert.equal(ready(tracks).choices.length, 4);
+  assert.ok(ready(tracks).choices.every(track => track.seconds === 180));
   assert.deepEqual(limits, [5, 12]);
 });

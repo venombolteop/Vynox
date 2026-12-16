@@ -24,7 +24,7 @@ test('every registered music command has syntax, role, context, real examples an
     assert.match(rich, /Back to Topic/);
     assert.match(rich, /<code>/);
   }
-  assert.match(helpForInput({},ctx,'seek',token), /&lt;seconds or m:ss&gt;/);
+  assert.match(helpForInput({},ctx,'seek',token), /&lt;seconds, m:ss or h:mm:ss&gt;/);
   assert.match(helpForInput({},ctx,'end',token), /does not end the group/);
   assert.equal(requestedDetail('/np',false),'cmd_now');
   assert.equal(requestedDetail('endmusic',false),'cmd_end');
