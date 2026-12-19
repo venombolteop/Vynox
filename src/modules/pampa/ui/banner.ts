@@ -5,6 +5,9 @@ import type { InputRichMessage, TelegramClient, tl } from '@mtcute/node';
 import type { InputPeerLike } from '@mtcute/core';
 import type { Card } from './cards.js';
 import { ImageDeadline } from './image-deadline.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-banner');
 
 type PhotoRef = tl.TypeInputPhoto;
 type Uploader = (url: string, peer: InputPeerLike) => Promise<PhotoRef>;
@@ -45,7 +48,8 @@ export class RichBanners {
       }
       try {
         attachments[id] = await entry.photo;
-      } catch {
+      } catch (error) {
+        log.warn('Banner image preparation failed', error);
         if (this.cache.get(url) === entry) this.cache.delete(url);
         throw new Error('PAMPA_BANNER_UNAVAILABLE');
       }

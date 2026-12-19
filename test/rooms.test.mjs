@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Rooms } from '../dist/playback/rooms.js';
-import { mayControl, parseCommand } from '../dist/modules/music/access.js';
+import { isGroupMember, mayControl, parseCommand, playbackError } from '../dist/modules/music/access.js';
 import { playerCard, searchCard } from '../dist/ui/cards.js';
 
 const track = (id, title = 'Track ' + id) => ({ id, title, source: 'sample', requestedBy: 42, label: 'Ayush' });
@@ -61,6 +61,19 @@ test('disconnect preserves the pending queue and never falsely continues playing
   assert.equal(rooms.view(-1).failed, true);
   assert.equal(rooms.view(-1).pending[0].id, 'b');
 });
+test('explicitly skipping a failed track clears the failed state', async () => {
+  const { rooms, starts } = fixture();
+  await rooms.enqueueMany(-1, [track('a')]);
+  starts[0](true);
+  await tick();
+  const failed = rooms.view(-1);
+  assert.equal(failed.failed, true);
+  assert.equal(await rooms.control(-1, 'skip', null, failed.interruption), true);
+  assert.equal(rooms.view(-1).failed, false);
+  assert.equal(rooms.view(-1).interrupted, undefined);
+  assert.equal(rooms.view(-1).current, undefined);
+});
+
 test('batch queue limit is checked without appending one by one', async () => {
   const { rooms } = fixture();
   await rooms.enqueue(-1, track('a'));
@@ -111,6 +124,31 @@ test('track loop does not enqueue duplicates and a manual skip ignores the loop'
   await rooms.control(-1, 'skip', rooms.view(-1).run);
   assert.equal(rooms.view(-1).current.id, 'b');
   assert.equal(rooms.view(-1).pending.length, 0);
+});
+test('queue loop keeps every track when the queue is full', async () => {
+  const { rooms, starts } = fixture();
+  const first = await rooms.enqueueMany(-1, [track('a')]);
+  await rooms.enqueueMany(-1, Array.from({ length: 30 }, (_, i) => track('q' + i)));
+  assert.equal(await rooms.change(-1, { type: 'loop', mode: 'queue' }, first.run), true);
+  starts[0](false);
+  await tick();
+  assert.equal(rooms.view(-1).current.id, 'q0');
+  assert.equal(rooms.view(-1).pending.length, 30);
+  assert.equal(rooms.view(-1).pending[29].id, 'a');
+});
+test('playback failures only expose actionable source and voice messages', () => {
+  assert.equal(isGroupMember({ status: 'member' }), true);
+  assert.equal(isGroupMember({ status: 'restricted', isMember: true }), true);
+  assert.equal(isGroupMember({ status: 'restricted', isMember: false }), false);
+  assert.equal(isGroupMember({ status: 'left' }), false);
+  assert.equal(isGroupMember(null), false);
+  assert.equal(playbackError(new Error('The assistant is muted by the group.'), 'fallback'), 'The assistant is muted by the group.');
+  assert.equal(playbackError(new Error('Open Voice Chat and add the playback assistant to this group.'), 'fallback'),
+    'Open Voice Chat and add the playback assistant to this group.');
+  assert.equal(playbackError(new Error('Media API could not answer. Try again shortly.'), 'fallback'),
+    'Media API could not answer. Try again shortly.');
+  assert.equal(playbackError(new Error('internal database path leaked'), 'fallback'), 'fallback');
+  assert.equal(playbackError({ message: 'The assistant is muted by the group.' }, 'fallback'), 'fallback');
 });
 test('seek and reconnect keep the elapsed offset, pending order and stale-button protection', async () => {
   const starts = [];

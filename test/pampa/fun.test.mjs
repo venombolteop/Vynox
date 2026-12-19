@@ -38,6 +38,10 @@ test('pickwinner picks only from the provided options', () => {
   const view = funCommand('pickwinner', 'ann, bob, cider', seq(0, 0.5, 0.99));
   assert.ok(['ann', 'bob', 'cider'].includes(view.lines[0].replace('🏆 ', '')));
   assert.match(funCommand('pickwinner', 'only-one').lines[0], /at least two/);
+  const phrases = funCommand('pickwinner', 'eat pizza, sleep in, write code', seq(0.5));
+  assert.equal(phrases.lines[0], '🏆 sleep in');
+  assert.ok(phrases.lines.includes('· eat pizza'));
+  assert.ok(phrases.lines.includes('· write code'));
 });
 
 test('hyperlink validates urls and renders real url buttons', () => {

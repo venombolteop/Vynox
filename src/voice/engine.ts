@@ -1,5 +1,8 @@
 import { fork } from 'node:child_process';
 import type { NTgCalls, ConnectionInfo, StreamType, StreamDevice } from 'ntgcalls';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('voice-engine');
 
 export type Engine = Pick<NTgCalls, 'createCall' | 'connect' | 'onConnectionChange' | 'onStreamEnd' | 'setStreamSources' | 'stop' | 'pause' | 'resume'>;
 // The numeric enums are stable for the pinned 3.0.7 binding. Importing the
@@ -30,9 +33,18 @@ export function isolatedEngine(chat: number, worker = new URL('./native-worker.j
     if (!intentional) onConnection?.(key, { kind: native.kindNormal, state: native.failed });
   };
   const kill = () => { if (!child.killed) child.kill('SIGKILL'); };
-  child.once('error', () => { fail(); kill(); });
-  child.once('exit', fail);
-  child.once('disconnect', () => { fail(); kill(); });
+  child.once('error', error => {
+    if (!intentional) log.error('Native voice worker errored', error);
+    fail(); kill();
+  });
+  child.once('exit', (code, signal) => {
+    if (!intentional && !closed) log.warn('Native voice worker exited unexpectedly', undefined, { code, signal });
+    fail();
+  });
+  child.once('disconnect', () => {
+    if (!intentional && !closed) log.warn('Native voice worker disconnected unexpectedly');
+    fail(); kill();
+  });
   child.on('message', (input: unknown) => {
     if (!input || typeof input !== 'object' || !('kind' in input)) return;
     if (input.kind === 'connection' && 'state' in input && input.state && typeof input.state === 'object' &&
@@ -50,15 +62,26 @@ export function isolatedEngine(chat: number, worker = new URL('./native-worker.j
     pending.delete(input.id);
     clearTimeout(item.timer);
     if ('ok' in input && input.ok === true) item.resolve('value' in input ? input.value : undefined);
-    else item.reject(new Error('Native Voice Chat operation failed.'));
+    else {
+      log.warn('Native voice operation failed', undefined, { operation: 'worker', detail: 'error' in input && typeof input.error === 'string' ? input.error : 'unknown' });
+      item.reject(new Error('Native Voice Chat operation failed.'));
+    }
   });
   function call<T>(op: Method, dest: bigint, ...args: unknown[]): Promise<T> {
     if (dest !== key || closed || pending.size >= 4) return Promise.reject(new Error('Native Voice Chat worker unavailable.'));
     const id = ++seq;
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => { fail(); kill(); }, timeoutMs);
+      const timer = setTimeout(() => {
+        log.error('Native voice worker operation timed out', undefined, { operation: op });
+        fail(); kill();
+      }, timeoutMs);
       pending.set(id, { timer, resolve: value => resolve(value as T), reject });
-      child.send({ id, chat, op, args }, error => { if (error) { fail(); kill(); } });
+      child.send({ id, chat, op, args }, error => {
+        if (error) {
+          log.error('Native voice worker message failed', error, { operation: op });
+          fail(); kill();
+        }
+      });
     });
   }
   return {

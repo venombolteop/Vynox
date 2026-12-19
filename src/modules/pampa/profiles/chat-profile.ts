@@ -4,6 +4,9 @@
 import { getMarkedPeerId, type Chat, type FullChat } from '@mtcute/node';
 import type { View } from '../ui/cards.js';
 import { telegramUsername, telegramUsernames } from '../ui/cards.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-profile');
 
 type Options = { sameChat?: boolean; includeModerationCounts?: boolean };
 type Rows = Array<NonNullable<View['rows']>[number]>;
@@ -115,7 +118,8 @@ export function chatProfileView(chat: Chat, full?: FullChat | null, options: Opt
   }
   let linked: Chat | null | undefined;
   if (detail) {
-    try { linked = detail.linkedChat; } catch { /* Linked peer was not resolved by Telegram. */ }
+    try { linked = detail.linkedChat; }
+    catch (error) { log.debug('Linked chat resolution failed', error); }
   }
   const linkedHandle = linked && publicHandles(linked)[0];
   if (linkedHandle) buttons.push({ label: 'Linked chat', url: `https://t.me/${linkedHandle}`, iconEmoji: '💬' });

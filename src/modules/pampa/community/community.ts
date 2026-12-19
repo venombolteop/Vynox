@@ -7,6 +7,9 @@ import { profileMention } from '../ui/cards.js';
 import { GroupState, readNoteKey, shortText } from './group-state.js';
 import { mayManageRules } from './rules.js';
 import { explicitReply } from '../ui/delivery.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-community');
 
 export const noteCommands = ['save', 'get', 'notes', 'saved', 'clear'] as const;
 type NoteCommand = typeof noteCommands[number];
@@ -19,7 +22,10 @@ const box = (title: string, quote: string, featured: string, lines?: readonly st
 async function isAdmin(tg: CommunityClient, chat: Chat, message: Message) {
   const actor = message.sender;
   if (actor.type !== 'user' || actor.isBot) return false;
-  const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: actor }).catch(() => null);
+  const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: actor }).catch(error => {
+    log.debug('Community admin membership lookup failed', error);
+    return null;
+  });
   return mayManageRules(member?.status);
 }
 
@@ -53,7 +59,10 @@ export async function noteCommand(tg: CommunityClient, state: GroupState, chat: 
   let text = parts?.[2] ?? '';
   const reply = explicitReply(message);
   if (!text && reply?.origin === 'same_chat' && reply.id && !reply.isScheduled) {
-    const original = await tg.getReplyTo(message).catch(() => null);
+    const original = await tg.getReplyTo(message).catch(error => {
+      log.debug('Saved note reply lookup failed', error);
+      return null;
+    });
     if (original?.chat.id === chat.id && original.id === reply.id && !original.isService &&
         !original.isContentProtected && !chat.hasContentProtection) text = original.text;
   }
@@ -107,7 +116,10 @@ export async function greetingCommand(tg: CommunityClient, state: GroupState, ch
 export async function groupAdmins(tg: Pick<TelegramClient, 'getChatMembers'>, chat: Chat): Promise<View> {
   // For basic groups mtcute returns regular participants too and slices before filtering.
   const members = await tg.getChatMembers(chat.inputPeer, { type: 'admins', limit: chat.chatType === 'group' ? 0 : 100 })
-    .catch(() => null);
+    .catch(error => {
+      log.debug('Community reply lookup failed', error);
+      return null;
+    });
   const visible = members?.filter(member =>
     (member.status === 'admin' || member.status === 'creator') && !member.permissions?.anonymous);
   return {

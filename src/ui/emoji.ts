@@ -1,6 +1,9 @@
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('emoji');
 
 export const standard = {
   MUSIC: '🎧', PAUSE: '⏸', PLAY: '▶️', SKIP: '⏭', STOP: '⏹', QUEUE: '📋',
@@ -61,8 +64,8 @@ export async function readEmojiCatalog(path: string | undefined): Promise<unknow
     const read = await file.read(data, 0, data.length, 0);
     if (read.bytesRead !== size.size) return undefined;
     return JSON.parse(data.subarray(0, read.bytesRead).toString('utf8')) as unknown;
-  } catch { return undefined; }
-  finally { await file?.close().catch(() => {}); }
+  } catch (error) { log.debug('Emoji catalogue could not be read', error); return undefined; }
+  finally { await file?.close().catch(error => log.debug('Emoji catalogue file close failed', error)); }
 }
 
 export async function loadEmojiPalette(path: string | undefined, explicit: EmojiPalette = {}) {

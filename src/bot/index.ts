@@ -12,7 +12,7 @@ import { Media } from '../media/provider.js';
 import { downloadTelegram, telegramTrack } from '../media/platforms/telegram.js';
 import { Rooms, type PlayView, type Track, type Operation, type VoicePort } from '../playback/rooms.js';
 import { TelegramVoice } from '../voice/telegram.js';
-import { isAdmin, mayControl, commandNames, parseCommand, seekSeconds, type MusicCommand } from '../modules/music/access.js';
+import { isAdmin, isGroupMember, mayControl, commandNames, parseCommand, playbackError, seekSeconds, type MusicCommand } from '../modules/music/access.js';
 import { deployedRevision, markReady, ownerScope, updateCard, Updater } from '../modules/update/controller.js';
 import { Settings } from '../modules/settings/store.js';
 import { currentLyrics } from '../modules/lyrics/view.js';
@@ -23,10 +23,12 @@ import { actionReceipt, botHealth, loopStatus, requestMode, voteReceipt } from '
 import { browseCard, info, playerCard, searchCard } from '../ui/cards.js';
 import { homeCard, helpForInput, menuCard, statusCard, type MenuContext } from '../ui/menus.js';
 import { MenuSessions } from '../modules/menu/sessions.js';
+import { createLogger } from '../logger.js';
 
 import { installPampa, pampaCommands } from '../modules/pampa/install.js';
 
 process.umask(0o077);
+const log = createLogger('bot');
 const cfg = config();
 const emojiCatalog = await readEmojiCatalog(cfg.emojiFile);
 const { palette: emoji, entries: emojiCount } = makePalette(emojiCatalog, cfg.emoji);
@@ -42,7 +44,8 @@ const covers = new TrackCovers(tg, fetch, Date.now, shutdown.signal);
 const media = new Media(cfg, fetch, track => downloadTelegram(tg, track, shutdown.signal), shutdown.signal);
 const assistant = client('assistant');
 const boot = performance.now();
-const me = await tg.start({ botToken: cfg.botToken }).catch(async () => {
+const me = await tg.start({ botToken: cfg.botToken }).catch(async (error) => {
+  log.error('Bot login failed', error);
   await Promise.allSettled([assistant.destroy(), tg.destroy()]);
   throw new Error('Bot login failed. Verify the dedicated bot token.');
 });
@@ -54,8 +57,8 @@ const authorized = await bounded((async () => {
   await assistant.connect();
   const account = await assistant.getMe();
   return account.isBot || account.isDeleted ? null : account;
-})(), 10_000).catch(() => null);
-if (!authorized) void assistant.destroy().catch(() => {});
+})(), 10_000).catch((error) => { log.warn('Assistant authorization failed', error); return null; });
+if (!authorized) void assistant.destroy().catch(error => log.warn('Could not close the unauthorized assistant client', error));
 const group = (chat: Chat | User): chat is Chat => isMusicGroup(chat);
 const human = (user: Chat | User): user is User => user.type === 'user' && !user.isBot && !user.isDeleted;
 const send = (m: Message, markup: string, editable = false, photo?: TrackPhoto) => {
@@ -99,7 +102,9 @@ const revisions = new Map<number, Promise<unknown>>();
 function updatePanel(chatId: number, v: PlayView) {
   const panel = panels.get(chatId);
   if (!panel) return;
-  const task = (revisions.get(chatId) ?? Promise.resolve()).catch(() => {}).then(async () => {
+  const task = (revisions.get(chatId) ?? Promise.resolve()).catch(error => {
+    log.warn('Previous playback panel update failed', error);
+  }).then(async () => {
     if (panels.get(chatId) !== panel) return;
     const newest = rooms.view(chatId);
     // An older track-end notification must never overwrite a newer song.
@@ -108,7 +113,8 @@ function updatePanel(chatId: number, v: PlayView) {
     if (panels.get(chatId) !== panel) return;
     const latest = rooms.view(chatId);
     if (latest.run !== newest.run || latest.paused !== newest.paused) return;
-    await editPanel(panel.peer, panel.id, playerCard(latest, emoji, panel.queue), panel.queue ? undefined : photo).catch(() => {});
+    await editPanel(panel.peer, panel.id, playerCard(latest, emoji, panel.queue), panel.queue ? undefined : photo)
+      .catch(error => log.debug('Playback panel update was not confirmed', error));
   });
   revisions.set(chatId, task);
   void task.finally(() => { if (revisions.get(chatId) === task) revisions.delete(chatId); });
@@ -131,7 +137,7 @@ function menuContext(chat: Chat | User, actor: User): MenuContext {
 async function sendMenu(m: Message, actor: User, action: 'start' | 'help' | 'status', arg: string) {
   const groupCommand = arg.trim().replace(/^\//, '').toLowerCase();
   if (action === 'help' && pampaCommands.some(command => command === groupCommand)) {
-    await pampa.sendHelp(m, groupCommand).catch(() => console.warn('A group help card could not be delivered.'));
+    await pampa.sendHelp(m, groupCommand).catch(error => log.warn('Group help card delivery failed', error));
     return;
   }
   const token = menus.open(m.chat.id, actor.id);
@@ -139,7 +145,7 @@ async function sendMenu(m: Message, actor: User, action: 'start' | 'help' | 'sta
   const markup = action === 'start' ? homeCard(ctx, emoji, token) :
     action === 'status' ? statusCard(ctx, emoji, token) : helpForInput(emoji, ctx, arg, token);
   try { menus.bind(token, (await send(m, markup, true)).id); }
-  catch { menus.discard(token); console.warn('A music menu could not be delivered.'); }
+  catch (error) { menus.discard(token); log.warn('Music menu delivery failed', error); }
 }
 const progress = setInterval(() => {
   for (const [chat, panel] of panels) {
@@ -158,7 +164,8 @@ const pampa = await installPampa({
   emojiCatalog, updating: async () => requestingUpdate || await updater.waiting() || requestingUpdate,
   updateStatus: async () => (await updater.status(cfg.ownerId
     ? { mode: 'dm', userId: cfg.ownerId } : undefined, revision)) ?? 'Updater status unavailable.',
-}).catch(async () => {
+}).catch(async (error) => {
+  log.error('Community storage initialization failed', error);
   clearInterval(progress);
   settings.close();
   await Promise.allSettled([tg.destroy(), assistant.destroy()]);
@@ -169,8 +176,8 @@ const autoUpdate = cfg.autoUpdate && authorized && revision ? setInterval(() => 
   if (requestingUpdate || occupied() || shutdown.signal.aborted) return;
   requestingUpdate = true;
   void updater.autoRequest(revision, () => occupied() || shutdown.signal.aborted)
-    .then(state => { if (state === 'queued') console.log('Automatic Next update queued while idle.'); })
-    .catch(() => console.warn('Automatic Next update check failed.'))
+    .then(state => { if (state === 'queued') log.info('Automatic Next update queued while idle.'); })
+    .catch(error => log.warn('Automatic Next update check failed', error))
     .finally(() => { requestingUpdate = false; });
 }, 60_000) : undefined;
 autoUpdate?.unref();
@@ -193,9 +200,9 @@ function trackPresence(event: ChatPresence | undefined) {
     panels.delete(event.chat.id);
     hints.delete(event.chat.id);
     for (const [key, selection] of selections) if (selection.group === event.chat.id) selections.delete(key);
-    void rooms.leave(event.chat.id).catch(() => console.warn('Could not release playback after the bot left a chat.'));
+    void rooms.leave(event.chat.id).catch(error => log.warn('Could not release playback after the bot left a chat', error));
   }
-  void logPresence(event);
+  void logPresence(event).catch(error => log.warn('Chat presence logging failed', error));
 }
 dispatcher.onChatMemberUpdate(update => trackPresence(presenceFromMember(update, me.id)), -4);
 dispatcher.onNewMessage(message => trackPresence(presenceFromMessage(message, me.id)), -4);
@@ -211,6 +218,7 @@ async function browse(m: Message, name: 'play' | 'search' | 'playlist' | 'vplay'
       tracks = name === 'playlist' ? await media.playlist(args) : (await media.candidates(args)).tracks;
       if (name === 'vplay') tracks = tracks.filter(t => t.source === 'api' && !!t.seconds && t.seconds <= 180);
     } catch (error) {
+      log.warn('Track preview failed', error);
       const reason = error instanceof Error && /^(?:Give |Use |Media API|Spotify did not|Apple Music did not|SoundCloud did not|JioSaavn did not|Resso did not)/.test(error.message) ?
         error.message : 'The source did not return usable tracks. Try another name or link.';
       await send(m, info('Preview unavailable', reason, emoji));
@@ -225,9 +233,9 @@ const isPreview = (cmd: string): cmd is 'play' | 'search' | 'playlist' | 'vplay'
 const isControl = (op: string): op is Operation => ['pause', 'resume', 'skip', 'stop'].includes(op);
 async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, args: string) {
   const status = async (heading: string, body: string) => { await send(m, info(heading, body, emoji)); };
-  const report = (markup: string) => send(m, markup).catch(() => {
+  const report = (markup: string) => send(m, markup).catch(error => {
     // An unconfirmed receipt is not a failed playback action. Never resend blindly.
-    console.warn('A music result card could not be confirmed.');
+    log.warn('Music result card delivery was not confirmed', error);
   });
   if (name === 'ping') { await send(m, botHealth(emoji, !!authorized, (performance.now() - boot) / 1000)); return; }
   if (name === 'settings' || name === 'playmode') {
@@ -242,8 +250,10 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
   }
   if (name === 'lyrics') {
     const current = rooms.view(chat.id);
-    const card = await currentLyrics(media, current, emoji).catch(() =>
-      info('Lyrics unavailable', 'The lyrics provider did not answer. Try again shortly.', emoji));
+    const card = await currentLyrics(media, current, emoji).catch(error => {
+      log.warn('Lyrics lookup failed', error);
+      return info('Lyrics unavailable', 'The lyrics provider did not answer. Try again shortly.', emoji);
+    });
     if (current.run !== rooms.view(chat.id).run) {
       await status('Lyrics', 'The track changed during the lookup. Send /lyrics again.'); return;
     }
@@ -261,8 +271,9 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
   if (name === 'voteskip') {
     const live = rooms.view(chat.id);
     if (!live.current || !live.run) { await status('Skip vote', 'Nothing is playing.'); return; }
-    const member = await bounded(tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }), 8000).catch(() => null);
-    if (!member || !['member', 'admin', 'creator'].includes(member.status)) {
+    const member = await bounded(tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }), 8000)
+      .catch(error => { log.warn('Skip-voter membership check failed', error); return null; });
+    if (!isGroupMember(member)) {
       await status('Skip vote', 'Only verified group members can vote.'); return;
     }
     const result = await rooms.vote(chat.id, actor.id, live.run);
@@ -279,6 +290,9 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
       await status('Playback controls', 'Only an admin or the current track requester can do that.'); return;
     }
     if (blocked(chat.id)) { await status('Playback controls', 'A music action is already in progress.'); return; }
+    const controlFallback = name === 'seek' || name === 'reconnect' ?
+      'Check Voice Chat and the assistant’s access. Use /now before retrying.' :
+      'Check /queue before trying this action again.';
     busy.add(chat.id);
     try {
       let ok = false;
@@ -289,10 +303,11 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
       } else if (name === 'reconnect') {
         ok = !!live.interruption && await rooms.reconnect(chat.id, live.interruption);
       } else if (name === 'loop') {
-        if (args !== 'off' && args !== 'track' && args !== 'queue') {
+        const mode = args.toLowerCase();
+        if (mode !== 'off' && mode !== 'track' && mode !== 'queue') {
           await send(m, loopStatus(emoji, live, true)); return;
         }
-        ok = await rooms.change(chat.id, { type: 'loop', mode: args }, live.run ?? null);
+        ok = await rooms.change(chat.id, { type: 'loop', mode }, live.run ?? null);
       } else if (name === 'remove') {
         if (!/^[1-9][0-9]?$/.test(args)) { await status('Remove from queue', 'Use /remove <position from /queue>.'); return; }
         ok = await rooms.change(chat.id, { type: 'remove', index: Number(args) }, live.run ?? null);
@@ -302,10 +317,9 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
       }
       if (ok) await report(actionReceipt(emoji, name, rooms.view(chat.id), name === 'remove' ? args : undefined));
       else await status('Control unavailable', 'That action is not available for the current queue or playback position.');
-    } catch {
-      await report(info('Control not completed', name === 'seek' || name === 'reconnect' ?
-        'Check Voice Chat and the assistant’s access. Use /now before retrying.' :
-        'Check /queue before trying this action again.', emoji));
+    } catch (error) {
+      log.warn('Playback control failed', error, { command: name });
+      await report(info('Control not completed', playbackError(error, controlFallback), emoji));
     } finally { busy.delete(chat.id); }
     return;
   }
@@ -346,6 +360,7 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
       result = name === 'playlist' ? { tracks: await media.playlist(args) } :
         !args ? { tracks: [await telegramTrack(tg, m)] } : await media.candidates(args);
     } catch (error) {
+      log.warn('Requested source could not be read', error, { command: name });
       const problem = error instanceof Error ? error.message : '';
       const detail = /^(?:Use |Give |Reply to |Protected audio|Media API|Spotify did not|Apple Music did not|SoundCloud did not|JioSaavn did not|Resso did not)/.test(problem)
         ? problem : 'This source could not be read. Try a song name or a supported audio file.';
@@ -367,16 +382,19 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
       const loading = note;
       // Best-effort update of the existing card; it should not throttle playback.
       await show(info(before.current || before.interrupted ? 'Adding to queue' : 'Preparing playback',
-        name === 'playlist' ? tracks.length + ' playable tracks' : tracks[0]!.title, emoji)).catch(() => {});
+        name === 'playlist' ? tracks.length + ' playable tracks' : tracks[0]!.title, emoji))
+          .catch(error => log.debug('Queue preparation card could not be updated', error));
       if (settings.mode(chat.id) === 'admins' && !await isAdmin(tg, actor, chat)) {
-        await show(info('Admin play mode', 'Only group admins can start or queue tracks.', emoji)).catch(() => {});
+        await show(info('Admin play mode', 'Only group admins can start or queue tracks.', emoji))
+          .catch(error => log.debug('Admin play mode notice could not be sent', error));
         return;
       }
       let v: PlayView;
       try { v = await add(chat.id, actor, name === 'playlist' ? tracks : tracks.slice(0, 1)); }
       catch (error) {
-        await editPanel(chat.inputPeer, loading.id, info('Playback unavailable', error instanceof Error ? error.message : 'Try again.', emoji))
-          .catch(() => console.warn('Playback failure card could not be edited.'));
+        log.warn('Playback could not be enqueued', error);
+        await editPanel(chat.inputPeer, loading.id, info('Playback unavailable', playbackError(error, 'Try again.'), emoji))
+          .catch(editError => log.warn('Playback failure card could not be edited', editError));
         return;
       }
       const started = !before.current && !before.interrupted;
@@ -387,7 +405,8 @@ async function handle(m: Message, chat: Chat, actor: User, name: MusicCommand, a
         updatePanel(chat.id, v);
         // Playback already changed; do not report it as failed or send a
         // duplicate card just because an acknowledgement edit was rejected.
-        await editPanel(chat.inputPeer, loading.id, playerCard(rooms.view(chat.id), emoji, true)).catch(() => {});
+        await editPanel(chat.inputPeer, loading.id, playerCard(rooms.view(chat.id), emoji, true))
+          .catch(error => log.debug('Queue acknowledgement could not be edited', error));
       }
     }
   } finally { busy.delete(chat.id); }
@@ -412,7 +431,7 @@ dispatcher.onNewMessage(filters.command(['update', 'updatestatus']), m => {
       if (state === 'queued') pampa.updateRequested();
       if (state) await send(m, updateCard(state, emoji));
     } finally { requestingUpdate = false; }
-  })().catch(() => console.error('Update command response could not be delivered.'));
+  })().catch(error => log.error('Update command failed', error));
   return PropagationAction.Stop;
 }, -2);
 dispatcher.onNewMessage(m => {
@@ -428,7 +447,7 @@ dispatcher.onNewMessage(filters.command(commandNames), m => {
   const actor = chat.type === 'chat' && chat.chatType === 'channel' ? undefined : m.sender;
   const scope = commandContext(chat, actor);
   if (!scope) return;
-  const quiet = () => console.warn('A command response could not be delivered.');
+  const quiet = (error: unknown) => log.warn('Command response delivery failed', error);
   if (scope === 'channel') {
     const ctx: MenuContext = { assistantOnline: !!authorized, mediaConfigured: !!cfg.mediaBase, owner: false, inGroup: false };
     if (parsed.name === 'help') void send(m, helpForInput(emoji, ctx, parsed.args)).catch(quiet);
@@ -455,17 +474,20 @@ dispatcher.onNewMessage(filters.command(commandNames), m => {
     absent.delete(chat.id);
   }
   know(chat);
-  void handle(m, chat, actor, parsed.name, parsed.args).catch(() =>
-    send(m, info('Request not completed', 'Check /now before retrying.', emoji)).catch(() => {
-      console.warn('A group command failed and its error card could not be delivered.');
-    }));
+  void handle(m, chat, actor, parsed.name, parsed.args).catch(error => {
+    log.error('Group command failed', error, { command: parsed.name });
+    return send(m, info('Request not completed', 'Check /now before retrying.', emoji)).catch(cardError => {
+      log.warn('Group command error card could not be delivered', cardError);
+    });
+  });
 });
 dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vm):/.test(query.dataStr ?? ''), query => { void (async () => {
   const chat = query.chat, actor = query.user, data = query.dataStr ?? '';
   const dm = chat.type === 'user' && chat.id === actor.id;
   if (!human(actor) || (!dm && !group(chat))) return;
   const edit = (content: string) => bounded(render(content, richMessage => query.editMessage({ richMessage }), text => query.editMessage({ text })), 14000);
-  const answer = (text?: string) => bounded(query.answer(text ? { text } : undefined), 4000).catch(() => {});
+  const answer = (text?: string) => bounded(query.answer(text ? { text } : undefined), 4000)
+    .catch(error => log.debug('Callback acknowledgement failed', error));
   if (data.startsWith('vmnav:')) {
     const ctx = menuContext(chat, actor);
     const selected = menus.claim(data, { chat: chat.id, actor: actor.id, message: query.messageId, owner: ctx.owner });
@@ -506,10 +528,13 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vm):/.test(query.dataStr
         updatePanel(chat.id, v);
       } else {
         updatePanel(chat.id, v);
-        await edit(playerCard(rooms.view(chat.id), emoji, true)).catch(() => {});
+        await edit(playerCard(rooms.view(chat.id), emoji, true)).catch(error => log.debug('Queue view refresh could not be edited', error));
       }
-    } catch {
-      await edit(info('Playback unavailable', 'Check /now, the media API and Voice Chat before retrying.', emoji)).catch(() => {});
+    } catch (error) {
+      log.warn('Selected track could not be added', error);
+      await edit(info('Playback unavailable', playbackError(error,
+        'Check /now, the media API and Voice Chat before retrying.'), emoji))
+        .catch(editError => log.warn('Selection failure card could not be edited', editError));
     } finally { busy.delete(chat.id); }
     return;
   }
@@ -528,8 +553,12 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vm):/.test(query.dataStr
     } else {
       const photo = op === 'now' ? await covers.get(chat.id, chat.inputPeer, latest.current) : undefined;
       const current = rooms.view(chat.id);
-      if (current.run === latest.run)
-        await editPanel(chat.inputPeer, query.messageId, playerCard(current, emoji, op === 'queue'), photo).catch(() => {});
+      if (current.run === latest.run) {
+        await editPanel(chat.inputPeer, query.messageId, playerCard(current, emoji, op === 'queue'), photo)
+          .catch(error => log.debug('Playback view refresh could not be edited', error));
+        if (op === 'now' && current.current && rooms.view(chat.id).run === latest.run)
+          keepRecent(panels, chat.id, { peer: chat.inputPeer, id: query.messageId });
+      }
     }
     return;
   }
@@ -539,21 +568,26 @@ dispatcher.onCallbackQuery(query => /^(?:vmnav|vmselect|vm):/.test(query.dataStr
   await answer();
   try {
     if (await rooms.control(chat.id, op, match[1]) && panels.get(chat.id)?.id !== query.messageId)
-      await edit(playerCard(rooms.view(chat.id), emoji)).catch(() => {});
-  } catch { await edit(info('Control not completed', 'Use /now to check the current stream.', emoji)).catch(() => {}); }
+      await edit(playerCard(rooms.view(chat.id), emoji)).catch(error => log.debug('Control panel refresh could not be edited', error));
+  } catch (error) {
+    log.warn('Playback button action failed', error, { action: op });
+    await edit(info('Control not completed', playbackError(error, 'Use /now to check the current stream.'), emoji))
+      .catch(editError => log.warn('Control failure card could not be edited', editError));
+  }
   finally { busy.delete(chat.id); }
-})().catch(() => console.warn('A playback button could not be processed.')); });
-dispatcher.onError(() => { console.error('A Telegram update could not be processed.'); return true; });
+})().catch(error => log.error('Playback button could not be processed', error)); });
+dispatcher.onError((error) => { log.error('Telegram update handler failed', error); return true; });
 if (revision && authorized) {
   // Acknowledge this exact process only after bot/assistant authorization
   // and handler installation. An old PID cannot satisfy host verification.
   try { await markReady(cfg.stateDir, revision); }
-  catch {
+  catch (error) {
+    log.error('Could not write managed release readiness', error);
     await close();
     throw new Error('Could not write managed release readiness.');
   }
 }
-console.log(`VenomMusic Next bot ready. Assistant: ${authorized ? 'online' : 'offline'}. Premium catalogue entries: ${emojiCount}.`);
+log.info(`VenomMusic Next bot ready. Assistant: ${authorized ? 'online' : 'offline'}. Premium catalogue entries: ${emojiCount}.`);
 void announce();
 async function close() {
   if (shutdown.signal.aborted) return;
@@ -561,11 +595,12 @@ async function close() {
   dispatcher.unbind();
   clearInterval(progress);
   clearInterval(autoUpdate);
-  await rooms.close();
-  settings.close();
-  await Promise.allSettled([tg.destroy(), assistant.destroy()]);
-  pampa.stop();
+  try { await rooms.close(); } catch (error) { log.warn('Playback rooms did not close cleanly', error); }
+  try { settings.close(); } catch (error) { log.warn('Settings database did not close cleanly', error); }
+  const closed = await Promise.allSettled([tg.destroy(), assistant.destroy()]);
+  for (const result of closed) if (result.status === 'rejected') log.warn('Telegram client did not close cleanly', result.reason);
+  try { pampa.stop(); } catch (error) { log.warn('Pampa resources did not close cleanly', error); }
 }
-const terminate = () => { void close().catch(() => { process.exitCode = 1; }); };
+const terminate = () => { void close().catch(error => { log.error('Graceful shutdown failed', error); process.exitCode = 1; }); };
 process.once('SIGTERM', terminate);
 process.once('SIGINT', terminate);

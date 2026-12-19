@@ -1,4 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('playback');
 
 export type Track = { source: 'sample' | 'api' | 'telegram'; id: string; title: string; artist?: string; seconds?: number; telegram?: { chat: number; message: number }; video?: true };
 type Request = Track & { requestedBy: number; label: string };
@@ -32,7 +35,9 @@ export class Rooms {
     return r;
   }
   private serial<T>(id: number, run: () => Promise<T>): Promise<T> {
-    const task = (this.work.get(id) ?? Promise.resolve()).catch(() => {}).then(run);
+    const task = (this.work.get(id) ?? Promise.resolve()).catch(error => {
+      log.debug('Previous playback operation failed before this one could run', error);
+    }).then(run);
     this.work.set(id, task);
     return task.finally(() => { if (this.work.get(id) === task) this.work.delete(id); });
   }
@@ -61,7 +66,7 @@ export class Rooms {
         if (this.rooms.size >= 128) throw new Error('Player is busy. Try again shortly.');
       }
       const r = this.room(id);
-      if (!tracks.length || r.pending.length + tracks.length > (r.current && r.loop === 'queue' ? 29 : 30)) throw new Error('This would exceed the 30-track queue.');
+      if (!tracks.length || r.pending.length + tracks.length > 30) throw new Error('This would exceed the 30-track queue.');
       r.pending.push(...tracks);
       // Keep a failed track available for an explicit reconnect. Adding to
       // the queue must not silently discard it or try an unsolicited rejoin.
@@ -99,10 +104,7 @@ export class Rooms {
     return this.serial(id, async () => {
       const r = this.rooms.get(id);
       if (this.closing || !r || (expectedRun !== undefined && r.run !== (expectedRun ?? undefined))) return false;
-      if (change.type === 'loop') {
-        if (change.mode === 'queue' && r.pending.length >= 30) return false;
-        r.loop = change.mode;
-      }
+      if (change.type === 'loop') r.loop = change.mode;
       else if (change.type === 'clear') r.pending.length = 0;
       else if (change.type === 'shuffle') {
         for (let i = r.pending.length - 1; i > 0; i--) {
@@ -153,7 +155,7 @@ export class Rooms {
   private emit(id: number) {
     // UI delivery must never turn an already-applied control into a failure.
     try { this.changed(id, this.view(id)); }
-    catch { console.warn('Playback status observer failed.'); }
+    catch (error) { log.warn('Playback status observer failed', error); }
   }
   private async retire(id: number, r: Session) {
     const playing = !!r.current;
@@ -162,13 +164,22 @@ export class Rooms {
       try { await this.voice.stop(id); } finally { this.slots.delete(id); }
     }
   }
-  private async next(id: number, r: Session, initial: boolean, fromLoop?: Request) {
+  private async next(id: number, r: Session, initial: boolean, fromLoop?: Request, toLoop?: Request) {
     await this.retire(id, r);
     r.interrupted = undefined;
-    const track = fromLoop ?? r.pending.shift();
-    if (!track || this.closing) return;
+    r.failed = false;
+    if (this.closing) return;
+    let track = fromLoop ?? r.pending.shift();
+    if (toLoop) {
+      if (track && r.pending.length < 30) r.pending.push(toLoop);
+      else if (!track) track = toLoop;
+    }
+    if (!track) return;
     try { await this.begin(id, r, track, 0, false); }
-    catch (error) { if (initial) throw error; }
+    catch (error) {
+      if (initial) throw error;
+      log.error('Playback failed while advancing the queue', error, { source: track.source });
+    }
   }
   private async begin(id: number, r: Session, track: Request, offset: number, paused: boolean) {
     if (!this.slots.has(id) && Number.isFinite(this.maxGroups) && this.slots.size >= this.maxGroups) {
@@ -189,11 +200,10 @@ export class Rooms {
             r.failed = true;
             await this.retire(id, r);
           } else {
-            if (r.loop === 'queue' && r.pending.length < 30) r.pending.push(current);
-            await this.next(id, r, false, r.loop === 'track' ? current : undefined);
+            await this.next(id, r, false, r.loop === 'track' ? current : undefined, r.loop === 'queue' ? current : undefined);
           }
           this.emit(id);
-        }).catch(() => {});
+        }).catch(error => log.error('Playback completion handler failed', error));
       }, offset);
       r.current = typeof seconds === 'number' && seconds > 0 ? { ...track, seconds: offset + Math.ceil(seconds) } : track;
       r.since = this.now(); r.elapsed = offset * 1000; r.paused = false; r.failed = false; r.interrupted = undefined;
@@ -220,9 +230,12 @@ export class Rooms {
   }
   async close() {
     this.closing = true;
-    await Promise.allSettled([...this.rooms].map(([id, r]) => this.serial(id, async () => {
+    const results = await Promise.allSettled([...this.rooms].map(([id, r]) => this.serial(id, async () => {
       r.run = undefined; this.rooms.delete(id);
       try { await this.voice.stop(id); } finally { this.slots.delete(id); }
     })));
+    for (const result of results) {
+      if (result.status === 'rejected') log.warn('Playback room did not stop cleanly during shutdown', result.reason);
+    }
   }
 }

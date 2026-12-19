@@ -1,5 +1,6 @@
 import { NTgCalls, LogLevel, setLogLevel, type MediaDescription, type StreamMode } from 'ntgcalls';
 import { operations } from './engine.js';
+import { describeError } from '../logger.js';
 
 setLogLevel(LogLevel.ERROR);
 const engine = new NTgCalls();
@@ -29,6 +30,6 @@ process.on('message', (message: unknown) => {
         case 'stop': await engine.stop(chat); break;
       }
       emit({ kind: 'answer', id, ok: true, value });
-    } catch { emit({ kind: 'answer', id, ok: false }); }
+    } catch (error) { emit({ kind: 'answer', id, ok: false, error: describeError(error) }); }
   });
 });

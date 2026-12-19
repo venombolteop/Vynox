@@ -14,6 +14,9 @@ import {
 import { parseDuration } from './moderation.js';
 import { explicitReply } from '../ui/delivery.js';
 import { reportDiagnostic } from '../diagnostics/runtime-logs.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-protection');
 
 export const reportLogKey = 'log.channel.verified';
 
@@ -108,7 +111,10 @@ function hasRight(member: Member, right: Right) {
   return member?.status === 'creator' || (member?.status === 'admin' && member.permissions?.[right] === true);
 }
 async function lookup(tg: Client, chat: Chat, user: User | 'me') {
-  return tg.getChatMember({ chatId: chat.inputPeer, userId: user }).catch(() => null);
+  return tg.getChatMember({ chatId: chat.inputPeer, userId: user }).catch(error => {
+    log.debug('Protection membership lookup failed', error);
+    return null;
+  });
 }
 
 /**
@@ -132,7 +138,10 @@ async function lookupCached(tg: Client, chatId: InputPeerLike, user: User | 'me'
   const cache = memberCacheFor(tg);
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < ttl) return hit.member;
-  const member = await tg.getChatMember({ chatId, userId: user }).catch(() => null);
+  const member = await tg.getChatMember({ chatId, userId: user }).catch(error => {
+    log.debug('Cached membership lookup failed', error);
+    return null;
+  });
   cache.set(key, { member, at: Date.now() });
   if (cache.size > 1024) {
     const oldest = cache.keys().next().value;
@@ -147,7 +156,10 @@ function actorOf(message: Message) {
 async function repliedUser(tg: Client, chat: Chat, message: Message) {
   const reply = explicitReply(message);
   if (reply?.origin !== 'same_chat' || !reply.id || reply.isScheduled) return null;
-  const original = await tg.getReplyTo(message).catch(() => null);
+  const original = await tg.getReplyTo(message).catch(error => {
+    log.debug('Protection reply lookup failed', error);
+    return null;
+  });
   return original?.chat.id === chat.id && original.id === reply.id && !original.isService &&
     original.sender.type === 'user' && !original.sender.isBot && !original.sender.isDeleted
     ? original.sender as User : null;
@@ -159,7 +171,10 @@ async function targetUser(tg: Client, chat: Chat, message: Message, args: string
   if (!/^(?:@[A-Za-z0-9_]{4,32}|[1-9]\d{0,15})$/.test(head)) return null;
   const id = Number(head);
   const user = await tg.getUser(head.startsWith('@') ? head : Number.isSafeInteger(id) ? id : 'invalid:')
-    .catch(() => null);
+    .catch(error => {
+      log.debug('Protection user lookup failed', error);
+      return null;
+    });
   return user && !user.isBot && !user.isDeleted
     ? { user, rest: args.slice(head.length).trim() } : null;
 }
@@ -323,7 +338,8 @@ function channelMembership(tg: Client, channel: string, user: User, cache: SubCa
           return member.isMember === true ? 'joined' : member.isMember === false ? 'absent' : 'unknown';
         }
         return member.status === 'member' || admin(member) ? 'joined' : 'unknown';
-      } catch {
+      } catch (error) {
+        log.debug('Force-subscribe membership check failed', error);
         return 'unknown';
       }
     })(),
@@ -357,7 +373,7 @@ async function enforceFsub(ctx: SubscriptionContext, user: User): Promise<GuardR
         buttons: [[{ label: 'Join channel', iconEmoji: '📢', icon: 'signal', style: 'success', url: `https://t.me/${channel}` }]],
       };
       await ctx.publish(ctx.chat.inputPeer, view, threadId && threadId !== 1 ? threadId : undefined)
-        .catch(() => undefined);
+        .catch(error => log.debug('Force-subscribe notice delivery failed', error));
     },
   };
 }
@@ -420,7 +436,10 @@ export async function guardMessage(ctx: GuardContext): Promise<GuardResult> {
     if (changes && release === null) return { blocked: true };
     try {
       if (changes) ctx.moderationUndo?.invalidate(chat.id, user.id);
-      const applied = await punish(ctx.tg, chat, user, { mode: mode as PunishMode, value }).catch(() => null);
+      const applied = await punish(ctx.tg, chat, user, { mode: mode as PunishMode, value }).catch(error => {
+        log.warn('Anti-flood punishment failed', error);
+        return null;
+      });
       return { blocked: true, view: box('Anti-flood', `${user.displayName} exceeded ${floodLimit} consecutive messages${applied ? ` · ${applied}` : ''}.`,
         [['Member', profileMention(user)], ['Action', applied ?? 'Not confirmed']]) };
     } finally { release?.(); }
@@ -430,14 +449,17 @@ export async function guardMessage(ctx: GuardContext): Promise<GuardResult> {
   if (canEnforce && text) {
     for (const word of blacklist) {
       if (!matchesTrigger(text, word)) continue;
-      await ctx.tg.deleteMessages([message]).catch(() => undefined);
+      await ctx.tg.deleteMessages([message]).catch(error => log.warn('Blocked message deletion failed', error));
       const mode = blacklistMode;
       const changes = mode.mode !== 'off' && mode.mode !== 'delete';
       const release = changes ? ctx.moderationUndo?.enter(chat.id, user.id) : undefined;
       if (changes && release === null) return { blocked: true };
       try {
         if (changes) ctx.moderationUndo?.invalidate(chat.id, user.id);
-        const applied = await punish(ctx.tg, chat, user, mode).catch(() => null);
+        const applied = await punish(ctx.tg, chat, user, mode).catch(error => {
+          log.warn('Blacklist punishment failed', error);
+          return null;
+        });
         if (mode.mode === 'warn') state.addWarn(chat.id, user.id, `Blacklisted trigger: ${word}`);
         return applied || mode.mode === 'warn'
           ? { blocked: true, view: box('Blacklist hit', `${user.displayName} used a blocked trigger.`,
@@ -449,7 +471,7 @@ export async function guardMessage(ctx: GuardContext): Promise<GuardResult> {
 
   for (const lock of canEnforce ? locks : []) {
     if (!isLockName(lock) || !lockedKind(message, lock)) continue;
-    await ctx.tg.deleteMessages([message]).catch(() => undefined);
+    await ctx.tg.deleteMessages([message]).catch(error => log.warn('Locked message deletion failed', error));
     return { blocked: true };
   }
 
@@ -481,7 +503,10 @@ async function autoFilter({ chat, message, state, tg }: GuardContext, user: User
     let media: ReturnType<typeof copyableFilterMedia> = null;
     if (filter.source) {
       if (chat.hasContentProtection) continue;
-      const [source] = await tg.getMessages(chat.inputPeer, filter.source.id).catch(() => []);
+      const [source] = await tg.getMessages(chat.inputPeer, filter.source.id).catch(error => {
+        log.debug('Filter source message lookup failed', error);
+        return [];
+      });
       if (!validFilterSource(source, chat, filter.source.id)) continue;
       if (filter.source.copiedText && normalizedFilterText(source.text) !== filter.reply) continue;
       if (filter.source.copiedButtons &&
@@ -537,12 +562,18 @@ async function findLogger(tg: Client, peer: InputPeerLike, expectedId?: number):
   try {
     const chat = await tg.getChat(peer);
     return isLoggerChat(chat) && (expectedId === undefined || chat.id === expectedId) ? chat : null;
-  } catch { return null; }
+  } catch (error) {
+    log.debug('Logger chat lookup failed', error);
+    return null;
+  }
 }
 
 async function loggerRole(tg: Client, chat: Chat, userId: User | 'me'): Promise<Member | undefined> {
   try { return await tg.getChatMember({ chatId: chat.inputPeer, userId }); }
-  catch { return undefined; }
+  catch (error) {
+    log.debug('Logger role lookup failed', error);
+    return undefined;
+  }
 }
 
 /** Only resolve explicit replies inside this group, never quote/forward origins from other chats. */
@@ -552,11 +583,17 @@ async function localReply(tg: Client, chat: Chat, message: Message): Promise<Mes
       !Number.isSafeInteger(reply.id) || !reply.id || reply.id <= 0 || reply.id === message.id) return null;
   const valid = (target: Message | null | undefined): target is Message =>
     target?.id === reply.id && target.chat.id === chat.id && !target.isService && !target.isScheduled;
-  const fromReply = await tg.getReplyTo(message).catch(() => null);
+  const fromReply = await tg.getReplyTo(message).catch(error => {
+    log.debug('Local reply lookup failed', error);
+    return null;
+  });
   if (fromReply) return valid(fromReply) ? fromReply : null;
   // Older or quoted reply headers can fail the by-reply lookup. Try the exact
   // verified target ID only in the same group; never follow a cross-chat quote.
-  const match = await tg.getMessages(chat.inputPeer, [reply.id]).then(messages => messages[0]).catch(() => null);
+  const match = await tg.getMessages(chat.inputPeer, [reply.id]).then(messages => messages[0]).catch(error => {
+    log.debug('Local reply message lookup failed', error);
+    return null;
+  });
   return valid(match) ? match : null;
 }
 
@@ -564,7 +601,10 @@ function forwardedChat(message: Message | null): Chat | null {
   try {
     const from = message?.forward?.sender;
     return from?.type === 'chat' && isLoggerChat(from) ? from : null;
-  } catch { return null; }
+  } catch (error) {
+    log.debug('Forwarded logger resolution failed', error);
+    return null;
+  }
 }
 
 function reportMessageLink(message: Message): View['linkRows'] {
@@ -573,7 +613,9 @@ function reportMessageLink(message: Message): View['linkRows'] {
     if (/^https:\/\/t\.me\/(?:c\/[1-9]\d*|[A-Za-z][A-Za-z0-9_]*)\/[1-9]\d*$/.test(url)) {
       return [['Open reported message', url]];
     }
-  } catch { /* Telegram basic groups do not have message links. */ }
+  } catch (error) {
+    log.debug('Reported message link unavailable', error);
+  }
 }
 
 export async function protectionCommand(tg: Client, state: GroupState, chat: Chat,
@@ -679,7 +721,10 @@ export async function protectionCommand(tg: Client, state: GroupState, chat: Cha
         if (reference.origin !== 'same_chat' || reference.isScheduled || !reference.id) {
           return box('Filter not saved', 'Reply to a regular message in this group.');
         }
-        const original = await tg.getReplyTo(message).catch(() => null);
+        const original = await tg.getReplyTo(message).catch(error => {
+          log.debug('Filter reply lookup failed', error);
+          return null;
+        });
         if (!validFilterSource(original, chat, reference.id)) {
           return box('Filter not saved', 'The replied message is protected, temporary or unavailable.');
         }
@@ -785,11 +830,17 @@ export async function protectionCommand(tg: Client, state: GroupState, chat: Cha
       }
       const channel = safeChannel(value);
       if (!channel) return box('Force-subscribe', 'Use a public channel username such as @mychannel.');
-      const resolved = await tg.getChat(chatRef(channel)).catch(() => null);
+      const resolved = await tg.getChat(chatRef(channel)).catch(error => {
+        log.debug('Force-subscribe channel lookup failed', error);
+        return null;
+      });
       if (!resolved || resolved.type !== 'chat' || resolved.chatType !== 'channel' || !resolved.username) {
         return box('Force-subscribe', 'Telegram did not resolve that public channel.');
       }
-      const botMember = await tg.getChatMember({ chatId: resolved.inputPeer, userId: 'me' }).catch(() => null);
+      const botMember = await tg.getChatMember({ chatId: resolved.inputPeer, userId: 'me' }).catch(error => {
+        log.debug('Force-subscribe bot membership lookup failed', error);
+        return null;
+      });
       if (!botMember || !admin(botMember)) {
         return box('Channel admin needed', `Add PampaRobot as an admin in @${resolved.username}.`);
       }
@@ -856,7 +907,10 @@ export async function protectionCommand(tg: Client, state: GroupState, chat: Cha
         if (!forwarded) return box('Report log', 'Use /setlog @username or /setlog <chat ID>, or reply with /setlog to a forwarded logger post.');
         // Use the Telegram-provided peer if the forward carried an access hash.
         let peer: InputPeerLike = forwarded.id;
-        try { peer = forwarded.inputPeer; } catch { /* Fall back to the known ID. */ }
+        try { peer = forwarded.inputPeer; }
+        catch (error) {
+          log.debug('Forwarded logger access hash unavailable', error);
+        }
         destination = await findLogger(tg, peer, forwarded.id) ??
           (peer !== forwarded.id ? await findLogger(tg, forwarded.id, forwarded.id) : null);
       }
@@ -955,8 +1009,8 @@ export async function protectionCommand(tg: Client, state: GroupState, chat: Cha
           ['Reason', reason]]), linkRows: reportMessageLink(original) };
       try {
         await publishLog(destination.inputPeer, logView);
-      } catch {
-        reportDiagnostic('report-send');
+      } catch (error) {
+        reportDiagnostic('report-send', error);
         return box('Report delivery unconfirmed', 'Telegram did not confirm the logger post. Check the logger before retrying.',
           [['Message', String(original.id)]]);
       }

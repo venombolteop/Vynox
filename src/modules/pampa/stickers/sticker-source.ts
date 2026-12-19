@@ -4,6 +4,9 @@
 import type { tl } from '@mtcute/core';
 import { FileLocation, Sticker, type Message, type TelegramClient } from '@mtcute/node';
 import { chatMode, explicitReply } from '../ui/delivery.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-stickers');
 
 export type StickerMediaKind = 'image' | 'static' | 'gif' | 'video' | 'tgs' | 'webm';
 
@@ -109,7 +112,10 @@ async function resolveCustomEmoji(tg: ReadClient, message: Message): Promise<Sti
       entity.offset < 0 || entity.length < 1 || entity.offset + entity.length > raw.message.length) return null;
   const id = entity.documentId.toString();
   if (!/^[1-9][0-9]{0,18}$/.test(id)) return null;
-  const result = await bounded(tg.getCustomEmojis([entity.documentId]), REPLY_TIMEOUT).catch(() => []);
+  const result = await bounded(tg.getCustomEmojis([entity.documentId]), REPLY_TIMEOUT).catch(error => {
+    log.debug('Custom emoji lookup failed', error);
+    return [];
+  });
   const [sticker] = result;
   if (result.length !== 1 || !sticker || sticker.raw.id.toString() !== id) return null;
   return stickerSource(sticker, message.id, true);
@@ -123,7 +129,10 @@ export async function resolveStickerSource(tg: ReadClient, message: Message): Pr
       explicit?.origin !== 'same_chat' || explicit.isScheduled || !explicit.id ||
       !Number.isSafeInteger(explicit.id) || explicit.id < 1) return null;
 
-  const original = await bounded(tg.getReplyTo(message), REPLY_TIMEOUT).catch(() => null);
+  const original = await bounded(tg.getReplyTo(message), REPLY_TIMEOUT).catch(error => {
+    log.debug('Sticker reply lookup failed', error);
+    return null;
+  });
   if (!original || original.id !== explicit.id || original.chat.type !== chat.type || original.chat.id !== chat.id ||
       protectedMessage(original) || (chat.type === 'chat' && chat.isForum &&
         (explicit.threadId || 1) !== (original.replyToMessage?.threadId || 1))) return null;

@@ -3,6 +3,9 @@ import { bounded } from './time.js';
 import { buttonRow, escape, quote, table, title } from '../ui/layout.js';
 import type { EmojiPalette } from '../ui/emoji.js';
 import { render } from '../ui/telegram-rich.js';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('presence');
 
 type LifecycleChat = Pick<Chat, 'id' | 'chatType' | 'title' | 'username'>;
 type Presence = 'added' | 'left' | 'removed';
@@ -68,7 +71,7 @@ export function presenceCard(event: ChatPresence, botUsername: string | undefine
 type LoggerClient = Pick<TelegramClient, 'getChat' | 'sendRichMessage' | 'sendText'>;
 export function chatLifecycleLogger(tg: LoggerClient, destination: number | undefined,
   botUsername: string | undefined, palette: EmojiPalette, signal: AbortSignal,
-  warn: (message: string) => void = console.warn) {
+  warn: (message: string, error?: unknown) => void = (message, error) => log.warn(message, error)) {
   let target: { peer: InputPeerLike; until: number } | undefined;
   let waiting = 0;
   let queue = Promise.resolve();
@@ -87,7 +90,7 @@ export function chatLifecycleLogger(tg: LoggerClient, destination: number | unde
       await bounded(render(presenceCard(event, botUsername, palette),
         content => tg.sendRichMessage(peer, { content, ...options() }),
         text => tg.sendText(peer, text, options())), 16_000);
-    }).catch(() => { target = undefined; warn('Chat lifecycle card was not confirmed by the configured logger.'); })
+    }).catch(error => { target = undefined; warn('Chat lifecycle card was not confirmed by the configured logger.', error); })
       .finally(() => { waiting--; });
     return queue;
   };

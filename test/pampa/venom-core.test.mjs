@@ -237,6 +237,19 @@ test('username-based moderation in a forum ignores the thread header but verifie
   assert.equal(calls.length, 1);
 });
 
+test('title assigns only the rank after an inline target and keeps a replied title intact', async () => {
+  const staff = { status: 'admin', permissions: { addAdmins: true } };
+  const { client, calls } = mock(staff, staff);
+  const named = await moderate(client, null, 999, chat, { sender: actor },
+    'title', '@subject Team Lead');
+  assert.equal(named.title, 'Title updated');
+  assert.equal(calls[0][0], 'editChatMemberRank');
+  assert.equal(calls[0][1].participantId, subject);
+  assert.equal(calls[0][1].rank, 'Team Lead');
+  assert.equal((await moderate(client, null, 999, chat, message, 'title', 'Helper')).title, 'Title updated');
+  assert.equal(calls[1][1].rank, 'Helper');
+});
+
 test('full promotion grants only group admin rights shared by actor and bot', async () => {
   const { client, calls } = mock({ status: 'admin',
     permissions: { addAdmins: true, banUsers: true, postMessages: true, manageTopics: true } },

@@ -7,6 +7,9 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { gunzipSync } from 'node:zlib';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-stickers');
 
 export type StickerMediaKind = 'image' | 'static' | 'gif' | 'video' | 'tgs' | 'webm';
 export type StickerOperation = 'kang' | 'convert' | 'rotate';
@@ -108,7 +111,10 @@ const rotateFilter = (angle: number) => angle % 360 === 0 ? ''
   : `,rotate=${angle}*PI/180:ow=ceil(rotw(${angle}*PI/180)/2)*2:oh=ceil(roth(${angle}*PI/180)/2)*2:c=none`;
 
 async function output(path: string, limit: number) {
-  const file = await stat(path).catch(() => null);
+  const file = await stat(path).catch(error => {
+    log.debug('Sticker output stat failed', error);
+    return null;
+  });
   if (!file?.isFile() || file.size < 1 || file.size > limit) return;
   return readFile(path);
 }
@@ -170,7 +176,10 @@ export async function transcodeSticker(bytes: Buffer, kind: StickerMediaKind, op
           ...args, '-fs', String(8 * 1024 * 1024), path],
         { cwd: scratch, env, timeout: timeout(), maxBuffer: 48 * 1024, killSignal: 'SIGKILL' });
       } catch (error) {
-        if (isMissing(error)) throw new StickerTranscodeError('This host needs FFmpeg for sticker conversions.');
+        if (isMissing(error)) {
+          log.debug('FFmpeg is not installed on this host', error);
+          throw new StickerTranscodeError('This host needs FFmpeg for sticker conversions.');
+        }
         throw error;
       }
       return path;
@@ -226,10 +235,11 @@ export async function transcodeSticker(bytes: Buffer, kind: StickerMediaKind, op
     throw new StickerTranscodeError('Output is too large for Telegram. Try a simpler image or clip.');
   } catch (error) {
     if (error instanceof StickerTranscodeError) throw error;
+    log.warn('Sticker transcode failed unexpectedly', error);
     throw new StickerTranscodeError(kind === 'tgs' ? 'This animated sticker could not be rendered. It may use unsupported effects.' :
       'This media could not be converted safely. Try a different image or clip.');
   } finally {
     active--;
-    if (scratch) await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
+    if (scratch) await rm(scratch, { recursive: true, force: true }).catch(error => log.debug('Sticker temp directory cleanup failed', error));
   }
 }

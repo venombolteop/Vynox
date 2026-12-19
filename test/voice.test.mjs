@@ -42,6 +42,30 @@ test('ssrc conversion enforces Telegram signed int representation without accept
   assert.equal(sourceId('{"ssrc":2147483648}'), -2147483648);
   for (const input of ['{}','{"ssrc":0}','{"ssrc":4294967296}','{"ssrc":"1"}']) assert.throws(() => sourceId(input));
 });
+test('an explicit assistant mute is reported and the attempted join is released', async () => {
+  const events = [];
+  const assistant = { getFullChat: async () => ({ id: chat, full: { call } }), call: async req => {
+    events.push(req._);
+    if (req._ === 'phone.joinGroupCall') return { _: 'updates', updates: [{
+      _: 'updateGroupCallParticipants',
+      participants: [{ self: true, muted: true, canSelfUnmute: false }],
+    }] };
+    return { _: 'updates', updates: [] };
+  } };
+  const voice = new TelegramVoice(assistant, {
+    audio: async () => ({ path: '/tmp/audio.pcm', seconds: 4, dispose: async () => { events.push('dispose'); } }),
+  }, () => ({
+    onConnectionChange() {}, onStreamEnd() {}, createCall: async () => '{"ssrc":39}', setStreamSources: async () => {},
+    connect: async () => assert.fail('a muted assistant must not connect'),
+    stop: async () => { events.push('stop'); },
+  }));
+  await assert.rejects(voice.start(chat, track, () => assert.fail('failed start cannot report playback')),
+    /muted by the group/);
+  assert.deepEqual(events.filter(x => x === 'phone.joinGroupCall' || x === 'phone.leaveGroupCall'),
+    ['phone.joinGroupCall', 'phone.leaveGroupCall']);
+  assert.ok(events.includes('dispose'));
+});
+
 test('ambiguous join failure only leaves the attempted source and releases the prepared media', async () => {
   const events = [];
   const assistant = { getFullChat: async () => ({ id: chat, full: { call } }), call: async req => {

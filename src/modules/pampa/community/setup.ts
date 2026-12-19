@@ -7,6 +7,9 @@ import { profileMention, type View } from '../ui/cards.js';
 import { chatMode } from '../ui/delivery.js';
 import { setupSettingKeys, type GroupState, type SetupChange, type SetupSetting, type SetupSnapshot } from './group-state.js';
 import { mayManageRules } from './rules.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-setup');
 
 export const SETUP_CALLBACK_PREFIX = 'pampa:setup:';
 const PREVIEW_TTL = 3 * 60_000;
@@ -58,7 +61,10 @@ function planned(snapshot: SetupSnapshot, preset: Preset): SetupChange[] {
 async function authorized(tg: Client, chat: Chat, actor: Message['sender'] | User): Promise<boolean> {
   if (chatMode(chat) !== 'group' || !Number.isSafeInteger(chat.id) || chat.id >= 0 ||
       actor.type !== 'user' || actor.isBot || actor.isDeleted || !Number.isSafeInteger(actor.id) || actor.id <= 0) return false;
-  const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: actor }).catch(() => null);
+  const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: actor }).catch(error => {
+    log.debug('Setup admin membership lookup failed', error);
+    return null;
+  });
   return mayManageRules(member?.status) && !member?.permissions?.anonymous;
 }
 

@@ -5,6 +5,9 @@ import { tl } from '@mtcute/core';
 import type { DatabaseSync } from 'node:sqlite';
 import type { View } from '../ui/cards.js';
 import { rpcText } from '../ui/anchored-card.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-pack');
 
 const stages = ['download', 'conversion', 'upload', 'publish', 'verify', 'complete', 'source', 'timeout', 'started', 'progress', 'publishing', 'publish-timeout', 'recovered'] as const;
 export type PackLogStage = typeof stages[number];
@@ -107,13 +110,16 @@ export class PackLogs {
     const detail = safe.item ? ` item=${safe.item}/${safe.total}` : ` items=${safe.total}`;
     const format = safe.format ? ` format=${safe.format}` : '';
     const code = safe.code ? ` (${safe.code})` : '';
-    if (!['complete', 'started', 'progress', 'publishing', 'publish-timeout', 'recovered'].includes(event.stage)) console.warn(`PampaRobot emoji-pack ${safe.stage}${detail}${format}${code}`);
+    if (!['complete', 'started', 'progress', 'publishing', 'publish-timeout', 'recovered'].includes(event.stage))
+      log.warn('Emoji pack operation failed', undefined, { stage: safe.stage, total: safe.total, item: safe.item, format: safe.format, code: safe.code });
     try {
       this.db.prepare('INSERT INTO sticker_pack_diagnostics(ts,stage,total,item,format,code) VALUES(?,?,?,?,?,?)')
         .run(safe.time, safe.stage, safe.total, safe.item ?? null, safe.format ?? null, safe.code ?? null);
       this.db.prepare(`DELETE FROM sticker_pack_diagnostics WHERE ts < ? OR seq NOT IN
         (SELECT seq FROM sticker_pack_diagnostics ORDER BY seq DESC LIMIT 50)`).run(now - retention);
-    } catch { /* Diagnostics must not change the outcome of the pack operation. */ }
+    } catch (error) {
+      log.debug('Sticker pack diagnostic write failed', error);
+    }
   }
 
   recent(limit: number, now = Date.now()) {

@@ -1,3 +1,7 @@
+import { createLogger } from '../logger.js';
+
+const log = createLogger('json-response');
+
 export type JsonResponse = Pick<Response, 'ok' | 'json'> & Partial<Pick<Response, 'body' | 'headers' | 'status'>>;
 export type JsonFetcher = (url: string, init: RequestInit) => Promise<JsonResponse>;
 
@@ -5,7 +9,7 @@ export type JsonFetcher = (url: string, init: RequestInit) => Promise<JsonRespon
 export async function boundedJson(response: JsonResponse, max = 512 * 1024): Promise<unknown> {
   const tooLarge = Number(response.headers?.get('content-length')) > max;
   if (!response.ok || tooLarge) {
-    void response.body?.cancel().catch(() => {});
+    void response.body?.cancel().catch(error => log.debug('Provider body cancellation failed', error));
     throw new Error('Provider response unavailable.');
   }
   if (response.body === undefined) return response.json(); // Small in-memory fixture/adapter.
@@ -22,5 +26,5 @@ export async function boundedJson(response: JsonResponse, max = 512 * 1024): Pro
       chunks.push(Buffer.from(result.value));
     }
     return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
-  } finally { void reader.cancel().catch(() => {}); }
+  } finally { void reader.cancel().catch(error => log.debug('Provider reader cancellation failed', error)); }
 }

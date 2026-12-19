@@ -4,6 +4,9 @@
 import type { ChatMember, FullUser, User } from '@mtcute/node';
 import { escapeHtml, telegramUsername } from '../ui/cards.js';
 import type { View } from '../ui/cards.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-profile');
 
 type Rows = Array<NonNullable<View['rows']>[number]>;
 const HANDLE = /^[A-Za-z][A-Za-z0-9_]{3,31}$/;
@@ -29,8 +32,9 @@ function linkedChannel(full?: FullUser) {
     const handle = [channel.username, ...(channel.usernames ?? []).filter(x => x.active && !x.expired).map(x => x.username)]
       .find((name): name is string => !!name && HANDLE.test(name));
     if (handle) return { handle, title: trim(channel.title) };
-  } catch {
+  } catch (error) {
     // Telegram may provide the channel ID without an accessible peer object.
+    log.debug('Personal channel resolution failed', error);
   }
 }
 

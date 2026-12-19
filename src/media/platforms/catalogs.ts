@@ -1,3 +1,7 @@
+import { createLogger } from '../../logger.js';
+
+const log = createLogger('catalog');
+
 export type Catalog = 'Spotify' | 'Apple Music' | 'SoundCloud' | 'JioSaavn' | 'Resso';
 export type CatalogTrack = { platform: Catalog; title: string; artist?: string };
 const hosts = {
@@ -33,14 +37,15 @@ export async function readLimited(response: Response, limit: number) {
       if (loaded > limit) throw new Error('Catalogue response is too large.');
       chunks.push(Buffer.from(part.value));
     }
-  } finally { await reader.cancel().catch(() => {}); }
+  } finally { await reader.cancel().catch(error => log.debug('Catalogue reader cancellation failed', error)); }
   return Buffer.concat(chunks).toString('utf8');
 }
 
 /** Resolve only fixed public metadata routes, never stream directly from a chat-supplied URL. */
 export async function catalogTrack(input: string, fetcher = fetch, shutdown?: AbortSignal): Promise<CatalogTrack | undefined> {
   if (!/^https?:\/\//i.test(input)) return;
-  const url = new URL(input);
+  let url: URL;
+  try { url = new URL(input); } catch { throw new Error('Use a normal HTTPS track link.'); }
   const platform = hosts[url.hostname as keyof typeof hosts];
   if (!Object.hasOwn(hosts, url.hostname) || !platform) return;
   if (url.protocol !== 'https:' || url.username || url.password || url.port || input.length > 400 ||
@@ -88,7 +93,10 @@ export async function catalogTrack(input: string, fetcher = fetch, shutdown?: Ab
       artist = textFromPage(html, 'music:musician');
       if (/^https?:/i.test(artist)) artist = '';
     }
-  } catch { throw new Error(platform + ' did not provide public metadata for this track. Try a song name instead.'); }
+  } catch (error) {
+    log.debug('Catalogue metadata lookup failed', error, { platform });
+    throw new Error(platform + ' did not provide public metadata for this track. Try a song name instead.');
+  }
   if (title.length < 2 || /^(spotify|apple music|soundcloud|jiosaavn|resso)$/i.test(title)) {
     throw new Error(platform + ' did not return a track title. Try a song name instead.');
   }

@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import type { EmojiPalette } from '../../ui/emoji.js';
 import { isGroupChat } from '../../config/scope.js';
 import { info } from '../../ui/cards.js';
+import { createLogger } from '../../logger.js';
+
+const log = createLogger('updater');
 
 const defaultRoot = '/var/lib/venommusic-next-update';
 const sha = /^[0-9a-f]{40}$/;
@@ -47,8 +50,12 @@ async function safeRead(path: string, limit: number) {
     const bytes = Buffer.alloc(limit + 1);
     const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
     if (bytesRead <= limit) return bytes.subarray(0, bytesRead).toString('utf8');
-  } catch { return; }
-  finally { await file?.close().catch(() => {}); }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') log.warn('Could not read updater state', error);
+    return;
+  }
+  finally { await file?.close().catch(error => log.debug('Updater state file close failed', error)); }
 }
 export async function deployedRevision(releaseDir = process.cwd()) {
   const value = (await safeRead(join(releaseDir, '.vm-revision'), 64))?.trim() ?? '';
@@ -60,7 +67,7 @@ export async function markReady(state: string, revision: string, pid = process.p
   try {
     await writeFile(path, revision + ' ' + pid + '\n', { flag: 'wx', mode: 0o600 });
     await rename(path, join(state, '.vm-ready'));
-  } finally { await rm(path, { force: true }).catch(() => {}); }
+  } finally { await rm(path, { force: true }).catch(error => log.debug('Temporary readiness marker cleanup failed', error)); }
 }
 export function parseUpdateStatus(data: string | undefined, clock = Date.now()) {
   const m = /^v1\n([a-z-]+)\n([1-9][0-9]{8,11})\n(-|[a-f0-9]{40})\n$/.exec(data ?? '');
@@ -103,7 +110,9 @@ export class Updater {
       await lock.close();
       return 'queued';
     } catch (error) {
-      return (error as { code?: string }).code === 'EEXIST' ? 'busy' : 'unavailable';
+      if ((error as { code?: string }).code === 'EEXIST') return 'busy';
+      log.warn('Host updater request was not accepted', error);
+      return 'unavailable';
     } finally { this.requesting = false; }
   }
   async autoRequest(revision: string | undefined, occupied: () => boolean): Promise<Result | undefined> {

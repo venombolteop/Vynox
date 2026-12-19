@@ -6,6 +6,9 @@ import { resolve } from 'node:path';
 
 
 import { validEmojiId as validId } from '../../../ui/emoji.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-emoji');
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 const normalize = (glyph: string) => glyph.replace(/[\ufe0e\ufe0f]/g, '');
 const isGlyph = (glyph: string) => glyph.length <= 40 && !/[\s<>&"'\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(glyph) &&
@@ -27,7 +30,8 @@ export function loadSmartEmojiDb(path?: string): number {
   const filename = path?.trim() ? resolve(path.trim()) : resolve('smart_emoji_db.json');
   try {
     return setSmartEmojiEntries(JSON.parse(readFileSync(filename, 'utf8')) as unknown);
-  } catch {
+  } catch (error) {
+    log.debug('Local smart emoji database could not be loaded', error);
     return setSmartEmojiEntries({});
   }
 }

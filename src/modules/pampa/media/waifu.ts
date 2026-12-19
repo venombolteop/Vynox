@@ -4,6 +4,9 @@
 import { boundedJson } from '../../../media/json-response.js';
 import type { View } from '../ui/cards.js';
 import { escapeHtml } from '../ui/cards.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-art');
 
 export const waifuCommands = ['waifu', 'neko', 'husbando', 'kitsune'] as const;
 export type WaifuCommand = typeof waifuCommands[number];
@@ -236,8 +239,9 @@ export class WaifuImArt {
           this.images = images;
           this.fetchedAt = Date.now();
         }
-      } catch {
+      } catch (error) {
         // Keep cached API art, if any. With an empty cache the card is text-only.
+        log.warn('SFW gallery refresh failed', error);
       } finally {
         clearTimeout(timer);
         this.loading = undefined;
@@ -259,7 +263,7 @@ export async function withApiArt(view: View, gallery: Pick<WaifuImArt, 'ensure' 
   decorate = true): Promise<View> {
   let img = view.img;
   if (img === undefined && decorate) {
-    await gallery.ensure().catch(() => undefined);
+    await gallery.ensure().catch(error => log.debug('Waifu gallery ensure failed', error));
     img = gallery.pick()?.url;
   }
   if (!img) return view;
@@ -350,8 +354,9 @@ export async function fetchWaifu(type: WaifuCommand, fetchImpl: Fetcher = fetch,
           ? parseWaifuIm(payload)
           : parseWaifu(payload);
       if (parsed) return parsed;
-    } catch {
+    } catch (error) {
       // Try the next endpoint; a dead provider must not break the card.
+      log.debug('Waifu provider endpoint failed', error);
     } finally {
       clearTimeout(timer);
     }

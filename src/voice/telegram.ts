@@ -3,10 +3,18 @@ import { native, isolatedEngine, type Engine } from './engine.js';
 import { bounded } from '../bot/time.js';
 import type { Media, Audio } from '../media/provider.js';
 import type { Track, VoicePort } from '../playback/rooms.js';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('voice');
 
 type Client = Pick<TelegramClient, 'getFullChat' | 'call'> & Partial<Pick<TelegramClient, 'iterDialogs'>>;
 type Active = { engine: Engine; audio: Audio; call: tl.TypeInputGroupCall; source: number; joinAttempted: boolean; closing: boolean };
 const rpc = { timeout: 12_000, floodSleepThreshold: 0, maxRetryCount: 0 };
+const explicitStartErrors = new Set([
+  'The assistant is muted by the group.',
+  'No audio connection returned.',
+  'Voice Chat connection did not become ready.',
+]);
 export function sourceId(payload: string) {
   const id: unknown = (JSON.parse(payload) as { ssrc?: unknown }).ssrc;
   if (typeof id !== 'number' || !Number.isInteger(id) || id < -2147483648 || id > 4294967295 || id === 0) {
@@ -20,10 +28,16 @@ export class TelegramVoice implements VoicePort {
     private readonly openEngine: (chat: number) => Engine = isolatedEngine, private readonly peerHint: (chat: number) => string | undefined = () => undefined) {}
   private async findGroup(chat: number) {
     const hint = this.peerHint(chat);
-    const cached = await bounded(this.assistant.getFullChat(chat), 3200).catch(() => null);
+    const cached = await bounded(this.assistant.getFullChat(chat), 3200).catch(error => {
+      log.debug('Voice chat could not be resolved directly', error);
+      return null;
+    });
     if (cached?.id === chat) return cached;
     if (hint) {
-      const byName = await bounded(this.assistant.getFullChat(hint), 2700).catch(() => null);
+      const byName = await bounded(this.assistant.getFullChat(hint), 2700).catch(error => {
+        log.debug('Voice chat hint could not be resolved', error);
+        return null;
+      });
       if (byName?.id === chat) return byName;
     }
     if (!this.assistant.iterDialogs) return null;
@@ -38,7 +52,10 @@ export class TelegramVoice implements VoicePort {
   }
   async start(chat: number, track: Track, finish: (failed: boolean) => void, offset = 0) {
     if (this.calls.has(chat)) throw new Error('Close the current stream before opening another.');
-    const target = await bounded(this.findGroup(chat), 12000).catch(() => null);
+    const target = await bounded(this.findGroup(chat), 12000).catch(error => {
+      log.warn('Voice chat resolution failed', error);
+      return null;
+    });
     const full = target?.full;
     if (!target || target.id !== chat || (target.raw && 'left' in target.raw && target.raw.left) || !full || !('call' in full) || !full.call) {
       throw new Error('Open Voice Chat and add the playback assistant to this group. Its account must already know the group.');
@@ -96,9 +113,11 @@ export class TelegramVoice implements VoicePort {
         signal.addEventListener('abort', () => resolve(false), { once: true }))]);
       if (!connected) throw new Error('Voice Chat connection did not become ready.');
       return audio.seconds;
-    } catch {
+    } catch (error) {
+      log.warn('Voice playback start failed', error, { source: track.source });
       if (active) await this.stop(chat);
-      else await audio.dispose().catch(() => {});
+      else await audio.dispose().catch(disposeError => log.warn('Prepared audio cleanup failed', disposeError));
+      if (error instanceof Error && explicitStartErrors.has(error.message)) throw error;
       throw new Error('Voice Chat connection failed. Check that the assistant can speak in this group.');
     }
   }
@@ -108,9 +127,12 @@ export class TelegramVoice implements VoicePort {
     const active = this.calls.get(chat);
     if (!active) return;
     active.closing = true; this.calls.delete(chat);
-    await Promise.allSettled([active.engine.stop(BigInt(chat)), ...(active.joinAttempted && active.source ? [
+    const results = await Promise.allSettled([active.engine.stop(BigInt(chat)), ...(active.joinAttempted && active.source ? [
       this.assistant.call({ _: 'phone.leaveGroupCall', call: active.call, source: active.source }, rpc),
     ] : [])]);
-    await active.audio.dispose().catch(() => {});
+    for (const result of results) {
+      if (result.status === 'rejected') log.warn('Voice cleanup step failed', result.reason);
+    }
+    await active.audio.dispose().catch(error => log.warn('Voice audio cleanup failed', error));
   }
 }

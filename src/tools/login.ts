@@ -2,6 +2,9 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { TelegramClient } from '@mtcute/node';
 import { config } from '../config/env.js';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('assistant-login');
 
 process.umask(0o077);
 const cfg = config();
@@ -10,5 +13,10 @@ const assistant = new TelegramClient({ apiId: cfg.apiId, apiHash: cfg.apiHash, s
 try {
   const account = await assistant.start();
   if (account.isBot) throw new Error('Assistant must be your dedicated test user account, not a bot.');
-  console.log('Local test assistant authorized.');
-} finally { await assistant.destroy(); }
+  log.info('Local test assistant authorized.');
+} catch (error) {
+  log.error('Assistant authorization failed', error);
+  process.exitCode = 1;
+} finally {
+  await assistant.destroy().catch(error => log.warn('Assistant client did not close cleanly', error));
+}

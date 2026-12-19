@@ -1,4 +1,7 @@
 import type { TrackPhoto } from './track-cover.js';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('render');
 
 const coverHtml = '<figure><img src="tg://photo?id=track-cover"/></figure>';
 const imageRejected = /^(?:RICH_MESSAGE_(?:PHOTO|FILE_ID|DOCUMENT|MEDIA)_INVALID|RICH_MESSAGE_PHOTO_NO_MEDIA_FOUND|FILE_ID_INVALID|FILE_REFERENCE_(?:EXPIRED|INVALID)|PHOTO_(?:INVALID|INVALID_DIMENSIONS|CONTENT_TYPE_INVALID|EXT_INVALID)|MEDIA_INVALID)$/;
@@ -51,7 +54,10 @@ export async function editableReply<T>(options: {
   if (target !== undefined && options.preferAnchor) {
     // The anchor is separate from the card. A loss of the anchor must not
     // prevent the actual bot reply, and DM replies never need one.
-    anchor = await options.anchor().catch(() => undefined);
+    anchor = await options.anchor().catch(error => {
+      log.debug('Reply anchor creation failed; sending without anchor', error);
+      return undefined;
+    });
     if (anchor !== undefined) target = anchor;
   }
   try {
@@ -61,6 +67,7 @@ export async function editableReply<T>(options: {
       return await options.send(undefined);
     }
   } finally {
-    if (anchor !== undefined) void options.clean(anchor).catch(() => {});
+    if (anchor !== undefined) void options.clean(anchor)
+      .catch(error => log.debug('Temporary reply anchor cleanup failed', error));
   }
 }

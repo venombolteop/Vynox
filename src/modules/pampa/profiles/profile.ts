@@ -9,6 +9,9 @@ import type { View } from '../ui/cards.js';
 import { chatMode } from '../ui/delivery.js';
 import { chatProfileView } from './chat-profile.js';
 import { userProfileBadgeLines, userProfileExtras, userProfilePublicLinks } from './profile-extras.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-profile');
 
 type Client = Pick<TelegramClient, 'resolvePeer' | 'getUser' | 'getFullUser' | 'getReplyTo' |
   'getChat' | 'getFullChat' | 'getChatMember'>;
@@ -29,7 +32,10 @@ function deadline(timeoutMs: number): ProfileCall {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        Promise.resolve().then(task).catch(() => undefined),
+        Promise.resolve().then(task).catch(error => {
+          log.debug('Profile enrichment task failed', error);
+          return undefined;
+        }),
         new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), remaining); }),
       ]);
     } finally {

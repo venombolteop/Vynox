@@ -1,6 +1,9 @@
 import type { InputPeerLike, TelegramClient, tl } from '@mtcute/node';
 import { bounded } from '../bot/time.js';
 import type { Track } from '../playback/rooms.js';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('covers');
 
 export type TrackPhoto = tl.RawInputPhoto;
 type Uploader = Pick<TelegramClient, 'uploadFile' | 'resolvePeer' | 'call'>;
@@ -14,7 +17,7 @@ export function trackCoverUrl(track: Pick<Track, 'source' | 'id'> | undefined) {
 async function coverBytes(response: Response) {
   if (!response.ok || !response.body || Number(response.headers.get('content-length')) > maxBytes ||
       !/^image\/jpeg(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) {
-    void response.body?.cancel().catch(() => {});
+    void response.body?.cancel().catch(error => log.debug('Rejected cover body cancellation failed', error));
     return;
   }
   const reader = response.body.getReader();
@@ -28,7 +31,7 @@ async function coverBytes(response: Response) {
       if (bytes > maxBytes) return;
       parts.push(Buffer.from(chunk.value));
     }
-  } finally { void reader.cancel().catch(() => {}); }
+  } finally { void reader.cancel().catch(error => log.debug('Cover reader cancellation failed', error)); }
   if (bytes < 4) return;
   const data = Buffer.concat(parts);
   if (data[0] === 255 && data[1] === 216 && data[2] === 255) return data;
@@ -65,7 +68,10 @@ export class TrackCovers {
         return { _: 'inputPhoto', id: p.id, accessHash: p.accessHash, fileReference: p.fileReference } satisfies TrackPhoto;
       }
       return undefined;
-    })(), 4600).catch(() => undefined).then(photo => {
+    })(), 4600).catch(error => {
+      log.debug('Track cover preparation failed', error);
+      return undefined;
+    }).then(photo => {
       if (!photo) entry.until = this.clock() + 90_000;
       return photo;
     }).finally(() => { this.active--; });

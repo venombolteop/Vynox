@@ -3,6 +3,9 @@
 
 import { boundedJson, type JsonFetcher } from '../../../media/json-response.js';
 import type { View } from '../ui/cards.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-anime');
 
 export const animeCommands = ['anime', 'manga', 'character'] as const;
 export type AnimeCommand = typeof animeCommands[number];
@@ -106,13 +109,17 @@ export async function animeCommand(command: AnimeCommand, args: string,
       body: JSON.stringify({ query, variables }),
       signal: AbortSignal.timeout(8_000), redirect: 'error',
     });
-    if (response.status === 404) { void response.body?.cancel().catch(() => {}); payload = {}; }
+    if (response.status === 404) {
+      void response.body?.cancel().catch(error => log.debug('AniList 404 body cancellation failed', error));
+      payload = {};
+    }
     else {
       const raw = await boundedJson(response);
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('AniList response malformed');
       payload = raw as typeof payload;
     }
-  } catch {
+  } catch (error) {
+    log.warn('AniList request failed', error);
     return { title: 'AniList unreachable', quote: 'Search failed', icon: 'guide', iconEmoji: '🔍',
       lines: ['AniList did not answer. Try again in a moment.'] };
   }
@@ -122,5 +129,8 @@ export async function animeCommand(command: AnimeCommand, args: string,
       lines: [`Nothing matched “${search}”. Check the spelling and try again.`] };
   }
   try { return kind ? mediaView(kind, data) : characterView(data); }
-  catch { return { title: 'AniList unavailable', quote: 'Unexpected provider response', lines: ['Try again in a moment.'] }; }
+  catch (error) {
+    log.warn('AniList response could not be rendered', error);
+    return { title: 'AniList unavailable', quote: 'Unexpected provider response', lines: ['Try again in a moment.'] };
+  }
 }

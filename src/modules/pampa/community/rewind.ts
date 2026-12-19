@@ -7,6 +7,9 @@ import type { Chat, Message, TelegramClient } from '@mtcute/node';
 import { profileMention, type View } from '../ui/cards.js';
 import { chatMode } from '../ui/delivery.js';
 import { mayManageRules } from './rules.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-rewind');
 
 const dayMs = 86_400_000;
 const windowDays = 7;
@@ -51,7 +54,7 @@ export class RewindStore {
     this.prune(utcDay(this.clock()));
     this.pruneTimer = setInterval(() => {
       try { this.prune(utcDay(this.clock())); }
-      catch { reportDiagnostic('rewind-cleanup'); console.warn('PampaRobot could not remove expired Rewind history; will retry.'); }
+      catch (error) { reportDiagnostic('rewind-cleanup', error); }
     }, 60 * 60 * 1000);
     this.pruneTimer.unref();
   }
@@ -155,7 +158,10 @@ export async function rewindCommand(tg: Client, store: RewindStore, chat: Chat, 
   if (arg === 'on' || arg === 'off') {
     const actor = message.sender;
     if (actor.type !== 'user' || actor.isBot || actor.isDeleted) return notice('Use your own admin account, not anonymous mode.');
-    const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }).catch(() => null);
+    const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }).catch(error => {
+      log.debug('Rewind admin membership lookup failed', error);
+      return null;
+    });
     if (!mayManageRules(member?.status)) return notice('Only a verified group admin can change this.');
     store.setEnabled(chat.id, arg === 'on');
     return notice(arg === 'on'

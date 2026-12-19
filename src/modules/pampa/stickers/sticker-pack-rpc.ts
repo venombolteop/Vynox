@@ -9,6 +9,9 @@ import { downloadStickerSource, verifiedPackItemSource, type StickerSource } fro
 import { PackLogs, diagnosticError, packRpcCode, type PackLogStage } from './pack-logs.js';
 import { stickerByteLimit, StickerTranscodeError, transcodeSticker } from './sticker-transcode.js';
 import type { PackProgress } from './pack-progress.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-stickers');
 
 type Client = Pick<TelegramClient, 'getStickerSet' | 'createStickerSet' | 'addStickerToSet' | 'uploadFile' | 'uploadMedia'>;
 type PackKind = 'sticker' | 'emoji';
@@ -145,8 +148,9 @@ async function reconcileConvertedPack(tg: Pick<TelegramClient, 'call'>, name: st
       if (preview.shortName.toLowerCase() !== name || preview.title !== title || preview.type !== 'emoji') return;
       if (preview.count !== items.length || !correctFormats(output, items)) continue;
       return { ...describe(output), recovered: true };
-    } catch {
+    } catch (error) {
       // A failed read says nothing about the mutation. The number of lookups is bounded.
+      log.debug('Converted pack reconciliation lookup failed', error);
     }
   }
 }
@@ -212,7 +216,11 @@ export class StickerPacks {
     if (this.busy.has(slot) || this.busy.size >= 32) throw new StickerPackError('A pack operation is already running. Try again shortly.');
     this.busy.add(slot);
     try { return await fn(); }
-    catch (error) { if (error instanceof StickerPackError) throw error; throw publicFailure(); }
+    catch (error) {
+      if (error instanceof StickerPackError) throw error;
+      log.warn('Sticker pack operation failed unexpectedly', error);
+      throw publicFailure();
+    }
     finally { this.busy.delete(slot); }
   }
   private record(slot: string, name: string, set: StickerSet, type: PackKind, count: number) {
@@ -277,6 +285,7 @@ export class StickerPacks {
       return pack;
     } catch (error) {
       if (error instanceof StickerPackError) throw error;
+      log.warn('Sticker pack read failed unexpectedly', error);
       throw new StickerPackError('Telegram could not read a complete sticker pack.');
     }
   }
@@ -299,7 +308,7 @@ export class StickerPacks {
     progress?: (update: PackProgress) => void): Promise<StickerPackResult> {
     const emit = (update: PackProgress) => {
       // A progress display must never stop a valid conversion.
-      try { progress?.(update); } catch { /* Snapshot delivery is optional. */ }
+      try { progress?.(update); } catch (error) { log.debug('Sticker pack progress update failed', error); }
     };
     if (this.emojiConversionActive) throw new StickerPackError('Another pack conversion is running. Try again when it finishes.');
     const { display, slot, name } = conversionIdentity(owner, botUsername, source, title);
@@ -455,7 +464,8 @@ export class StickerPacks {
           const result = this.record(slot, name, output, 'emoji', current.preview.count);
           this.logs.write({ stage: 'complete', total: result.count });
           return result;
-        } catch {
+        } catch (error) {
+          log.debug('Published emoji pack verification failed', error);
           this.logs.write({ stage: 'verify', total: converted.length });
           throw new StickerPackError('Telegram responded, but the new emoji pack could not be verified. Check your emoji packs before retrying.');
         }
@@ -482,7 +492,7 @@ export class StickerPacks {
       }
       // Existing Telegram documents are verified together and published in one call.
       try { progress?.({ ready: current.files.length, total: current.preview.count, stage: 'publishing' }); }
-      catch { /* Snapshot delivery is optional. */ }
+      catch (error) { log.debug('Sticker pack progress update failed', error); }
       const set = await tg.createStickerSet({
         owner, title: display, shortName: name, type: source.type, stickers: current.files,
       });

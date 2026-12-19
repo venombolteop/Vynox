@@ -3,6 +3,9 @@
 
 import { boundedJson, type JsonFetcher } from '../../../media/json-response.js';
 import type { View } from '../ui/cards.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-pokedex');
 
 export const pokedexCommands = ['pokedex'] as const;
 export type PokedexCommand = typeof pokedexCommands[number];
@@ -46,14 +49,15 @@ export async function pokedexCommand(args: string, fetchImpl: JsonFetcher = fetc
       signal: AbortSignal.timeout(8_000), redirect: 'error',
     });
     if (response.status === 404) {
-      void response.body?.cancel().catch(() => {});
+      void response.body?.cancel().catch(error => log.debug('PokéAPI 404 body cancellation failed', error));
       return { title: 'Pokédex', quote: 'Lookup failed', icon: 'core', iconEmoji: '🔍',
         lines: [`Nothing matched “${query}”. Check the name or ID and try again.`] };
     }
     const raw = await boundedJson(response);
     if (!raw || typeof raw !== 'object' || !('id' in raw) || !Number.isSafeInteger(raw.id)) throw new Error('Invalid Pokémon');
     return pokedexView(raw as Record<string, unknown>);
-  } catch {
+  } catch (error) {
+    log.warn('PokéAPI lookup failed', error);
     return { title: 'Pokédex', quote: 'Lookup failed', icon: 'core', iconEmoji: '🔍',
       lines: ['PokéAPI did not answer with usable data. Try again in a moment.'] };
   }

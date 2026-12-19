@@ -3,6 +3,9 @@
 
 import type { Reply } from './delivery.js';
 import { commandTarget } from './delivery.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-anchor');
 
 type Target = Partial<Reply>;
 
@@ -40,7 +43,7 @@ export async function deliverAnchored<T>({
     return await send(commandTarget('group', id, target.threadId));
   } finally {
     // Only this bot-owned stand-in is removed, never the rich card.
-    void cleanup(id).catch(() => console.warn('Could not remove a temporary emoji anchor'));
+    void cleanup(id).catch(error => log.warn('Temporary emoji anchor cleanup failed', error));
   }
 }
 

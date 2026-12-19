@@ -4,6 +4,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { View } from '../ui/cards.js';
 import { describePackLog, type PackLog } from '../stickers/pack-logs.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa');
 
 const labels = {
   ready: 'Bot ready over MTProto', startup: 'Telegram startup failed', 'startup-notice': 'Startup notification failed',
@@ -46,7 +49,9 @@ export class RuntimeLogs {
       this.db.prepare('INSERT INTO bot_diagnostics(ts,event) VALUES(?,?)').run(now, event);
       this.db.prepare(`DELETE FROM bot_diagnostics WHERE ts < ? OR seq NOT IN
         (SELECT seq FROM bot_diagnostics ORDER BY seq DESC LIMIT ?)`).run(now - maxAge, maxRows);
-    } catch { /* Diagnostics must not break a bot feature. */ }
+    } catch (error) {
+      log.debug('Runtime diagnostic write failed', error);
+    }
   }
   retained(now = Date.now()): Entry[] {
     const rows = this.db.prepare('SELECT ts AS time,event FROM bot_diagnostics WHERE ts >= ? ORDER BY seq DESC LIMIT ?')
@@ -58,7 +63,12 @@ export class RuntimeLogs {
 
 let sink: RuntimeLogs | undefined;
 export function setRuntimeLogSink(logs?: RuntimeLogs) { sink = logs; }
-export function reportDiagnostic(event: Event) { sink?.write(event); }
+export function reportDiagnostic(event: Event, error?: unknown) {
+  sink?.write(event);
+  if (event === 'ready' || event === 'update-request') log.info(labels[event], error, { event });
+  else if (event === 'moderation') log.error(labels[event], error, { event });
+  else log.warn(labels[event], error, { event });
+}
 
 export function diagnosticRequest(arg: string): 'file' | number | undefined {
   const input = arg.trim().toLowerCase();

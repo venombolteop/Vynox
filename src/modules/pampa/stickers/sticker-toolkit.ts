@@ -8,6 +8,9 @@ import { downloadStickerSource, resolveStickerSource } from './sticker-source.js
 import { StickerPacks, StickerPackError, type StickerPackPreview, type StickerPackResult } from './sticker-pack-rpc.js';
 import { StickerTranscodeError, transcodeSticker } from './sticker-transcode.js';
 import { packProgressView, segmentedPackBar } from './pack-progress.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-stickers');
 
 export const stickerCommands = ['kang', 'emojikang', 'packkang', 'emojipackkang',
   'getstid', 'getstickerid', 'convert', 'rotate', 'reverse'] as const;
@@ -143,6 +146,7 @@ export class StickerToolkit {
       // Keep the PNG alpha channel and deliver actual GIF bytes.
       return { media: { type: 'document', ...upload } };
     } catch (error) {
+      log.warn('Sticker toolkit command failed', error);
       return { view: notice('Sticker toolkit', safeFailure(error,
         'Could not complete this request. Try a supported smaller file or check the pack link first.')) };
     } finally {
@@ -201,6 +205,7 @@ export class StickerToolkit {
           callback: PACK_CLONE_PREFIX + 'check:' + token }]] : [])],
       }) };
     } catch (error) {
+      log.warn('Sticker pack preview failed', error);
       return { view: notice('Pack copy', safeFailure(error, 'Could not read the complete source pack. Nothing was copied.')) };
     } finally {
       this.active.delete(actor.id);
@@ -235,6 +240,7 @@ export class StickerToolkit {
           buttons: [[{ label: 'Open emoji pack', iconEmoji: '🎁', style: 'success', url: pack.url }]],
         }) };
       } catch (error) {
+        log.warn('Sticker pack lookup failed', error);
         return { toast: safeFailure(error, 'Telegram did not confirm the lookup. Nothing was changed.') };
       } finally { this.active.delete(actor.id); }
     }
@@ -253,6 +259,7 @@ export class StickerToolkit {
           : await this.packs.clone(tg, actor, botUsername, row.source, row.title, report);
         return { view: resultCard(pack, true, !converting) };
       } catch (error) {
+        log.warn('Sticker pack job failed', error);
         const kind = converting || row.source.type === 'emoji' ? 'emoji' : 'sticker';
         return { view: notice(converting ? 'Pack conversion' : 'Pack copy', safeFailure(error,
           `Telegram did not confirm the result. Check your ${kind} packs before retrying.`)) };

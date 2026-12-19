@@ -8,6 +8,10 @@
  * display-only operator setting. Media spoilers are tap-to-reveal, not
  * part of Telegram age verification.
  */
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-age');
+
 export type AgeSettings = Readonly<{
   override?: boolean;
   country?: string;
@@ -85,7 +89,10 @@ export class AgeVerifier {
     // An explicit operator setting needs no network probe.
     if (this.settings.override === undefined) {
       try { config = await this.readConfig(); }
-      catch (error) { failure = error instanceof Error ? error.message : String(error); }
+      catch (error) {
+        failure = error instanceof Error ? error.message : String(error);
+        log.debug('Age verification config lookup failed', error);
+      }
     }
     let status = ageStatusFrom(config, this.settings);
     if (!config && status.source === 'unknown') {

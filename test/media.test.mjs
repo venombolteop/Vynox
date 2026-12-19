@@ -20,6 +20,8 @@ test('provider uses the existing API contracts and never turns user URLs into ar
     return Response.json({ results: [t, { ...t, id: 'abcdefghijz', duration: 99999 }] });
   });
   await assert.rejects(m.search('http://127.0.0.1:8888/path'), /YouTube/);
+  await assert.rejects(m.search('https://'), /YouTube track link/);
+  await assert.rejects(m.playlist('https://'), /playlist link/);
   const [song] = await m.search('Test song');
   assert.equal(song.artist, 'Artist');
   assert.equal((await m.search('https://youtu.be/abcdefghijk'))[0].seconds, 120);
@@ -27,6 +29,7 @@ test('provider uses the existing API contracts and never turns user URLs into ar
   assert.equal((await m.playlist('PlaylistTestID'))[0].id, 'abcdefghijk');
   assert.deepEqual(seen.map(v => v[0]), ['/v1/search','/v1/resolve','/v1/lyrics','/v1/playlist/info']);
   assert.throws(() => new Media({ mediaBase: 'http://other.example', ffmpeg: '/usr/bin/ffmpeg' }));
+  assert.throws(() => new Media({ mediaBase: 'not a url', ffmpeg: '/usr/bin/ffmpeg' }), /VM_MEDIA_URL/);
 });
 test('local sample decodes to 48kHz stereo signed PCM and removes temporary audio', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'vm-test-'));

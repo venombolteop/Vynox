@@ -9,6 +9,9 @@ import { promisify } from 'node:util';
 import { boundedJson } from './json-response.js';
 import { catalogTrack, type CatalogTrack } from './platforms/catalogs.js';
 import type { Track } from '../playback/rooms.js';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('media');
 
 const exec = promisify(execFile);
 const limitSeconds = 12 * 60;
@@ -34,7 +37,8 @@ export class Media {
   constructor(private readonly options: { mediaBase?: string; mediaKey?: string; ffmpeg: string; sample?: string },
     private readonly fetcher = fetch, private readonly telegram?: (track: Track) => AsyncIterable<Uint8Array>, private readonly shutdown?: AbortSignal) {
     if (!options.mediaBase) return;
-    const url = new URL(options.mediaBase);
+    let url: URL;
+    try { url = new URL(options.mediaBase); } catch { throw new Error('VM_MEDIA_URL must be an HTTPS origin or loopback HTTP origin.'); }
     if (url.username || url.password || url.search || url.hash || url.pathname !== '/' ||
       !(url.protocol === 'https:' || url.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(url.hostname))) {
       throw new Error('VM_MEDIA_URL must be an HTTPS origin or loopback HTTP origin.');
@@ -52,7 +56,10 @@ export class Media {
       const response = await this.request(endpoint, body, timeout);
       if (response.status === 404) { await response.body?.cancel(); return; }
       return await boundedJson(response);
-    } catch { throw new Error('Media API could not answer. Try again shortly.'); }
+    } catch (error) {
+      log.warn('Media API request failed', error, { endpoint });
+      throw new Error('Media API could not answer. Try again shortly.');
+    }
   }
   async candidates(query: string): Promise<{ tracks: Track[]; catalog?: CatalogTrack }> {
     const catalog = await catalogTrack(query, this.fetcher, this.shutdown);
@@ -65,7 +72,8 @@ export class Media {
     if (query === 'sample' && this.options.sample) return [{ source: 'sample', id: 'sample', title: 'Local test audio' }];
     if (query.length < 2 || query.length > 200) throw new Error('Give a song name of 2–200 characters.');
     if (/^https?:\/\//i.test(query)) {
-      const u = new URL(query);
+      let u: URL;
+      try { u = new URL(query); } catch { throw new Error('Use a YouTube track link or a song name.'); }
       const id = u.hostname === 'youtu.be' ? u.pathname.slice(1) :
         ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'].includes(u.hostname) && u.pathname === '/watch'
           ? u.searchParams.get('v') : null;
@@ -79,7 +87,8 @@ export class Media {
   async playlist(input: string): Promise<Track[]> {
     let id = input;
     if (/^https?:\/\//i.test(input)) {
-      const url = new URL(input);
+      let url: URL;
+      try { url = new URL(input); } catch { throw new Error('Use a YouTube playlist link or ID.'); }
       if (!['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'].includes(url.hostname) ||
           url.username || url.password || url.port) throw new Error('Use a YouTube playlist link.');
       id = url.searchParams.get('list') ?? '';
@@ -151,8 +160,9 @@ export class Media {
       const frame = width * height * 3 / 2;
       if (visual.size < frame || visual.size > frame * (fps * clipLength + 1) || visual.size % frame) throw new Error('Invalid video frames.');
       return { path, seconds, video, dispose };
-    } catch {
-      await dispose().catch(() => {});
+    } catch (error) {
+      log.warn('Audio preparation failed', error, { source: track.source, video: !!track.video });
+      await dispose().catch(cleanupError => log.warn('Temporary audio cleanup failed', cleanupError));
       throw new Error('Audio could not be prepared. Check the source, media API and FFmpeg.');
     }
   }

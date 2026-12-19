@@ -6,6 +6,9 @@ import type { Chat, ChatMember, TelegramClient, User } from '@mtcute/node';
 import { profileMention } from '../ui/cards.js';
 import type { View } from '../ui/cards.js';
 import type { GroupState } from '../community/group-state.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-moderation');
 
 export const MOD_UNDO_PREFIX = 'pampa:modundo:';
 const TTL_MS = 5 * 60_000;
@@ -53,11 +56,16 @@ export async function publishUndoResult(result: UndoResult, callbacks: {
   edit: (view: View) => Promise<unknown>;
   reply: (view: View) => Promise<unknown>;
 }): Promise<void> {
-  const acknowledgment = callbacks.answer(result.text).catch(() => undefined);
+  const acknowledgment = callbacks.answer(result.text).catch(error => {
+    log.debug('Moderation undo callback acknowledgment failed', error);
+  });
   try {
     if (!result.view) return;
     try { await callbacks.edit(result.view); }
-    catch { await callbacks.reply(result.view); }
+    catch (error) {
+      log.debug('Moderation undo edit failed; replying instead', error);
+      await callbacks.reply(result.view);
+    }
   } finally {
     await acknowledgment;
   }
@@ -169,8 +177,9 @@ export class ModerationUndo {
       const value = fingerprint(member, kind, target.id, botId, this.now());
       return value ? this.attach(chat.id, target, { kind, fingerprint: value }, view) :
         unavailable('Telegram returned a different kind of restriction.');
-    } catch {
+    } catch (error) {
       // A successful action should still be reported even if verification is unavailable.
+      log.warn('New moderation restriction could not be verified', error);
       return unavailable('Telegram could not verify the new restriction.');
     }
   }
@@ -236,7 +245,8 @@ export class ModerationUndo {
       }
       await tg.unrestrictChatMember(params);
       return success(entry, actor);
-    } catch {
+    } catch (error) {
+      log.warn('Moderation undo failed', error);
       this.drop(token);
       return notice(UNCONFIRMED);
     } finally {

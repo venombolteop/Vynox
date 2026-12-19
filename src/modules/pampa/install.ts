@@ -60,6 +60,9 @@ import { pokedexCommand, pokedexCommands } from './media/pokedex.js';
 import { helpQueryView, helpMenuView, helpModuleView, settingsView, ageView, statsView } from './ui/help.js';
 import type { Emblems } from './ui/config.js';
 import { isGroupChat } from '../../config/scope.js';
+import { createLogger } from '../../logger.js';
+
+const log = createLogger('pampa');
 
 export const pampaCommands = ['grouphelp', 'groupsettings', 'rewind', 'setup', 'fixgroup', 'moment', 'faqpack',
   'signal', 'alive', 'stats', 'rules', 'setrules', 'clearrules', 'id', 'info', 'chatinfo', 'adminlist', 'logs',
@@ -92,7 +95,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
   try {
     runtimeLogs = new RuntimeLogs(resolve(rulesDir, 'bot-diagnostics.sqlite'));
     setRuntimeLogSink(runtimeLogs);
-  } catch { console.warn('PampaRobot runtime diagnostic storage unavailable.'); }
+  } catch (error) { log.warn('Pampa runtime diagnostic storage unavailable', error); }
   const recordKarma: KarmaObserver = (chatId, voter, member, delta) => {
     rewind.record(chatId, { id: voter.id, displayName: voter.displayName },
       { id: member.id, displayName: member.displayName }, delta);
@@ -169,9 +172,8 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
     try {
       await sendCard(chat.id, chat.inputPeer, view, target, { silent: true, groupWithoutAnchor: source === 'membership' });
     } catch (error) {
-      reportDiagnostic('greeting-send');
-      console.warn(`PampaRobot ${kind} could not send (${source}):`,
-        error instanceof Error ? error.message : 'unknown error');
+      reportDiagnostic('greeting-send', error);
+      log.debug('Greeting card delivery failed', error, { kind, source });
     }
   };
 
@@ -215,13 +217,14 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         const request = diagnosticRequest(arg);
         let entries;
         try { entries = diagnosticEntries(runtimeLogs?.retained() ?? [], stickerPacks.logs.retained()); }
-        catch {
+        catch (error) {
+          log.warn('Diagnostic entries could not be read', error);
           await sendCard(chat.id, chat.inputPeer, diagnosticsView([], 'unavailable'), target, { decorate: false });
           return;
         }
         if (request === 'file') {
           const updater = await updateStatus()
-            .catch(() => 'Could not read local updater status.');
+            .catch(error => { log.debug('Updater status could not be read for diagnostics', error); return 'Could not read local updater status.'; });
           const filename = 'venommusic-next-diagnostics.txt';
           await tg.sendMedia(chat.inputPeer, { type: 'document', file: diagnosticsFile(entries, updater),
             fileName: filename, fileMime: 'text/plain' }, { ...target, silent: true });
@@ -245,7 +248,8 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
         if (result.media) {
           try {
             await tg.sendMedia(chat.inputPeer, result.media, { ...target, silent: true });
-          } catch {
+          } catch (error) {
+            log.warn('Sticker toolkit media delivery was not confirmed', error);
             await send({ title: 'Sticker toolkit', iconEmoji: '🎨',
               featured: 'Telegram did not confirm the media send. Check this chat before retrying.' }, false);
           }
@@ -377,7 +381,8 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
           if (sender.type !== 'user' || sender.isBot) {
             await notice('Send from your own admin account, not anonymously or as a channel.'); return;
           }
-          const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: sender.inputPeer }).catch(() => null);
+          const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: sender.inputPeer })
+            .catch(error => { log.debug('Rules admin check failed', error); return null; });
           if (!mayManageRules(member?.status)) { await notice('Only a verified group admin can change rules.'); return; }
           if (setting) {
             const value = normalizeRules(arg);
@@ -404,22 +409,22 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
     if (!message.isService) {
       if (!message.text.startsWith('/')) {
         const guard = await guardMessage({ tg, state, chat, message, flood, moderationUndo })
-          .catch(() => null);
-        if (guard?.delete) await tg.deleteMessagesById(chat.id, [message.id]).catch(() => undefined);
+          .catch(error => { log.warn('Message guard failed', error); return null; });
+        if (guard?.delete) await tg.deleteMessagesById(chat.id, [message.id])
+          .catch(error => log.debug('Blocked message deletion was not confirmed', error));
         if (guard?.afkReturn) {
           await sendCard(chat.id, chat.inputPeer, guard.afkReturn, target, { silent: true, decorate: false })
-            .catch(() => undefined);
+            .catch(error => log.debug('AFK return card delivery failed', error));
         }
         // A filter or AFK card doesn't consume a valid karma vote. A moderation block does.
         if (guard && !guard.blocked && !guard.delete) {
-          const vote = await applyKarma(tg, state, chat, message, recordKarma).catch(() => {
-            reportDiagnostic('karma');
-            console.error('PampaRobot could not record a karma vote.');
+          const vote = await applyKarma(tg, state, chat, message, recordKarma).catch(error => {
+            reportDiagnostic('karma', error);
             return undefined;
           });
           if (vote) {
             await sendCard(chat.id, chat.inputPeer, vote, target, { silent: true, decorate: false })
-              .catch(() => { reportDiagnostic('karma-card'); console.error('PampaRobot recorded a karma vote but could not send its card.'); });
+              .catch(error => reportDiagnostic('karma-card', error));
           }
         }
         if (guard?.filterMedia) {
@@ -461,9 +466,8 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
     // Prefer replying to the departure message when both forms arrive together.
     const timer = setTimeout(() => {
       greetingTimers.delete(key);
-      void sendGreeting(chat, kind, date, [user], {}, 'membership').catch(() => {
-        reportDiagnostic('greeting');
-        console.warn('PampaRobot could not process a membership greeting');
+      void sendGreeting(chat, kind, date, [user], {}, 'membership').catch(error => {
+        reportDiagnostic('greeting', error);
       });
     }, 900);
     greetingTimers.set(key, timer);
@@ -475,7 +479,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
     const data = query.dataStr ?? '';
     const answer = async (text?: string) => {
       try { await query.answer(text ? { text } : undefined); }
-      catch { reportDiagnostic('callback'); console.warn('Could not acknowledge a callback'); }
+      catch (error) { reportDiagnostic('callback', error); }
     };
     if (!supportsChat(chat) || query.user.isBot || query.user.isDeleted ||
         (chat.type === 'user' && chat.id !== query.user.id)) return;
@@ -504,7 +508,7 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
           editInPlace(() => deliverView(themedGroupReply(view), emblems, async (card) =>
             query.editMessage({ richMessage: await richContent(card, chat.inputPeer, new ImageDeadline()) })));
         const editNotice = (text: string) => editMoment(momentResult(text))
-          .catch(() => { reportDiagnostic('moment-card'); console.warn('PampaRobot could not edit a Moment approval card.'); });
+          .catch(error => reportDiagnostic('moment-card', error));
         if (result.status === 'palette') {
           const shown = await editMoment(result.view).then(() => true, () => false);
           if (!shown) moments.cancel(result.token);
@@ -530,7 +534,8 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
             art = await renderMomentRemix(result.quote, result.secondQuote, result.theme, username);
           } else if (result.format === 'poster') art = await renderMomentPoster(result.quote, result.theme, username);
           else throw new Error('Moment did not return an eligible quote');
-        } catch {
+        } catch (error) {
+          log.warn('Moment artwork generation failed', error, { kind });
           await editNotice(`Could not create the ${kind}. Nothing was posted. You can request a new one.`);
           return;
         }
@@ -544,8 +549,9 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
             { threadId: result.threadId, silent: true });
           }
           await editNotice(`${momentThemes[result.theme].label} ${kind} posted without an author or group label.`);
-        } catch {
+        } catch (error) {
           // A timeout can be ambiguous; never retry a send automatically.
+          log.warn('Moment delivery was not confirmed', error, { kind });
           await editNotice('Telegram did not confirm the send. Check this topic before making another request.');
         }
         return;
@@ -566,12 +572,16 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
           // An entire pack can take minutes. Let the dispatcher keep handling chats.
           active++;
           void (async () => {
-            if (result.view) await editPack(result.view).catch(() => undefined);
+            if (result.view) await editPack(result.view)
+              .catch(error => log.debug('Initial pack operation card could not be edited', error));
             const progress = new PackProgressEdits(editPack);
             const finished = await run(view => progress.push(view)).finally(() => progress.close());
             try { await editPack(finished.view); }
-            catch { await replyPack(finished.view); }
-          })().catch(() => { reportDiagnostic('pack-card'); console.warn('PampaRobot could not deliver the pack operation result.'); }).finally(() => { active--; });
+            catch (editError) {
+              log.debug('Finished pack card edit failed; using reply fallback', editError);
+              await replyPack(finished.view);
+            }
+          })().catch(error => reportDiagnostic('pack-card', error)).finally(() => { active--; });
         } else {
           await publishUndoResult({ text: result.toast, view: result.view }, { answer, edit: editPack, reply: replyPack });
         }
@@ -617,7 +627,8 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
       const action = data.slice('pampa:help:'.length);
       if (action === 'close') {
         await answer();
-        await tg.deleteMessagesById(chat.id, [query.messageId]).catch(() => undefined);
+        await tg.deleteMessagesById(chat.id, [query.messageId])
+          .catch(error => log.debug('Help close deletion was not confirmed', error));
         return;
       }
       let view: View;
@@ -683,7 +694,8 @@ export async function installPampa({ tg, dispatcher, self, stateDir, owner, emoj
       greetingTimers.clear();
       setRuntimeLogSink();
       for (const resource of [runtimeLogs, faqPacks, stickerPacks, rewind, state]) {
-        try { resource?.close(); } catch { /* Close every store. */ }
+        try { resource?.close(); }
+        catch (error) { log.warn('Pampa resource did not close cleanly', error); }
       }
     },
     sendHelp: async (message: Message, input: string) => {

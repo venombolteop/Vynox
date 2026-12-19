@@ -4,6 +4,9 @@
 import type { Chat, ChatMember, Message, TelegramClient, User } from '@mtcute/node';
 import type { View } from '../ui/cards.js';
 import type { GroupState } from '../community/group-state.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-couple');
 
 export const coupleCommands = ['couple', 'couples', 'shipping'] as const;
 export type CoupleCommand = typeof coupleCommands[number];
@@ -37,7 +40,10 @@ export async function coupleCommand(tg: Client, state: GroupState, chat: Chat,
     return view(cached.names[0]!, cached.names[1]!, today);
   }
   const members = await tg.getChatMembers(chat.inputPeer, { type: 'recent', limit: 50 })
-    .catch(() => [] as ChatMember[]);
+    .catch(error => {
+      log.warn('Couple member list lookup failed', error);
+      return [] as ChatMember[];
+    });
   const picked = pickCouple(members.map(memberUser).filter((user): user is User => user !== null));
   if (!picked) {
     return { title: 'Couple of the day', quote: 'Need more humans.', icon: 'guide', iconEmoji: '💗',

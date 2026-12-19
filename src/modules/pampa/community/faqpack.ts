@@ -9,6 +9,9 @@ import { escapeHtml, type View } from '../ui/cards.js';
 import { chatMode } from '../ui/delivery.js';
 import { readNoteKey, shortText, type GroupState } from './group-state.js';
 import { mayManageRules } from './rules.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-faq');
 
 export const FAQ_CALLBACK_PREFIX = 'pampa:faq:';
 const MAX_NOTES = 5;
@@ -50,13 +53,18 @@ function decode(payload: unknown): readonly Note[] | undefined {
     const notes: unknown = JSON.parse(payload);
     if (!Array.isArray(notes) || !notes.every(note => note && typeof note.key === 'string' && typeof note.text === 'string')) return;
     if (eligible(notes)) return notes;
-  } catch { /* Invalid or obsolete payload. */ }
+  } catch (error) {
+    log.debug('Stored FAQ payload could not be decoded', error);
+  }
 }
 
 async function authorized(tg: Client, chat: Chat, actor: Message['sender']): Promise<boolean> {
   if (chatMode(chat) !== 'group' || !Number.isSafeInteger(chat.id) || chat.id >= 0 || actor.type !== 'user' ||
       actor.isBot || actor.isDeleted || !Number.isSafeInteger(actor.id) || actor.id <= 0) return false;
-  const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: actor }).catch(() => null);
+  const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: actor }).catch(error => {
+    log.debug('FAQ admin membership lookup failed', error);
+    return null;
+  });
   return mayManageRules(member?.status) && !member?.permissions?.anonymous;
 }
 
@@ -87,7 +95,7 @@ export class FaqPacks {
     this.prune();
     this.pruneTimer = setInterval(() => {
       try { this.prune(); }
-      catch { reportDiagnostic('faq-cleanup'); console.warn('PampaRobot could not expire old FAQ packs.'); }
+      catch (error) { reportDiagnostic('faq-cleanup', error); }
     }, 60 * 60_000);
     this.pruneTimer.unref();
   }

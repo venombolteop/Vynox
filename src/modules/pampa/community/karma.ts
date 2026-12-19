@@ -9,6 +9,9 @@ import { pemoji } from '../ui/emoji-db.js';
 import { explicitReply } from '../ui/delivery.js';
 import type { GroupState } from './group-state.js';
 import { mayManageRules } from './rules.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-karma');
 
 export const karmaCommands = ['karma', 'karmastat'] as const;
 export type KarmaCommand = typeof karmaCommands[number];
@@ -36,7 +39,10 @@ function human(sender: Message['sender']) {
 async function replyMember(tg: Client, chat: Chat, message: Message) {
   const reply = explicitReply(message);
   if (reply?.origin !== 'same_chat' || !reply.id || reply.isScheduled) return null;
-  const original = await tg.getReplyTo(message).catch(() => null);
+  const original = await tg.getReplyTo(message).catch(error => {
+    log.debug('Karma reply lookup failed', error);
+    return null;
+  });
   if (!original || original.id !== reply.id || original.chat.id !== chat.id || original.isService) return null;
   return human(original.sender);
 }
@@ -47,7 +53,7 @@ function recordVote(state: GroupState, chat: Chat, voter: User, member: User, de
   if (score === previous) return;
   // Optional analytics must never prevent a karma change from being shown.
   try { record?.(chat.id, voter, member, delta); }
-  catch { reportDiagnostic('rewind-tally'); console.warn('PampaRobot could not record the Rewind tally.'); }
+  catch (error) { reportDiagnostic('rewind-tally', error); }
   const up = score > previous;
   return {
     titleHtml: `${pemoji(up ? '📈' : '📉')} ${up ? 'Karma increased' : 'Karma decreased'}`,
@@ -102,7 +108,10 @@ export async function karmaCommand(tg: Client, state: GroupState, chat: Chat, me
     if (value !== 'on' && value !== 'off') {
       return card('Karma', 'Reply with /karma +1 or /karma -1 to vote. Admins: /karma on or /karma off.');
     }
-    const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: actor }).catch(() => null);
+    const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: actor }).catch(error => {
+      log.debug('Karma admin membership lookup failed', error);
+      return null;
+    });
     if (!mayManageRules(member?.status)) return card('Karma', 'Only a verified group admin can change this.');
     state.setKarmaOn(chat.id, value === 'on');
     return status();

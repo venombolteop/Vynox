@@ -16,7 +16,8 @@ export function config(env = process.env) {
     return value && /^[1-9]\d{0,18}$/.test(value) ? [[key, value]] : [];
   })) as Record<string, string>;
   const owner = env.VM_OWNER_ID?.trim();
-  const ownerId = owner && /^[1-9][0-9]{0,15}$/.test(owner) ? Number(owner) : undefined;
+  const parsedOwner = owner && /^[1-9][0-9]{0,15}$/.test(owner) ? Number(owner) : undefined;
+  const ownerId = parsedOwner && Number.isSafeInteger(parsedOwner) ? parsedOwner : undefined;
   const autoUpdate = env.VM_AUTO_UPDATE === '1';
   const enableUpdates = autoUpdate || env.VM_ENABLE_UPDATES === '1';
   if (enableUpdates && (!ownerId || !Number.isSafeInteger(ownerId))) throw new Error('Set VM_OWNER_ID before enabling updates.');

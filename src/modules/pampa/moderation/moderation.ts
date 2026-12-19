@@ -10,6 +10,9 @@ import { profileMention } from '../ui/cards.js';
 import type { GroupState } from '../community/group-state.js';
 import { shortText } from '../community/group-state.js';
 import { explicitReply } from '../ui/delivery.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-moderation');
 
 export const modCommands = ['ban', 'tban', 'unban', 'kick', 'mute', 'tmute', 'tempmute', 'unmute',
   'pin', 'unpin', 'del', 'warn', 'warns', 'resetwarn',
@@ -105,13 +108,18 @@ export async function moderate(tg: ModClient, state: GroupState, botId: number, 
     const promoteCmd = cmd === 'promote' || cmd === 'fullpromote' || cmd === 'demote' || cmd === 'title';
     if (promoteCmd) {
       let target: User | undefined;
+      let rankText = argument.trim();
       if (inGroup?.sender.type === 'user') {
         target = inGroup.sender;
       } else if (!replyInfo && targets.test(argument.split(/\s+/)[0] ?? '')) {
         const head = argument.split(/\s+/, 1)[0]!;
         const id = Number(head);
         target = await tg.getUser(head.startsWith('@') ? head : Number.isSafeInteger(id) ? id : 'invalid:')
-          .catch(() => undefined);
+          .catch(error => {
+            log.debug('Moderation target lookup failed', error);
+            return undefined;
+          });
+        rankText = argument.slice(head.length).trim();
       }
       if (!target || target.isBot || target.isDeleted || target.id === botId) {
         return alert('Target needed', 'Reply to the member, or provide their @username or known ID.');
@@ -129,7 +137,7 @@ export async function moderate(tg: ModClient, state: GroupState, botId: number, 
         if (member.status !== 'admin' && member.status !== 'creator') {
           return alert('Admin target', 'Custom titles apply to administrators. Promote the member first.');
         }
-        const rank = argument.trim().slice(0, 16);
+        const rank = rankText.slice(0, 16);
         if (!rank) return alert('Title needed', 'Use /title followed by the new title (max 16 characters).');
         await tg.editChatMemberRank({ chatId: chat.inputPeer, participantId: target, rank });
         return alert('Title updated', 'Telegram applied the new admin title.', [...rows, ['Title', rank]]);
@@ -192,7 +200,10 @@ export async function moderate(tg: ModClient, state: GroupState, botId: number, 
       // IDs are scoped to the supergroup, not a forum topic. Inspect the
       // bounded range by ID and delete only verified regular messages.
       const candidates = Array.from({ length: to - from + 1 }, (_, index) => from + index);
-      const checked = await tg.getMessages(chat.inputPeer, candidates).catch(() => null);
+      const checked = await tg.getMessages(chat.inputPeer, candidates).catch(error => {
+        log.debug('Purge message range lookup failed', error);
+        return null;
+      });
       const eligible = new Set<number>();
       for (const item of checked ?? []) {
         if (!item || item.isService || item.chat.id !== chat.id || !candidates.includes(item.id)) continue;
@@ -230,7 +241,10 @@ export async function moderate(tg: ModClient, state: GroupState, botId: number, 
       const head = argument.split(/\s+/, 1)[0]!;
       const id = Number(head);
       target = await tg.getUser(head.startsWith('@') ? head : Number.isSafeInteger(id) ? id : 'invalid:')
-        .catch(() => undefined);
+        .catch(error => {
+          log.debug('Moderation target lookup failed', error);
+          return undefined;
+        });
       rest = argument.slice(head.length).trim();
     } else if (!replyInfo && cmd === 'warns' && !argument) {
       target = actor;
@@ -312,9 +326,7 @@ export async function moderate(tg: ModClient, state: GroupState, botId: number, 
     return undo ? await undo.telegram(tg, botId, chat, target, 'mute', until ?? undefined, view) : view;
   } catch (error) {
     // Surface the real failure in the journal; the card stays generic.
-    reportDiagnostic('moderation');
-    console.error(`Moderation /${cmd} failed:`,
-      error instanceof Error ? error.message : error);
+    reportDiagnostic('moderation', error);
     return alert('Action not confirmed', 'Telegram or local storage did not confirm this action. Check current state before retrying.');
   } finally {
     release?.();

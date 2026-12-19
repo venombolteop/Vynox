@@ -7,6 +7,9 @@ import { profileMention, type View } from '../ui/cards.js';
 import { chatMode, explicitReply } from '../ui/delivery.js';
 import { isMomentTheme, momentThemeRows, momentThemes, type MomentTheme } from './moment-themes.js';
 import { MOMENT_STICKER_MAX } from './moment-sticker.js';
+import { createLogger } from '../../../logger.js';
+
+const log = createLogger('pampa-moment');
 
 type Client = Pick<TelegramClient, 'getReplyTo' | 'getMessages'>;
 
@@ -96,7 +99,10 @@ export class MomentRequests {
     const key = `${chat.id}:${message.sender.id}`;
     this.prune();
     if ((this.cooldowns.get(key) ?? 0) > this.now()) return { view: notice('Wait a minute between poster requests.') };
-    const original = await tg.getReplyTo(message).catch(() => null);
+    const original = await tg.getReplyTo(message).catch(error => {
+      log.debug('Moment reply lookup failed', error);
+      return null;
+    });
     const quote = asQuote(chat, original, reply.id, limits[format]);
     if (!quote) return { view: notice(`Choose a short original text message (up to ${limits[format]} characters), without media or spoilers. Protected and forwarded messages cannot be used.`) };
     const quotes: Quote[] = [quote];
@@ -105,7 +111,10 @@ export class MomentRequests {
       if (back?.origin !== 'same_chat' || !back.id || back.isScheduled || back.id >= quote.id) {
         return { view: notice('The punchline must reply to its original setup in this topic.') };
       }
-      const earlier = await tg.getReplyTo(original!).catch(() => null);
+      const earlier = await tg.getReplyTo(original!).catch(error => {
+        log.debug('Moment setup reply lookup failed', error);
+        return null;
+      });
       const setup = asQuote(chat, earlier, back.id, limits.remix);
       if (!setup || (chat.isForum &&
           (topic(message) !== topic(original!) || topic(original!) !== topic(earlier!)))) {
@@ -202,7 +211,10 @@ export class MomentRequests {
     // Consume before the live reread to prevent duplicate publishing.
     this.pending.delete(token);
     const ids = request.sources.map(source => source.id);
-    const messages = await tg.getMessages(chat.inputPeer, ids.length === 1 ? ids[0]! : ids).catch(() => []);
+    const messages = await tg.getMessages(chat.inputPeer, ids.length === 1 ? ids[0]! : ids).catch(error => {
+      log.warn('Moment source messages could not be reloaded', error);
+      return [];
+    });
     const quotes = request.sources.map(source => {
       const message = messages.find(item => item?.id === source.id);
       const quote = asQuote(chat, message, source.id, limits[request.format]);

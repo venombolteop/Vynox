@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chatConfig, isMusicGroup } from '../dist/config/scope.js';
+import { config } from '../dist/config/env.js';
 import { startupAnnouncer } from '../dist/bot/startup.js';
 import { render, plainCard } from '../dist/ui/telegram-rich.js';
 
@@ -13,6 +14,14 @@ test('groups need no configuration, and the logger remains a separate exact dest
     assert.equal(isMusicGroup({ type: 'chat', chatType: 'channel', id }), false);
   }
   assert.equal(chatConfig({ LOGGER_ID: '-100555', VM_LOGGER_CHAT_ID: 'bad' }).loggerId, undefined);
+});
+
+test('config accepts only a safe numeric owner ID', () => {
+  const base = { VM_API_ID: '12345', VM_API_HASH: 'a'.repeat(32) };
+  assert.equal(config({ ...base, VM_OWNER_ID: ' 42 ' }).ownerId, 42);
+  assert.equal(config({ ...base, VM_OWNER_ID: '9999999999999999' }).ownerId, undefined);
+  assert.equal(config({ ...base, VM_OWNER_ID: 'not-a-number' }).ownerId, undefined);
+  assert.throws(() => config({ ...base, VM_OWNER_ID: '9999999999999999', VM_ENABLE_UPDATES: '1' }), /VM_OWNER_ID/);
 });
 
 test('exact legacy logger receives one card with the bot and assistant statuses', async () => {
