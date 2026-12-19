@@ -29,6 +29,7 @@ test('Spotify metadata goes to the official oEmbed endpoint and matches go throu
   assert.equal(result.tracks[0].id, 'abcdefghijk');
   assert.equal(urls.length, 3);
   await assert.rejects(media.candidates('https://open.spotify.com.bad.example/track/abcdefghijklmnopqrstuv'), /YouTube track/);
+  await assert.rejects(catalogTrack('https://', async () => assert.fail('Malformed link must not fetch')), /HTTPS track link/);
   assert.equal(urls.length, 3, 'lookalike host triggers no requests');
 });
 test('Apple track ID, SoundCloud oEmbed and Saavn/Resso public metadata use declared hosts', async () => {
@@ -55,6 +56,9 @@ test('Telegram reply playback refuses cross-chat and protected media and recheck
     async *downloadAsIterable(m) { assert.equal(m.raw.id, 99n); yield Buffer.from('file'); } };
   await assert.rejects(telegramTrack(tg, { ...msg, replyToMessage: { ...ref, origin: 'other_chat' } }), /Reply to/);
   assert.equal(reads, 0);
+  response = { ...original, media: { ...audio, title: '', fileName: 'Demo track.mp3' } };
+  assert.equal((await telegramTrack(tg, msg)).title, 'Demo track.mp3');
+  response = original;
   const t = await telegramTrack(tg, msg);
   assert.equal(t.source, 'telegram');
   assert.equal((await Array.fromAsync(downloadTelegram(tg, t)))[0].toString(), 'file');

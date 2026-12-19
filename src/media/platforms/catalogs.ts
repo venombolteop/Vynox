@@ -42,7 +42,9 @@ class CatalogHttpError extends Error {
 /** Resolve only fixed public metadata routes, never stream directly from a chat-supplied URL. */
 export async function catalogTrack(input: string, fetcher = fetch, shutdown?: AbortSignal): Promise<CatalogTrack | undefined> {
   if (!/^https?:\/\//i.test(input)) return;
-  const url = new URL(input);
+  let url: URL;
+  try { url = new URL(input); }
+  catch { throw new Error('Use a valid HTTPS track link.'); }
   const route = hosts.get(url.hostname);
   if (!route) return;
   const [platform, adapter] = route;

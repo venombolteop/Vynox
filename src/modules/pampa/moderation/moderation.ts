@@ -166,7 +166,9 @@ export async function moderate(tg: ModClient, state: GroupState, botId: number, 
         if (member.status !== 'admin' && member.status !== 'creator') {
           return alert('Admin target', 'Custom titles apply to administrators. Promote the member first.');
         }
-        const rank = argument.trim().slice(0, 16);
+        const rankText = inGroup?.sender.type === 'user' ? argument.trim() :
+          argument.trim().replace(/^\S+(?:\s+|$)/, '');
+        const rank = rankText.slice(0, 16);
         if (!rank) return alert('Title needed', 'Use /title followed by the new title (max 16 characters).');
         await tg.editChatMemberRank({ chatId: chat.inputPeer, participantId: target, rank });
         return alert('Title updated', 'Telegram applied the new admin title.', [...rows, ['Title', rank]]);

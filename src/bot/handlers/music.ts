@@ -1,3 +1,4 @@
+import { isVerifiedGroupMember, publicPlaybackStartError } from '../../modules/music/access.js';
 import { logMediaFailure } from '../../media/failure.js';
 import { logFailure } from '../../log.js';
 import { randomBytes } from 'node:crypto';
@@ -98,7 +99,7 @@ export function createMusicHandler(deps: {
       const live = rooms.view(chat.id);
       if (!live.current || !live.run) { await status('Skip vote', 'Nothing is playing.'); return; }
       const member = await bounded(tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }), 8000).catch(error => { logFailure('telegram', 'Group member lookup failed', error, chat.id); return null; });
-      if (!member || !['member', 'admin', 'creator'].includes(member.status)) {
+      if (!isVerifiedGroupMember(member)) {
         await status('Skip vote', 'Only verified group members can vote.'); return;
       }
       const result = await rooms.vote(chat.id, actor.id, live.run);
@@ -308,7 +309,7 @@ export function createMusicHandler(deps: {
             return;
           }
           markCommandTrace(m.raw, 'playback-failed');
-          await show(info('Playback unavailable', (error instanceof Error ? error.message : 'Try again.') +
+          await show(info('Playback unavailable', publicPlaybackStartError(error) +
             ' · Ref: ' + trace.reference, emoji))
             .catch(error => logFailure('telegram', 'Playback failure card edit failed', error, chat.id));
           return;
