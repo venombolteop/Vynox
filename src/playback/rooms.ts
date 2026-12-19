@@ -174,7 +174,7 @@ export class Rooms {
         if (this.rooms.size >= 128) throw new Error('Player is busy. Try again shortly.');
       }
       const r = this.room(id);
-      if (!tracks.length || r.pending.length + tracks.length > (r.current && r.loop === 'queue' ? 29 : 30)) throw new Error('This would exceed the 30-track queue.');
+      if (!tracks.length || r.pending.length + tracks.length > 30) throw new Error('This would exceed the 30-track queue.');
       // A fresh play request can replace a track that never started; it must
       // not discard a previously playing track or an explicit reconnect.
       const replaces = !r.current && r.interrupted?.unstarted === true;
@@ -268,7 +268,6 @@ export class Rooms {
       const r = this.rooms.get(id);
       if (this.closing || this.previews.has(id) || !r || (expectedRun !== undefined && r.run !== (expectedRun ?? undefined))) return false;
       if (change.type === 'loop') {
-        if (change.mode === 'queue' && r.pending.length >= 30) return false;
         r.loop = change.mode;
       }
       else if (change.type === 'clear') r.pending.length = 0;
@@ -352,14 +351,17 @@ export class Rooms {
       else await this.endSession(id);
     }
   }
-  private async next(id: number, r: Session, initial: boolean, fromLoop?: Request, onRequest?: RoomObserver) {
+  private async next(id: number, r: Session, initial: boolean, fromLoop?: Request, onRequest?: RoomObserver, requeue?: Request) {
     await this.retire(id, r);
     r.interrupted = undefined;
     let failures = 0;
     while (failures < maxAdvanceFailures) {
       if (this.closing || this.departing.has(id)) return;
-      const track = fromLoop ?? r.pending.shift();
+      const nextTrack = fromLoop ?? r.pending.shift();
+      const track = nextTrack ?? requeue;
       fromLoop = undefined;
+      if (requeue && nextTrack && r.pending.length < 30) r.pending.push(requeue);
+      requeue = undefined;
       if (!track) { await this.idleSession(id); return; }
       try {
         const retryable = (error: unknown) => !initial && !cannotAdvance(error) && !unavailableTrack(error);
@@ -430,8 +432,8 @@ export class Rooms {
             finally { if (this.voice.detachTrack) await this.endSession(id); }
           } else {
             this.event(id, { phase: 'finished', track: current, elapsed: this.position(r), queue: r.pending.length, loop: r.loop });
-            if (r.loop === 'queue' && r.pending.length < 30) r.pending.push(current);
-            await this.next(id, r, false, r.loop === 'track' ? current : undefined);
+            await this.next(id, r, false, r.loop === 'track' ? current : undefined,
+              undefined, r.loop === 'queue' ? current : undefined);
           }
           this.emit(id);
         }).catch(error => logFailure('playback', 'Stream-end transition failed', error, id));

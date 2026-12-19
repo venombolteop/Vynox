@@ -591,3 +591,17 @@ test('automatic advance does not start another join after an unconfirmed Telegra
     assert.deepEqual(rooms.view(-1).pending.map(t => t.id), ['c']);
   } finally { await rooms.close(); }
 });
+
+test('queue loop keeps every track when the queue is full', async () => {
+  const { rooms, starts } = fixture();
+  const first = await rooms.enqueueMany(-1, [track('a')]);
+  await rooms.enqueueMany(-1, Array.from({ length: 30 }, (_, i) => track('q' + i)));
+  assert.equal(await rooms.change(-1, { type: 'loop', mode: 'queue' }, first.run), true);
+  starts[0](false);
+  await tick();
+  const view = rooms.view(-1);
+  assert.equal(view.current.id, 'q0');
+  assert.deepEqual(view.pending.map(t => t.id), [
+    ...Array.from({ length: 29 }, (_, i) => 'q' + (i + 1)), 'a',
+  ]);
+});
