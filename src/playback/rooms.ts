@@ -354,6 +354,7 @@ export class Rooms {
   private async next(id: number, r: Session, initial: boolean, fromLoop?: Request, onRequest?: RoomObserver, requeue?: Request) {
     await this.retire(id, r);
     r.interrupted = undefined;
+    r.failed = false;
     let failures = 0;
     while (failures < maxAdvanceFailures) {
       if (this.closing || this.departing.has(id)) return;

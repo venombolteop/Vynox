@@ -605,3 +605,17 @@ test('queue loop keeps every track when the queue is full', async () => {
     ...Array.from({ length: 29 }, (_, i) => 'q' + (i + 1)), 'a',
   ]);
 });
+
+test('skipping a failed track clears the failed state', async () => {
+  const { rooms, starts } = fixture();
+  await rooms.enqueueMany(-1, [track('a')]);
+  starts[0](true);
+  await tick();
+  const failed = rooms.view(-1);
+  assert.equal(failed.failed, true);
+  assert.equal(await rooms.control(-1, 'skip', null, failed.interruption), true);
+  const after = rooms.view(-1);
+  assert.equal(after.failed, false);
+  assert.equal(after.interrupted, undefined);
+  assert.equal(after.current, undefined);
+});
