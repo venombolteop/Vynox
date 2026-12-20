@@ -77,7 +77,7 @@ export async function renderMomentRemix(setup: string, punchline: string, theme:
   ctx.fillStyle = colors.accent;
   ctx.fillRect(93, 100, 38, 5);
   ctx.font = '700 27px Pampa Latin';
-  ctx.fillText('PAMPA REMIX', 153, 104);
+  ctx.fillText('MOMENT REMIX', 153, 104);
 
   quotes.forEach((quote, i) => {
     const x = i ? 172 : 92, y = i ? 555 : 172;

@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { freshGreetingEvent, GreetingDedupe, greetingForMember, greetingForService, liveGreetingCard } from '../../dist/modules/pampa/community/greetings.js';
-import { deliverAnchored } from '../../dist/modules/pampa/ui/anchored-card.js';
+import { deliverReply } from '../../dist/modules/pampa/ui/anchored-card.js';
 import { greetingCommand, greetingCommands } from '../../dist/modules/pampa/community/community.js';
 
 test('old welcome commands and all join-trigger greetings are disabled', () => {
@@ -34,15 +34,10 @@ test('both event sources share dedupe without skipping other chats or members', 
   assert.deepEqual(seen.accept(-1, 'goodbye', new Date(135000), [a]), [a]);
 });
 
-test('membership-only goodbye creates a reply anchor and removes only the anchor', async () => {
+test('membership-only goodbye sends standalone without fabricating a reply', async () => {
   const calls = [];
-  await deliverAnchored({
-    target: {}, groupWithoutAnchor: true,
-    anchor: async () => { calls.push('anchor'); return 10; },
-    send: async (target) => { calls.push(target); return 11; },
-    cleanup: async (id) => { calls.push(['removed', id]); },
-  });
-  assert.deepEqual(calls, ['anchor', { replyTo: 10, mustReply: true }, ['removed', 10]]);
+  await deliverReply({}, async (target) => { calls.push(target); return 11; });
+  assert.deepEqual(calls, [{}]);
 });
 
 test('goodbye preview uses the configured template without changing state', async () => {

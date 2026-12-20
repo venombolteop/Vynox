@@ -1,11 +1,8 @@
 import type { Chat, ChatMemberUpdate, InputPeerLike, Message, TelegramClient } from '@mtcute/node';
 import { bounded } from './time.js';
-import { buttonRow, escape, quote, table, title } from '../ui/layout.js';
+import { buttonRow, escape, quote, table, timeQuote, title } from '../ui/layout.js';
 import type { EmojiPalette } from '../ui/emoji.js';
-import { render } from '../ui/telegram-rich.js';
-import { createLogger } from '../logger.js';
-
-const log = createLogger('presence');
+import { renderUi as render } from '../ui/telegram-rich.js';
 
 type LifecycleChat = Pick<Chat, 'id' | 'chatType' | 'title' | 'username'>;
 type Presence = 'added' | 'left' | 'removed';
@@ -59,19 +56,18 @@ export function presenceCard(event: ChatPresence, botUsername: string | undefine
   const type = ({ group: 'Group', supergroup: 'Supergroup', gigagroup: 'Gigagroup', community: 'Community', channel: 'Channel' } as Record<string, string>)[event.chat.chatType];
   // Never export private chat titles, IDs, member/actor identities or invite links.
   const name = user ? '<a href="https://t.me/' + user + '">' + escape(event.chat.title.trim().slice(0, 100) || '@' + user) + '</a>' : 'Private chat';
-  return title(label, palette, joined ? 'OK' : 'WARN') + quote('VenomMusic Next · Chat activity', palette) +
+  return title(label, palette, joined ? 'OK' : 'WARN') + quote('Bot · Chat activity', palette) +
     table([
       ['Chat', name, 'GROUP'],
       ['Type', type ?? 'Chat', 'INFO'],
-      ['Bot', bot ? '@' + bot : 'VenomMusic Next', 'BOT'],
-      ['Time (UTC)', new Date(event.at).toISOString().slice(0, 19).replace('T', ' '), 'CLOCK'],
-    ], palette) + (user ? buttonRow([{ text: 'Open chat', icon: 'GROUP', symbol: '↗', url: 'https://t.me/' + user }], palette) : '');
+      ['Bot', bot ? '@' + bot : 'This bot', 'BOT'],
+    ], palette) + timeQuote(event.at, palette) + (user ? buttonRow([{ text: 'Open chat', icon: 'GROUP', symbol: '↗', url: 'https://t.me/' + user }], palette) : '');
 }
 
 type LoggerClient = Pick<TelegramClient, 'getChat' | 'sendRichMessage' | 'sendText'>;
 export function chatLifecycleLogger(tg: LoggerClient, destination: number | undefined,
   botUsername: string | undefined, palette: EmojiPalette, signal: AbortSignal,
-  warn: (message: string, error?: unknown) => void = (message, error) => log.warn(message, error)) {
+  warn: (message: string) => void = console.warn) {
   let target: { peer: InputPeerLike; until: number } | undefined;
   let waiting = 0;
   let queue = Promise.resolve();
@@ -89,8 +85,8 @@ export function chatLifecycleLogger(tg: LoggerClient, destination: number | unde
       const options = () => ({ silent: true, abortSignal: AbortSignal.any([signal, AbortSignal.timeout(7000)]) });
       await bounded(render(presenceCard(event, botUsername, palette),
         content => tg.sendRichMessage(peer, { content, ...options() }),
-        text => tg.sendText(peer, text, options())), 16_000);
-    }).catch(error => { target = undefined; warn('Chat lifecycle card was not confirmed by the configured logger.', error); })
+        text => tg.sendText(peer, text, options()), undefined, palette), 16_000);
+    }).catch(() => { target = undefined; warn('Chat lifecycle card was not confirmed by the configured logger.'); })
       .finally(() => { waiting--; });
     return queue;
   };

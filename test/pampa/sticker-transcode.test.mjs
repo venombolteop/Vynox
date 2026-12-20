@@ -120,9 +120,13 @@ test('busy three-second video is recompressed for custom emoji without losing it
   const result = await transcodeSticker(source, 'webm', 'kang', 0, { customEmoji: true });
   assert.equal(result.kind, 'videoSticker');
   assert.ok(result.data.length <= 65_536);
-  const { streams, packets } = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams',
-    '-show_packets', '-of', 'json', 'pipe:0'], { input: result.data, encoding: 'utf8' }));
+  const { streams, packets, format } = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams',
+    '-show_packets', '-show_format', '-of', 'json', 'pipe:0'], { input: result.data, encoding: 'utf8' }));
   assert.deepEqual(streams.map(s => [s.codec_name, s.width, s.height]), [['vp9', 100, 100]]);
   assert.ok(packets.length >= 30, 'the result remains animated');
-  assert.ok(Number(packets.at(-1).pts_time) > 2.8, 'the clip was not cut short to fit');
+  const duration = Number(format.duration);
+  const last = packets.at(-1);
+  const lastFrameEnd = Number(last.pts_time) + Number(last.duration_time);
+  assert.ok(duration >= 2.9 && duration <= 3.001, `expected a three-second loop, got ${duration}s`);
+  assert.ok(lastFrameEnd >= 2.9 && lastFrameEnd <= 3.001, `last frame ended at ${lastFrameEnd}s`);
 });

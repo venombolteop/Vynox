@@ -1,12 +1,32 @@
-# Owner updates for VenomMusic Next
+# Owner updates for Vynox
 
-Linux/systemd host setup for **VenomMusic-Next only**. The bot itself stays unprivileged and does not call sudo, Git or a shell. It can create one empty request for the installed host updater. The host fetches only `venombolteop/VenomMusic-Next` main, builds and tests under a separate UID, switches the release, restarts only `venommusic-next.service`, and checks that exact process reached Telegram ready. If a previous release exists, it restores it when the new release fails readiness. Runtime credentials, assistant session and SQLite state live outside Git.
+Linux/systemd host setup for **Vynox only**. The bot itself stays unprivileged and does not call sudo, Git or a shell. It can create one empty request for the installed host updater. The host fetches only Vynox `main`, builds and tests under a separate UID, switches the release, restarts only `venommusic-next.service`, and checks that exact process reached Telegram ready. If a previous release exists, it restores it when the new release fails readiness. Runtime credentials, assistant session and SQLite state live outside Git.
 
-## One-time setup on the Next test VPS
+The installed service names, state paths, and managed Git remote remain unchanged for compatibility. The updater uses the existing `VenomMusic-Next.git` URL via GitHub’s repository redirect; do not change the managed origin separately.
 
-Install Node.js 24, Git, FFmpeg, Bash, util-linux, OpenSSH client and systemd. The examples assume Node is `/usr/bin/node` and that you run installation from a checked-out copy of **VenomMusic-Next**. Do not replace or change the existing VenomMusic service.
+## Migrate the existing ubuntu/NVM VPS once
 
-1. Create dedicated users and directories. If these names already exist, check that they are your **Next test deployment** users before continuing.
+If the running **Vynox** unit uses `User=ubuntu` and `WorkingDirectory=/home/ubuntu/VenomMusic-Next` with no systemd drop-ins, use the migration installer instead of replacing its configuration manually. Keep the existing bot and assistant online for preflight, but run this while playback is idle. The installer reads the existing configuration locally, copies the sessions/state after stopping Vynox, and pins the **same Node 24** binary for both building and running. It does not change system Node or the old checkout. If the managed build does not reach Telegram readiness, it restores the old service and keeps the original state.
+
+```bash
+(
+  set -e
+  cd /home/ubuntu/VenomMusic-Next
+  git fetch --no-tags origin main:refs/remotes/origin/main
+  installer=$(mktemp)
+  trap 'rm -f -- "$installer"' EXIT
+  git show refs/remotes/origin/main:deploy/update/migrate-standalone > "$installer"
+  (cd / && sudo bash "$installer")
+)
+```
+
+The installer may pause for a **read-only deploy key** to be added to the private repository. If your logged-in GitHub CLI can add it, that step is automatic. Otherwise use the printed public key (leave **Allow write access** unchecked) and press Enter in the same terminal. It does not need a bot token, API hash, or a fresh Telegram session from you. Once it reports Telegram readiness, use `/updatestatus` and `/update` from the configured owner account. If preflight refuses a different layout or confirms the old service was restored, collect the displayed error, not the credentials. A GitHub failure now shows the underlying Git/SSH error; if the deploy key already works, do not add another one.
+
+## One-time setup on the Vynox test VPS
+
+Install Node.js 24, Git, FFmpeg, Bash, util-linux, OpenSSH client and systemd. The examples assume Node is `/usr/bin/node` and that you run installation from a checked-out copy of **Vynox**. Do not replace or change the original Python bot service.
+
+1. Create dedicated users and directories. If these names already exist, check that they are your **Vynox test deployment** users before continuing.
 
    ```sh
    getent group venom-next >/dev/null || sudo groupadd --system venom-next
@@ -56,7 +76,7 @@ Install Node.js 24, Git, FFmpeg, Bash, util-linux, OpenSSH client and systemd. T
 
 ### Enable automatic checks
 
-If you want Next to update itself, put `VM_AUTO_UPDATE=1` in `/etc/venommusic-next.env`. Install the **latest** helper files first (this adds the read-only `check` mode), install the check service/timer, then restart only Next to reload its config. Do this while playback is idle.
+If you want Vynox to update itself, put `VM_AUTO_UPDATE=1` in `/etc/venommusic-next.env`. Install the **latest** helper files first (this adds the read-only `check` mode), install the check service/timer, then restart only Vynox to reload its config. Do this while playback is idle.
 
 ```sh
 sudo install -o root -g root -m 0755 deploy/update/venommusic-next-build deploy/update/venommusic-next-update /usr/local/libexec/
@@ -66,9 +86,12 @@ sudo systemctl enable --now venommusic-next-update-check.timer
 sudo systemctl restart venommusic-next.service
 ```
 
-Systemd checks the fixed private main branch roughly every five minutes. The check itself cannot restart the bot. Next reads the result and queues the normal update only when its bot/assistant is healthy and there is no current, queued, or interrupted playback to preserve. After a build or readiness failure, automatic checks do not retry that same revision. A newer main commit or a manual owner `/update` can try again. To stop automatic updates, disable the timer or set `VM_AUTO_UPDATE=0` and restart Next; manual `/update` can stay enabled.
+Systemd checks the fixed private main branch roughly every five minutes. The check itself cannot restart the bot. Vynox reads the result and queues the normal update only when its bot/assistant is healthy and there is no current, queued, or interrupted playback to preserve. After a build or readiness failure, automatic checks do not retry that same revision. A newer main commit or a manual owner `/update` can try again. To stop automatic updates, disable the timer or set `VM_AUTO_UPDATE=0` and restart Vynox; manual `/update` can stay enabled.
 
 Use `/updatestatus` in the bot's DM to see which release is running. Only the owner can request `/update`, in their DM or in any supported group where the bot is a member. Active, queued or interrupted playback blocks an update; let it finish or use `/end` first. A queued update blocks new music requests until it finishes. Queue/rollback does not update the separately operated media API. The bot remains on the old release if build/tests fail. This mechanism is not wired to Docker or other hosting providers.
+
+Owner DM **/test** sends a text file from the running release's full **npm test** build run. It leads with total and per-feature summaries, highlights failed or cancelled checks, then groups every result by feature and test file. It includes status, duration, release ID and the timestamp in IST. It does not rerun tests or include stdout, stderr, stack traces, credentials, or absolute paths. If running a standalone build, use **npm test** during the build to produce the file. Older releases and build-only Docker images may not have an artifact. A rejected update does not replace the report from the running release.
+
 
 Troubleshoot from the host without printing credentials:
 
@@ -81,16 +104,16 @@ Keep the previous release until live testing is complete. The installer does not
 
 ## Recover when the bot cannot answer
 
-On a host that already has the Next-only watcher installed and running, use the same request marker from the VPS console. This can restart **Next** without waiting for `/update` in Telegram. Use it only when no one is using Next playback.
+On a host that already has the Vynox-only watcher installed and running, use the same request marker from the VPS console. This can restart **Vynox** without waiting for `/update` in Telegram. Use it only when no one is using Vynox playback.
 
 ```sh
 sudo -u venom-next bash -c 'umask 077; set -o noclobber; : > /var/lib/venommusic-next-update/queue/request'
 sudo journalctl -u venommusic-next-update.service -n 50 --no-pager
 ```
 
-If you run a standalone checkout instead, update that clean **VenomMusic-Next** checkout, build it, and restart only that test process. Never copy the bot or assistant session into the repository.
+If you run a standalone checkout instead, update that clean **Vynox** checkout, build it, and restart only that test process. Never copy the bot or assistant session into the repository.
 
-If `/play` still fails after upgrading, collect the service status and recent Next logs (not your `.env`, session file, or login codes):
+If `/play` still fails after upgrading, collect the service status and recent Vynox logs (not your `.env`, session file, or login codes):
 
 ```sh
 sudo systemctl status venommusic-next.service --no-pager

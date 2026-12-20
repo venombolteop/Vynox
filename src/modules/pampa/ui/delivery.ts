@@ -18,8 +18,8 @@ export function chatMode(chat: ChatKind): Mode | null {
   return /^(group|supergroup|gigagroup|community)$/.test(chat.chatType) ? 'group' : null;
 }
 
-export function commandTarget(mode: Mode, messageId: number, threadId?: number): Partial<Reply> {
-  return mode === 'dm' ? {} : replyTarget(messageId, threadId);
+export function commandTarget(mode: Mode, messageId: number, threadId?: number): Reply {
+  return replyTarget(messageId, mode === 'group' ? threadId : undefined);
 }
 
 function replyTarget(messageId: number, threadId?: number): Reply {

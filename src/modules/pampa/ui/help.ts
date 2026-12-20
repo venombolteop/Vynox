@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
+import { formatIst } from '../../../ui/clock.js';
 import type { ButtonRow, CardCell, View } from './cards.js';
-import { escapeHtml, telegramUsername } from './cards.js';
+import { botDisplayCell, escapeHtml, renderBotDisplay, telegramUsername } from './cards.js';
 import { ageSourceLabel } from '../media/age.js';
 import type { AgeStatus } from '../media/age.js';
 import { pemoji } from './emoji-db.js';
@@ -23,6 +24,7 @@ const helpPages: readonly { title: string; modules: readonly HelpModule[] }[] = 
     module('admin', 'Bans & kicks', '🛡',
       section('Remove members', '🛡', [
         ['/ban [@user]', 'Reply to a member or name them to ban permanently.'],
+        ['/dban', 'Reply to ban the sender and delete only that message. Undo reverses the ban only.'],
         ['/tban [@user] <time>', 'Ban temporarily. Example: reply with /tban 1h.'],
         ['/kick [@user]', 'Remove a member without blocking rejoin.'],
       ]),
@@ -30,6 +32,7 @@ const helpPages: readonly { title: string; modules: readonly HelpModule[] }[] = 
     module('mutes', 'Mutes', '🔇',
       section('Restrict messaging', '🔇', [
         ['/mute [@user]', 'Reply or name a member to stop them from messaging.'],
+        ['/dmute', 'Reply to mute the sender and delete only that message. Undo reverses the mute only.'],
         ['/tmute [@user] <time> · /tempmute', 'Time-limited mute. Example: reply with /tmute 30m.'],
       ]),
       section('Restore messaging', '✅', [['/unmute [@user]', 'Remove a standard mute.']])),
@@ -210,12 +213,13 @@ const helpPages: readonly { title: string; modules: readonly HelpModule[] }[] = 
     module('bot', 'Bot & status', '🤖',
       section('Getting started', '🤖', [
         ['/start · /grouphelp', 'Open the main menu or this guide.'],
-        ['/ping · /signal · /alive', 'Check if VenomMusic Next is online or measure Telegram latency.'],
+        ['/ping · /signal · /alive', 'Check whether the bot is online or measure Telegram latency.'],
         ['/stats', 'See server, version and storage information.'],
       ]),
       section('Deployment (owner only)', '🧰', [
         ['/update · /updatestatus', 'Queue an update on configured hosts, or check the last deployment result.'],
-        ['/logs · /logs file · /logs 10', 'Download the retained diagnostics or view 1–15 events in a private chat (owner only).'],
+        ['/logs', 'Owner DM only: detailed diagnostics, including playback details kept until restart.'],
+        ['/logs file · /logs 10', 'Download the redacted report or view 1–15 events.']
       ])),
   ]},
 ];
@@ -344,12 +348,8 @@ export function helpModuleView(id: string, command?: string): View {
 export type StartLinks = Readonly<{
   support?: string; channel?: string; repo?: string; owner?: string;
   botUsername?: string;
+  botId?: number;
 }>;
-
-function linkedName(name: string, username?: string): string {
-  const escaped = escapeHtml(name);
-  return username ? `<a href="https://t.me/${escapeHtml(username)}">${escaped}</a>` : `<b>${escaped}</b>`;
-}
 
 function communityRows(links: StartLinks): ButtonRow[] {
   const rows: ButtonRow[] = [];
@@ -370,6 +370,7 @@ function communityRows(links: StartLinks): ButtonRow[] {
 
 /** VenomMusic's private_start_card(): image, heading, tagline, panel rows. */
 export function startView(name: string, links: StartLinks, startImgUrl?: string): View {
+  const linkedName = renderBotDisplay({ id: links.botId, displayName: name, username: links.botUsername });
   const rows: ButtonRow[] = [
     [
       { label: `${pemoji('⭐')} ${smallCaps('Help')}`, callback: 'pampa:help:menu' },
@@ -381,10 +382,10 @@ export function startView(name: string, links: StartLinks, startImgUrl?: string)
   return {
     img: startImgUrl,
     imgSpoiler: true,
-    title: name, titleLevel: 3, icon: 'core',
+    titleHtml: linkedName, titleIsData: true, titleLevel: 3, icon: 'core',
     quote: 'Premium group management with a next-gen rich UI.',
     noteLines: [
-      `${pemoji('👋')} Hey, I am ${linkedName(name, links.botUsername)}. I keep your group tidy — bans, mutes, warnings, locks, antiflood, blacklists, filters, force-subscribe, notes and karma.`,
+      `${pemoji('👋')} Hey, I am ${linkedName}. I keep your group tidy — bans, mutes, warnings, locks, antiflood, blacklists, filters, force-subscribe, notes and karma.`,
       `${pemoji('🌸')} New: SFW image drops with hidden artwork, artist credit and one-tap re-rolls.`,
       `${pemoji('✨')} Everything works inside each group only, straight over MTProto.`,
     ],
@@ -399,6 +400,8 @@ export function startView(name: string, links: StartLinks, startImgUrl?: string)
 
 export type StartupSnapshot = Readonly<{
   username?: string;
+  displayName?: string;
+  botId?: number;
   startedAt: Date;
   bootMs: number;
   pingMs?: number;
@@ -407,16 +410,16 @@ export type StartupSnapshot = Readonly<{
   image?: string;
 }>;
 
-const bootTimestamp = (date: Date) =>
-  `${date.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+const bootTimestamp = (date: Date) => formatIst(date, 'minute');
 
 /** Detailed, unique card delivered to the logger group on every boot. */
 export function startupView(snapshot: StartupSnapshot): View {
-  const bootId = `PMP-${snapshot.startedAt.getTime().toString(36).slice(-6).toUpperCase()}`;
+  const bootId = `BOOT-${snapshot.startedAt.getTime().toString(36).slice(-6).toUpperCase()}`;
   const total = commandIndex.size;
   const sessionRows: [string, CardCell][] = [
     ['Status', '<b>● Online</b>'],
-    ['Bot', snapshot.username ? telegramUsername(snapshot.username) : 'PampaRobot'],
+    ['Bot', snapshot.displayName ? botDisplayCell({ id: snapshot.botId, displayName: snapshot.displayName, username: snapshot.username }) :
+      snapshot.username ? telegramUsername(snapshot.username) : 'This bot'],
     ['Boot ID', bootId],
     ['Started', bootTimestamp(snapshot.startedAt)],
     ['Handshake', `${snapshot.bootMs} ms`],
@@ -436,7 +439,7 @@ export function startupView(snapshot: StartupSnapshot): View {
   return {
     img: snapshot.image,
     imgSpoiler: true,
-    titleHtml: smallCaps('PampaRobot online'),
+    titleHtml: smallCaps('Bot online'),
     iconEmoji: '⚡',
     quote: 'Connected to Telegram over MTProto.',
     sections: [
@@ -563,13 +566,13 @@ export function pingView(latencyMs: number, uptimeMs: number, rssMb: number): Vi
 export type BotStats = Readonly<{
   chats: number; notes: number; warnings: number; filters: number;
   approvals: number; karma: number; afk: number;
-  username?: string; uptimeMs: number; rssMb: number;
+  username?: string; displayName?: string; botId?: number; uptimeMs: number; rssMb: number;
 }>;
 
 /** VenomMusic-style stats: server, versions and bot overview sections. */
 export function statsView(info: SystemInfo, stats: BotStats): View {
   return {
-    titleHtml: `${pemoji('🖥')} ${smallCaps('Pampa stats')}`,
+    titleHtml: `${pemoji('🖥')} ${smallCaps('Bot stats')}`,
     quote: 'Live overview of the bot, database and server.',
     sections: [
       {
@@ -594,7 +597,8 @@ export function statsView(info: SystemInfo, stats: BotStats): View {
         rows: [
           [`${pemoji('🌐')} ${smallCaps('Node.js')}`, escapeHtml(info.nodeVersion)],
           [`${pemoji('📡')} ${smallCaps('mtcute')}`, escapeHtml(info.mtCuteVersion)],
-          [`${pemoji('🤖')} ${smallCaps('Bot')}`, stats.username ? telegramUsername(stats.username) : '—'],
+          ...(stats.displayName && stats.username ? [[`${pemoji('🔗')} ${smallCaps('Username')}`, telegramUsername(stats.username)] as [string, CardCell]] : []),
+          [`${pemoji('🤖')} ${smallCaps('Bot')}`, stats.displayName ? botDisplayCell({ id: stats.botId, displayName: stats.displayName, username: stats.username }) : stats.username ? telegramUsername(stats.username) : 'This bot'],
         ],
       },
       {

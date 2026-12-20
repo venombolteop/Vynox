@@ -2,7 +2,7 @@ import { canonicalMusicCommand, type MusicCommand } from '../modules/music/acces
 import type { Icon } from './emoji.js';
 
 export type HelpTopic = 'play' | 'queue' | 'control' | 'sources' | 'settings' | 'owner';
-type HelpCommand = MusicCommand | 'update' | 'updatestatus';
+type HelpCommand = MusicCommand | 'update' | 'updatestatus' | 'logger';
 export type DetailPage = `cmd_${HelpCommand}`;
 export type CommandGuide = Readonly<{
   topic: HelpTopic; title: string; icon: Icon; syntax: string; where: string; permissions: string;
@@ -19,7 +19,7 @@ const guide = (topic: HelpTopic, title: string, icon: Icon, syntax: string, wher
 
 export const guides: Record<HelpCommand, CommandGuide> = {
   start: guide('settings', 'Start here', 'HOME', '/start', 'DM or supported group', open,
-    'Opens Music Help, Group Tools, status and the group invite button in DM.',
+    'Introduces the bot and opens Help, status, support links and the group invite button in DM.',
     [['/start', 'Open the main menu and check whether the assistant is online.']],
     'Add both the bot and the playback assistant before trying music.'),
   help: guide('settings', 'Find command help', 'HELP', '/help [command or topic]', 'DM, group or channel', open,
@@ -29,20 +29,20 @@ export const guides: Record<HelpCommand, CommandGuide> = {
   ping: guide('settings', 'Check bot response', 'OK', '/ping', 'DM, group or channel', open,
     'Checks whether the bot responds and reports the playback assistant’s status.',
     [['/ping', 'If the bot responds but the assistant is offline, music cannot start.']],
-    'Use /status for media and queue information.'),
-  status: guide('settings', 'Music status', 'STATUS', '/status', 'DM, group or channel', open,
-    'Shows bot, assistant and media source status; in groups it also shows the current player state.',
-    [['/status', 'Check this group for playing, paused, interrupted or idle state.']],
-    'DM and channel status do not reveal another group’s queue.'),
+    'Use /now or /queue in your group to see playback.'),
+  status: guide('owner', 'Music status', 'STATUS', '/status', 'Owner DM only', 'Configured bot owner',
+    'Shows bot, assistant, media source and detected local tools privately.',
+    [['/status', 'Check the host and playback setup in the owner DM.']],
+    'A detected tool does not prove live playback works.'),
   play: guide('play', 'Play audio', 'PLAY', '/play <song or link> · /play as a reply', previews, request,
     'Starts audio if the player is idle, or adds it to this group’s queue.',
     [['/play Dil Shreya', 'Search for a song by name.'], ['/play', 'Reply to an accessible Telegram audio file or voice note.']],
     'Open Voice Chat and make sure the assistant has joined the group and can speak.',
-    'Telegram audio must be 64 MiB or less and up to 12 minutes. Protected or disappearing audio is not copied.',
+    'Telegram audio must be 512 MiB or less and up to 3 hours. Protected or disappearing audio is not copied.',
     'Spotify, Apple Music and other supported catalogue links suggest YouTube matches; they are not direct streams.'),
   vplay: guide('play', 'Play a video', 'PLAY', '/vplay <YouTube link or search>', previews, request,
     'Plays a short on-demand YouTube clip in the current group Voice Chat.',
-    [['/vplay <YouTube link>', 'Replace the placeholder with a link to a clip up to three minutes.']],
+    [['/vplay <YouTube link>', 'Replace the placeholder with a link to a video up to 3 hours.']],
     'Live streams are not supported here. The assistant must be online and able to speak.'),
   search: guide('play', 'Find a track', 'SEARCH', '/search <song or supported link>', 'DM, group or channel', open,
     'Lists up to five matches. In a group, the person who searched can pick a result to queue it.',
@@ -53,6 +53,16 @@ export const guides: Record<HelpCommand, CommandGuide> = {
     'Previews or queues up to 15 playable tracks from the first page.',
     [['/playlist <YouTube playlist link>', 'Replace the placeholder with a playlist link that contains a list ID.']],
     'A batch that exceeds the queue limit does not partly enqueue. This is not a saved personal playlist manager.'),
+  mixtape: guide('queue', 'Share a mixtape', 'QUEUE', '/mixtape [name or share code]', 'Group; DM previews a share code',
+    'Group admins publish listening history and replay mixes in their own group',
+    'Makes a shareable setlist from recent public tracks played in this Voice Chat. No private group or requester details are copied.',
+    [['/mixtape Late Night Drive', 'Publish a shareable setlist with that name.'], ['/mixtape <share code>', 'Preview a shared setlist; an admin can tap Play This Mix.']],
+    'Unavailable tracks are skipped on replay. The bot does not replace a track with a different video.'),
+  blindbeat: guide('play', 'Guess the song', 'MUSIC', '/blindbeat [genre or search]', 'Idle group Voice Chat',
+    'Group admins start a round; current members can guess',
+    'Plays a seven-second mystery clip and gives four song choices. A reveal shows the track and offers full playback.',
+    [['/blindbeat', 'Start a round with the default search.'], ['/blindbeat Bollywood', 'Start a round with that theme.']],
+    'The clip will not interrupt or replace an existing queue. The playback assistant must be online and able to speak.'),
   queue: guide('queue', 'See the queue', 'QUEUE', '/queue', voice, open,
     'Shows the current track and the next ten upcoming tracks.',
     [['/q', 'Short form of /queue. Check the position before removing a track.']],
@@ -95,7 +105,7 @@ export const guides: Record<HelpCommand, CommandGuide> = {
     [['/end', 'Stop the current or interrupted music session and clear queued tracks.']],
     'This clears the group’s music queue. For queue-only cleanup use /clearqueue.',
     '/stop <keyword> belongs to group filters, not music.'),
-  seek: guide('control', 'Jump to a position', 'CLOCK', '/seek <seconds or m:ss>', voice, controllers,
+  seek: guide('control', 'Jump to a position', 'CLOCK', '/seek <seconds, m:ss or h:mm:ss>', voice, controllers,
     'Restarts the current track at an absolute position without changing the queue.',
     [['/seek 45', 'Jump to 45 seconds.'], ['/seek 1:30', 'Jump to one minute, 30 seconds.']],
     'The position must be before the track ends. Seeking needs a known track duration.'),
@@ -121,6 +131,11 @@ export const guides: Record<HelpCommand, CommandGuide> = {
     'Changes the request policy for this group only.',
     [['/playmode admins', 'Restrict new play requests to admins.'], ['/playmode open', 'Let group members queue music again.']],
     'The selected mode is saved across restarts. Search and read-only player commands stay available.'),
+  logger: guide('owner', 'Playback logger', 'SETTINGS', '/logger [enable | disable]', 'Owner DM or supported group',
+    'Configured numeric bot owner only',
+    'Opens the playback logger control card and can enable or disable logging.',
+    [['/logger enable', 'Enable playback event cards in the configured private logger.'], ['/logger disable', 'Stop sending playback events.']],
+    'The card has Enable and Disable buttons. Playback timings and outcomes go to the private logger. Requester and Telegram track names stay in their own chat. Startup and group-report logging are separate.'),
   update: guide('owner', 'Update this Next instance', 'UPDATE', '/update', 'Owner DM or supported group',
     'Configured numeric bot owner only', 'Queues the configured systemd updater for the private main branch when the bot is idle.',
     [['/update', 'Queue an update with no arguments. Then check /updatestatus.']],

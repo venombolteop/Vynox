@@ -60,7 +60,7 @@ test('native rich attachment normalizes; explicit rejections fall back, transpor
     if (attempts.length === 1) throw Object.assign(new Error('stale photo'), { text: 'FILE_REFERENCE_EXPIRED' });
   }, undefined, photo);
   assert.equal(attempts.length, 2);
-  assert.match(attempts[0].content, /tg:\/\/photo\?id=track-cover/);
+  assert.match(attempts[0].content, /tg:\/\/photo\?id=track-cover" tg-spoiler/);
   assert.equal(attempts[0].attachments['track-cover'], photo);
   const normalized = await _normalizeInputRichMessage({}, peer, attempts[0], {});
   assert.deepEqual(normalized.files, [{ _: 'inputRichFilePhoto', id: 'track-cover', photo }]);

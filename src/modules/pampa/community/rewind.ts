@@ -1,15 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
+import { optionalTelegram } from '../diagnostics/telegram-read.js';
 import { reportDiagnostic } from '../diagnostics/runtime-logs.js';
 import { DatabaseSync } from 'node:sqlite';
 import type { Chat, Message, TelegramClient } from '@mtcute/node';
 import { profileMention, type View } from '../ui/cards.js';
 import { chatMode } from '../ui/delivery.js';
 import { mayManageRules } from './rules.js';
-import { createLogger } from '../../../logger.js';
-
-const log = createLogger('pampa-rewind');
 
 const dayMs = 86_400_000;
 const windowDays = 7;
@@ -54,7 +52,7 @@ export class RewindStore {
     this.prune(utcDay(this.clock()));
     this.pruneTimer = setInterval(() => {
       try { this.prune(utcDay(this.clock())); }
-      catch (error) { reportDiagnostic('rewind-cleanup', error); }
+      catch { reportDiagnostic('rewind-cleanup'); console.warn('Group tools could not remove expired Rewind history; will retry.'); }
     }, 60 * 60 * 1000);
     this.pruneTimer.unref();
   }
@@ -148,7 +146,7 @@ export class RewindStore {
 }
 
 type Client = Pick<TelegramClient, 'getChatMember'>;
-const notice = (summary: string): View => ({ title: 'Pampa Rewind', quote: 'Weekly group recap', featured: summary,
+const notice = (summary: string): View => ({ title: 'Rewind', quote: 'Weekly group recap', featured: summary,
   icon: 'guide', iconEmoji: '⏪' });
 
 export async function rewindCommand(tg: Client, store: RewindStore, chat: Chat, message: Message,
@@ -158,10 +156,7 @@ export async function rewindCommand(tg: Client, store: RewindStore, chat: Chat, 
   if (arg === 'on' || arg === 'off') {
     const actor = message.sender;
     if (actor.type !== 'user' || actor.isBot || actor.isDeleted) return notice('Use your own admin account, not anonymous mode.');
-    const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }).catch(error => {
-      log.debug('Rewind admin membership lookup failed', error);
-      return null;
-    });
+    const member = await optionalTelegram('role', () => tg.getChatMember({ chatId: chat.inputPeer, userId: actor.inputPeer }));
     if (!mayManageRules(member?.status)) return notice('Only a verified group admin can change this.');
     store.setEnabled(chat.id, arg === 'on');
     return notice(arg === 'on'
@@ -186,7 +181,7 @@ export async function rewindCommand(tg: Client, store: RewindStore, chat: Chat, 
 
   return {
     ...notice(boosts + dips === 0 ? 'No karma activity recorded in these seven UTC dates yet.' : `${boosts + dips} karma changes in this recap`),
-    title: share ? 'Pampa Rewind · Share' : 'Pampa Rewind',
+    title: share ? 'Rewind · Share' : 'Rewind',
     quote: period,
     columns: ['METRIC', '7-DAY TOTAL'],
     rows: [
@@ -201,7 +196,7 @@ export async function rewindCommand(tg: Client, store: RewindStore, chat: Chat, 
       ? ['No group or member names in this card. Telegram may still show its forwarding source.']
       : ['Use /rewind share for a card without group or member names.'],
     buttons: share && username && /^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(username)
-      ? [[{ label: 'Add PampaRobot', url: `https://t.me/${username}?startgroup=true`, icon: 'guide', iconEmoji: '➕', style: 'success' }]]
+      ? [[{ label: 'Add bot', url: `https://t.me/${username}?startgroup=true`, icon: 'guide', iconEmoji: '➕', style: 'success' }]]
       : undefined,
   };
 }

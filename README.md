@@ -1,109 +1,322 @@
-# VenomMusic Next
+<p align="center">
+  <img src="docs/assets/vynox.png" width="960" alt="Vynox — Music for Telegram Voice Chat">
+</p>
 
-A separate TypeScript rebuild of VenomMusic for Telegram Voice Chat. Uses **mtcute for MTProto** and **NTgCalls for native audio**. It does not use the HTTP Bot API or a Python playback worker.
+<h1 align="center">🎧 Vynox</h1>
 
-Now Playing uses a Telegram-native YouTube thumbnail when available. Its ten text segments stay readable without a custom emoji pack. Local files and Telegram voice notes have no YouTube thumbnail.
+<p align="center">
+  <b>Run the soundtrack <i>and</i> the group from one Telegram bot.</b><br>
+  <sub>Crystal-clear Voice Chat music · rich player cards · built-in group tools · pure MTProto</sub>
+</p>
 
-Music command replies show the current player state, queue counts or vote totals as appropriate. Group Tools keeps short results in matching rich cards and retains native media, sticker and file outputs where the command calls for them.
+<p align="center">
+  <img alt="Node.js 24" src="https://img.shields.io/badge/Node.js-24-339933?style=for-the-badge&logo=nodedotjs&logoColor=white">
+  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5.9-3178C6?style=for-the-badge&logo=typescript&logoColor=white">
+  <img alt="mtcute" src="https://img.shields.io/badge/MTProto-mtcute-2AABEE?style=for-the-badge&logo=telegram&logoColor=white">
+  <img alt="NTgCalls" src="https://img.shields.io/badge/Voice-NTgCalls-8A2BE2?style=for-the-badge">
+  <img alt="FFmpeg" src="https://img.shields.io/badge/FFmpeg-required-007808?style=for-the-badge&logo=ffmpeg&logoColor=white">
+</p>
 
-## Where commands work
+<p align="center">
+  <a href="https://github.com/venombolteop/Vynox/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/venombolteop/Vynox?style=flat-square&logo=github&color=f5c542"></a>
+  <a href="https://t.me/TomatoFist"><img alt="Support channel" src="https://img.shields.io/badge/Telegram-Channel-2AABEE?style=flat-square&logo=telegram&logoColor=white"></a>
+  <a href="https://t.me/venom_chatting"><img alt="Support group" src="https://img.shields.io/badge/Telegram-Support%20Group-2AABEE?style=flat-square&logo=telegram&logoColor=white"></a>
+</p>
 
-- **Groups:** playback and group tools. Works in all supported groups where the bot is a member. For `/play`, start a Voice Chat and make sure the assistant is a member and can speak. Moderation still requires the relevant Telegram permissions and a named admin.
-- **DM:** search or preview with `/search`, `/play <name>`, or `/playlist`; open Music Help, Group Tools or status. DM previews never join or change another group's Voice Chat.
-- **Broadcast channels:** read-only search/playlist previews, help and status if the bot can see and post in the channel. Playback, group moderation, and owner updates are not executed as channel posts.
+<p align="center">
+  <a href="#-quick-start">🚀 Quick start</a> ·
+  <a href="#-music-commands">🎵 Commands</a> ·
+  <a href="#-mixtape--blindbeat">🎲 Games</a> ·
+  <a href="#-group-tools">🛡️ Group tools</a> ·
+  <a href="#-deployment--updates">🚢 Deploy</a> ·
+  <a href="#-architecture">🧠 Architecture</a>
+</p>
 
-Set `VM_LOGGER_CHAT_ID` (or existing `LOGGER_ID`) to the negative ID of a group/channel where the bot can post. The startup card and bot **added, left, or removed** cards use that exact destination. Private chat names, IDs, invite links and user details are not forwarded. Test by adding and removing the bot in a separate test group. Use a real group Voice Chat for playback testing.
+---
 
-## Music + group tools
+A TypeScript rebuild of [the original Python bot](https://github.com/venombolteop/VenomMusic) with PampaRobot group tools built in. The bot handles commands and rich cards over **MTProto**; a separate Telegram account joins the call and plays the audio. **No HTTP Bot API. No Python playback worker.**
 
-Open `/start` and choose **Music Help** or **Group Tools**. Use `/help` for music or `/grouphelp` for PampaRobot features (`/grouphelp ban`, `/grouphelp sticker`). Both use the same local premium emoji catalogue, `VM_SMART_EMOJI_FILE`.
+## ✨ Why Vynox?
 
-| Group tools | Examples |
-| --- | --- |
-| Moderation, Undo, and protection | `/ban`, `/mute`, `/warn`, `/purge`, `/fixgroup`, locks, antiflood, `/filter`, `/stop <name>` (also `/stopfilter`), force-subscribe |
-| Group setup and community | `/groupsettings`, `/rules`, notes, AFK, karma, FAQs, Rewind, goodbye, reports and `/setlog` |
-| Profiles and cards | `/info`, `/chatinfo`, `/adminlist`, `/moment`, anime, Pokédex and SFW art |
-| Stickers and emoji | `/kang`, `/packkang`, `/emojikang`, `/emojipackkang`, `/convert`, `/reverse` |
-| Diagnostics | `/stats`; owner-only `/logs file` in a private chat |
+| 🎧 Live player | 🎶 Music for the group | 🛡️ Group tools |
+| --- | --- | --- |
+| Queue, seek or loop without the assistant leaving and rejoining a healthy call. | Turn recent plays into a **Mixtape**, or guess a seven-second clip in **Blindbeat**. | Moderate, share notes and filters, and manage sticker or custom emoji packs without another bot. |
+| **Try:** `/play Mann Mera` → `/queue` → `/seek 0:45` | **Try:** `/mixtape Friday Night` or `/blindbeat Bollywood` | **Try:** `/grouphelp` |
 
-`/settings` is for music; `/groupsettings` is for group tools. Admin rights must be granted to **the Next bot**, not the playback assistant. Settings, notes, filters and packs start under Next's state and Telegram identity; the standalone PampaRobot data, session, permissions and log links are not moved. Use the Next updater only. [Full coverage and test checklist](docs/coverage.md#pampa-group-tools).
+> [!TIP]
+> The player card keeps the song title linked inside the table, hides covers behind a native spoiler, and shows playback progress on its own button. [See how the Telegram UI works →](#-telegram-ui)
 
-Use **`/end`** to stop music and clear its queue. **`/stop <keyword>`** is for group filters, as is `/stopfilter <keyword>`. Other music shortcuts include `/next` (skip), `/np` (Now Playing), `/q` (queue), `/unpause`, `/repeat`, and `/lyricsget`. Open `/help <command>` (for example `/help end` or `/help np`) for syntax, permissions, copyable examples, and limitations. `/help ban` jumps to group moderation; `/grouphelp` opens the full group directory. They keep the same permissions and never control a different chat.
+---
 
-## Test build
+## 🚀 Quick start
 
-| Command | What it does |
-| --- | --- |
-| `/play <song or YouTube link>` | Resolves a track or adds it to the group queue. |
-| `/play sample` | Plays the operator's local test file without an external media API. |
-| `/search <song>` | Gives up to five tracks; the requester can tap a numbered button. |
-| `/play` as a reply | Queues an accessible Telegram audio file or voice note (up to 64 MiB / 12 minutes). |
-| `/vplay <song or YouTube link>` | Prepares a short audio/video clip (up to 3 minutes) for the same Voice Chat. |
-| `/playlist <YouTube playlist>` | Queues up to 15 playable tracks from the first page. |
-| `/now`, `/queue` | Shows an MTProto rich player card or the next ten tracks. |
-| `/pause`, `/resume`, `/skip`, `/end` | Current requester or group admins; the same controls appear as rich buttons. |
-| `/loop off\|track\|queue` | Sets the loop mode. Manual Skip always moves on. |
-| `/shuffle`, `/remove <position>`, `/clearqueue` | Changes queued tracks without replacing the current track. |
-| `/seek <seconds or m:ss>`, `/reconnect` | Restarts a track at the requested or saved offset. Reconnect is opt-in, not a retry loop. |
-| `/voteskip` | Three unique verified members can vote to skip the current track. |
-| `/settings`, `/playmode open\|admins` | Group admins can restrict new play requests. The setting persists per group. |
-| `/lyrics` | Shows an available lyric response from the existing API. |
-| `/help` | Shows the full command card. |
+**You need:** Linux, Node.js 24, FFmpeg (including FFprobe) and Git. On Telegram: an application API ID/hash, a BotFather test token, and a **separate** user account for the playback assistant.
 
-Each group has an independent, bounded queue. The player advances after a confirmed track-end event. On a connection failure it preserves the interrupted track, its position, and queued tracks in memory. An admin or the track requester may reconnect or skip.
-
-Spotify, Apple Music and SoundCloud track links use public catalogue endpoints. JioSaavn and legacy Resso track links use public page metadata when available. These links open **YouTube match picks**; they do not directly stream from those services or automatically choose a substitute. The requester must pick a match. Redirect-only, private, DRM-protected, and catalogue playlist links are not bypassed or silently substituted. YouTube and Telegram are the playback sources.
-
-## Layout
-
-```text
-src/
-  bot/                Wiring, startup and Telegram handlers
-  config/             Local configuration
-  modules/music/      Music command and permission policy
-  modules/lyrics/     Lyrics command
-  modules/settings/   Persistent per-group request policy
-  playback/           Playback state, queue and generation guards
-  voice/              mtcute ↔ NTgCalls bridge
-  media/              Existing API adapter and bounded FFmpeg preparation
-    platforms/        Telegram media and public catalogue adapters
-  ui/                 Rich cards, tables, quotes and buttons
-  tools/              Local assistant login
-```
-
-## Start on an isolated Linux test host
-
-Install Node.js 24 and FFmpeg. Use a separate test bot and an account you control for the playback assistant. Do not copy either production session.
+> [!IMPORTANT]
+> Start in a private test group and use dedicated credentials. The bot token handles commands; it does not replace the assistant account.
 
 ```sh
+git clone https://github.com/venombolteop/Vynox.git
+cd Vynox
 npm ci
 npm test
 npm run smoke:native
-cp .env.example .env
+cp -n .env.example .env
 chmod 600 .env
-# Edit .env locally before the next steps.
-npm run assistant:login
-npm start
 ```
 
-Fill in the Telegram application API ID/hash and the Next bot token. For testing, add the separate test bot only to your test chats. Add the test bot and test assistant to the test group **before** login so the account can resolve the group. Start a Voice Chat manually and allow the assistant to speak. Do not paste login codes, credentials or session files into chat.
+**Then:**
 
-For the first check, point `VM_TEST_AUDIO` at a local audio file and try `/play sample`. For search/playlists/lyrics, configure the existing Venom media API URL and optional key. If only testing local media, clear the API URL. See [the live verification checklist](docs/voice-test.md).
+1. ✏️ Edit `.env` on the host. Set `VM_API_ID`, `VM_API_HASH` and `VM_BOT_TOKEN`. Point `VM_TEST_AUDIO` at an absolute path to a local audio file. Clear `VM_MEDIA_URL` if you are testing without the media service.
+2. 👥 Add the bot and the assistant to your private test group. Start a Voice Chat manually and make sure the assistant can speak.
+3. 🔑 Authorize the assistant in your local terminal, then start the bot:
 
-All supported groups where the bot is a member can use commands. `/start`, `/help`, `/ping` and `/status` also work in DMs. Telegram Voice Chat playback still requires the assistant to be a group member. Queue state is in memory; play mode uses local SQLite. This is not a drop-in production replacement. See the [migration coverage list](docs/coverage.md). No production rollout is performed by this repo.
+   ```sh
+   npm run assistant:login
+   npm start
+   ```
 
-## Owner-only updates
+4. ✅ Send `/ping` in Telegram, then `/play sample` in the test group. Join the call from another account to confirm the audio is audible. Read the [live test checklist](docs/voice-test.md) before deploying over an existing service.
 
-On the isolated systemd deployment, the owner can run `/update` and `/updatestatus` in DM or an allowed test group. Install the [Next-only systemd updater](docs/update.md) once. The bot has no sudo or Git credentials, refuses updates during playback, and never restarts original VenomMusic. Enable the optional automatic checker to update only while idle.
+<details>
+<summary><b>🔐 Optional: assistant mtcute string session</b></summary>
 
-## Premium emoji catalogue
+<br>
 
-Point `VM_SMART_EMOJI_FILE` at the same JSON format used by PampaRobot, e.g. `{"🎧":{"ids":["5170245200409644210"]}}`. Reuse a local copy readable by the Next bot user; do not commit the catalogue or put it into an image. The Next systemd service uses `ProtectHome=yes`, so use a Next-owned location outside `/home`, e.g. `/var/lib/venommusic-next/smart_emoji_db.json`. If unspecified, the bot also checks for a local `smart_emoji_db.json` in its working directory.
+By default, `npm run assistant:login` authorizes the assistant into `assistant.session` under the state directory. To use an existing **mtcute string session** instead:
 
-Titles, table fields and buttons prefer matching catalogue icons, then a nearby icon, then an optional manual ID or catalogue fallback. If the catalogue is absent or Telegram rejects a custom emoji, the bot can still send its cards with standard emoji. Telegram permissions and rendering still need a live check.
+1. Export a session for a dedicated user account you control with [mtcute's local session export](https://mtcute.dev/guide/topics/storage#session-strings). Don't use a bot token, a Pyrogram/Telethon string, or your personal account.
+2. Save the single-line string to a regular file outside the checkout. Make the file readable only by the service user (`chmod 600` and appropriate ownership). Keep the file and its contents out of Git, logs, and chat.
+3. Set `VM_ASSISTANT_SESSION_FILE=/absolute/path/to/assistant-string.txt` in the deployment environment. In Docker, mount the file read-only and use its container path. Start Vynox directly; skip `npm run assistant:login`.
+4. Check `/ping` for assistant readiness, then try playback in a private test group.
 
-## Startup logger and troubleshooting
+Project companion: [@stringapp](https://t.me/stringapp) lists an mtcute generator. Use the local export above to keep your login credentials on your own device.
 
-Set `VM_LOGGER_CHAT_ID` to the **same existing negative logger ID**, or leave it unset and reuse your existing `LOGGER_ID` variable in Next's config. The startup card reports the bot and assistant separately. An assistant login failure no longer blocks help or status. Give the Next bot access to that logger; if it cannot resolve a private logger yet, send one ordinary message in that chat so the bot learns its peer.
+The bot token still authorizes the bot separately. In string mode, the assistant imports into memory; it never replaces the existing `assistant.session`. If the configured string is invalid or revoked, the assistant stays offline rather than silently connecting as another account. Unset the option and restart to return to the existing SQLite session.
 
-For playback, the native engine runs in a supervised Node child. Its exit or timeout fails only that playback attempt. Use `/ping` to distinguish bot uptime from assistant readiness. If the previous build is unresponsive, see [manual Next-only recovery](docs/update.md#recover-when-the-bot-cannot-answer).
+> [!CAUTION]
+> A string is an account credential: never enter OTPs, 2FA passwords, or session strings into a Telegram bot.
+
+</details>
+
+<details>
+<summary><b>⚙️ Configuration: environment variables and what they control</b></summary>
+
+<br>
+
+See [`.env.example`](.env.example) for the full template. Keep tokens, login codes, sessions, media keys and SQLite state off Git and out of chat.
+
+| Setting | When to use it |
+| --- | --- |
+| `VM_API_ID`, `VM_API_HASH`, `VM_BOT_TOKEN` | Required for the Vynox bot and assistant setup. |
+| `VM_ASSISTANT_SESSION_FILE` | Optional absolute path to a private mtcute string-session file. Leave unset to use the default SQLite assistant login. |
+| `VM_MEDIA_MODE` | `auto` (configured API first, installed yt-dlp on outages or when no API is configured), `api` (API only), or `local` (yt-dlp first). See [standalone YouTube setup](docs/local-youtube.md). |
+| `VM_MEDIA_URL`, `VM_MEDIA_KEY` | Optional [Venom media API](https://github.com/venombolteop/venom-media-api) for search, playback, playlists and lyrics. HTTP is loopback-only; other hosts require HTTPS. |
+| `VM_STATE_DIR` | Persistent state directory. Standalone YouTube tools, quality settings and optional credentials live in its private `youtube/` subdirectory. |
+| `VM_TEST_AUDIO`, `VM_FFMPEG` | Local smoke-test file and FFmpeg executable path. |
+| `VM_MAX_ACTIVE_GROUPS` | Simultaneous Voice Chat sessions, default `4`. `0` removes the configurable cap. |
+| `VM_IDLE_LEAVE_SECONDS` | Keep the Voice Chat session available after the queue empties, default `60`. Range: `0`–`600` seconds; `0` leaves immediately. |
+| `VM_LOG_LEVEL` | Level for structured host diagnostics: `debug`, `info` (default), `warn`, or `error`. Use `debug` to see successful native-worker handshake checks. |
+| `VM_NTGCALLS_LOG` | Native worker verbosity: `DEBUG`, `INFO`, `WARNING`, `ERROR` (default), or `SILENT`. Native stderr is redacted in host logs; use both log levels to enable native debug output. |
+| `VM_SMART_EMOJI_FILE`, `VM_CLEAN_COMMANDS` | Local PampaRobot-format emoji catalogue; set cleanup to `0` to keep every command message. |
+| `VM_LOGGER_CHAT_ID` (or `LOGGER_ID`), `VM_START_LOGGER` | Explicit logger group/channel; set the second variable to `0` to turn off DM start logging. |
+| `VM_OWNER_PROFILE`, `VM_SUPPORT_CHANNEL`, `VM_SUPPORT_GROUP` | Override the public Telegram links on `/start`. |
+| `VM_OWNER_ID`, `VM_ENABLE_UPDATES`, `VM_AUTO_UPDATE` | Owner identity and opt-in systemd updates. The systemd backend must be installed first. |
+
+</details>
+
+---
+
+## 🎵 Music commands
+
+Start with `/help`, or open an exact guide such as `/help seek`. The bot works across supported groups it has joined; there is no chat-ID allowlist.
+
+- 💬 In **DMs**, `/search`, `/play <query>` and `/playlist` are previews and never change a group call.
+- 📢 In **broadcast channels**, supported help, status and search/playlist previews are read-only and require the bot to receive and post messages there.
+
+| I want to… | Command |
+| --- | --- |
+| ▶️ Play a song | `/play <title or YouTube link>`; reply with `/play` to accessible Telegram audio or a voice note (up to 64 MiB / 12 minutes). |
+| 🔍 Pick a search result | `/search <title>`, then tap a numbered choice. |
+| 📃 Add a YouTube playlist | `/playlist <link>` queues up to 15 playable tracks from the first page. |
+| 🎬 Play a short video | `/vplay <title or YouTube link>`; up to 3 minutes at up to 1080p, 15 fps. Lower resolutions are accepted without upscaling. |
+| 👀 See what's playing | `/now` or `/np`; `/queue` or `/q`. |
+| 🎛️ Control the current track | `/pause`, `/resume` (`/unpause`), `/skip` (`/next`), `/seek 0:45`, `/end`. These controls are for the requester or eligible admins. |
+| 🔁 Manage the queue | `/loop track`, `/loop queue`, `/loop off`, `/shuffle`, `/remove <position>`, `/clearqueue`. Manual Skip advances even when loop is on. |
+| 🗳️ Vote to skip | `/voteskip`; three distinct verified members can skip the current track. |
+| 🔌 Resume an interrupted track | `/reconnect`; Vynox retains the interrupted track and its position in memory rather than repeatedly rejoining. |
+| 📝 Lyrics, permissions | `/lyrics` (`/lyricsget`), `/settings`, `/playmode open` or `/playmode admins`. |
+
+### 🌐 Sources
+
+YouTube playback uses either the configured media API or local yt-dlp; eligible Telegram audio is read from the original chat.
+
+Spotify, Apple Music, SoundCloud, JioSaavn and legacy Resso single-track links are resolved to **YouTube match choices**, not direct streams. The requester picks a match. Live broadcasts, private media and external catalogue playlists are not supported. Local mode supports public YouTube playlists; lyrics still need the media API.
+
+Catalogue matching uses title, artist and duration where available; covers and remixes rank lower unless requested. Run `npm run setup:youtube:full` for the full local stack. See the [local YouTube guide](docs/local-youtube.md) for prerequisites and component-only setup.
+
+---
+
+## 🎲 Mixtape & Blindbeat
+
+| Feature | How it works |
+| --- | --- |
+| 📼 **Mixtape** | A group admin runs `/mixtape Friday Night` to publish up to 12 distinct public YouTube tracks that actually started in the group in the past 24 hours. Recent history survives restarts. Open `/mixtape <code>` in DM or another group; a verified admin there can play it. Codes expire after seven days. Shared mixes contain no group IDs, requesters or Telegram uploads. |
+| 🎯 **Blindbeat** | An admin starts `/blindbeat Bollywood` in an idle Voice Chat. The assistant plays seven seconds, then members pick one of four answers. The winning reveal offers **Play Full Track** subject to group permissions. A failed or incomplete clip doesn't reveal the answer. Quiz clips never enter the music queue. |
+
+> [!NOTE]
+> Live queues and interrupted tracks are **in memory**. Group play mode, Mixtape history and group-tool settings use local persistent state.
+
+---
+
+## 🛡️ Group tools
+
+Open `/grouphelp` for the full directory, or use `/grouphelp ban` or `/grouphelp sticker` to jump to a topic. Grant required moderation rights to the **Vynox bot**, not to the playback assistant.
+
+| Category | Examples |
+| --- | --- |
+| 🔨 **Moderation** | `/ban`, `/mute`, `/warn`, `/purge`, `/fixgroup`, Undo where supported; `/dban` and `/dmute` moderate a replied user and delete the original message when confirmed. |
+| 🧱 **Protection** | Locks, antiflood, blacklist, force-subscribe, reports and `/setlog`. |
+| 🏘️ **Community** | `/groupsettings`, `/rules`, notes, text/media filters, AFK, karma, FAQ packs, Rewind and goodbye. |
+| 🪪 **Profiles & media** | `/info`, `/chatinfo`, `/adminlist`, `/moment`, anime, Pokédex and SFW art. |
+| 🎨 **Stickers & custom emoji** | `/kang`, `/packkang`, `/emojikang`, `/emojipackkang`, `/convert`, `/reverse`. |
+| 📊 **Diagnostics** | `/stats`, plus the owner-only `/logs file` in a private chat. |
+
+> [!WARNING]
+> **Different commands on purpose:** `/end` ends music and clears the queue. `/stop <keyword>` and `/stopfilter <keyword>` remove a group filter. `/settings` is for music; `/groupsettings` is for group tools.
+
+Vynox does not import the standalone PampaRobot database, permissions, sessions or report destinations. See [migration coverage](docs/coverage.md#pampa-group-tools).
+
+---
+
+## 🎨 Telegram UI
+
+- 🎵 **Now Playing:** the linked title sits inside the table. A dedicated button shows the ten-segment playback bar and elapsed/total time. YouTube cover art is a native spoiler when available. Local audio and voice notes don't get a fabricated YouTube link or thumbnail.
+- 🏷️ **Bot identity:** Welcome, Now Playing and group stats use the signed-in Telegram bot's display name. Other group-tool labels describe their feature, not the original project.
+- 🃏 **Command cards:** small-cap labels, centered italic quotes, tables and rich buttons leave song titles, usernames and links unchanged. Cards edit in place and keep their reply attachment.
+
+  <details>
+  <summary>How reply recovery and command cleanup work</summary>
+
+  If the original message has disappeared, Vynox can use a recent real message in the same chat and topic; it doesn't post a standalone replacement or delete and resend the card. Optional command cleanup only runs in non-forum groups after Telegram confirms the reply to a separate message: the original replied-to message or a recent stable message in the same group. With no safe alternative or no delete permission, the command stays.
+
+  </details>
+
+- 🖼️ **Artwork & emoji:** a 15-second preparation limit for the shared SFW gallery keeps missing images from blocking usable cards. Configure a readable local PampaRobot-format JSON catalogue, for example `{"🎧":{"ids":["5170245200409644210"]}}`. Vynox can also read `smart_emoji_db.json` from its working directory. Use a path outside `/home` for the managed systemd service, such as `/var/lib/venommusic-next/smart_emoji_db.json`. If an icon is unavailable or rejected, the card can use standard emoji.
+- 👋 **Welcome:** `/start` greets the requester and introduces the bot, with Help, Owner, Support and Repo buttons. The Repo button points to the original public Python bot.
+
+---
+
+## 🚢 Deployment & updates
+
+| Your setup | Use this path |
+| --- | --- |
+| 🧪 Throwaway test host | Follow [Quick start](#-quick-start); no systemd updater needed. |
+| 🐳 Docker on Linux (amd64 or arm64) | Use the [Docker setup](#-docker) with a state volume and separate temp media storage. |
+| 🖥️ First managed Vynox deployment | Follow the [one-time Vynox test VPS setup](docs/update.md#one-time-setup-on-the-vynox-test-vps). |
+| 🔄 Existing Vynox service using Ubuntu/NVM | Follow the [standalone migration](docs/update.md#migrate-the-existing-ubuntunvm-vps-once), not the first-deployment instructions. |
+| 🆘 Bot cannot answer | Use [Vynox-only recovery](docs/update.md#recover-when-the-bot-cannot-answer); don't reset the working tree or restart the original bot. |
+
+After setup, the owner can use `/update` and `/updatestatus`. Check the exact running revision in the bot's DM. The updater builds and tests before promoting, waits for Telegram readiness, and rolls back if the new release cannot start. Active, queued or interrupted playback blocks updates. The [optional timer](docs/update.md#enable-automatic-checks) checks `main` and requests an update only when idle. The bot process does not need sudo or a GitHub deploy key.
+
+### 🐳 Docker
+
+The image bundles the same checksum-pinned yt-dlp release as the Linux installer and uses its existing Node 24 runtime for YouTube extraction, so you don't need a second JavaScript runtime. Optional yt-dlp cookie/proxy and player settings remain private under `/state/youtube/`.
+
+**1. Build and authorize the separate test assistant once.** Use the same named state volume for login and the bot so their sessions survive a container replacement.
+
+```sh
+docker build -t venommusic-next:test .
+docker volume create venommusic-next-state
+docker run --rm -it --env-file .env -e VM_STATE_DIR=/state \
+  --mount source=venommusic-next-state,target=/state \
+  venommusic-next:test node dist/tools/login.js
+```
+
+**2. Start the bot with an explicit temp mount.** `TMPDIR` is `/tmp/venommusic-media` in this image. Use a volume for disk-backed storage or a size-limited tmpfs when the host has enough RAM; don't omit the mount if you want downloads kept off the container layer.
+
+```sh
+docker run -d --name venommusic-next --init --restart unless-stopped \
+  --env-file .env -e VM_STATE_DIR=/state -e TMPDIR=/tmp/venommusic-media \
+  --mount source=venommusic-next-state,target=/state \
+  --tmpfs /tmp/venommusic-media:rw,nosuid,nodev,mode=0700,uid=1000,gid=1000,size=2g \
+  venommusic-next:test
+```
+
+<details>
+<summary><b>Docker notes: disk-backed temp, health check, permissions</b></summary>
+
+<br>
+
+- For disk-backed temp storage, replace the `--tmpfs` line with `--mount source=venommusic-next-media,target=/tmp/venommusic-media` and monitor free space. Media is cleaned up when released; after an unclean shutdown check for stale files in that temp volume before reusing it. Do not remove state.
+- The image runs as the unprivileged `node` user (UID/GID 1000); any bind mount must allow that user access.
+- `docker inspect --format '{{.State.Health.Status}}' venommusic-next` reports whether the initialized bot is still writing its private readiness heartbeat. The health check runs locally and does not contact Telegram. It is not an assistant login or playback check: use `/ping` and a test Voice Chat for that.
+- The managed systemd updater is not a Docker dependency.
+
+</details>
+
+---
+
+## 🩺 Logging & troubleshooting
+
+| If you need to… | Do this |
+| --- | --- |
+| Check bot vs. assistant readiness | Use `/ping`. The bot owner can use `/status` in DM for detailed host checks. The startup card reports both identities separately; bot commands can still work if the playback assistant is offline. |
+| Enable playback logging | Use `/logger enable`, `/logger disable`, or the buttons on `/logger`. It defaults to off and requires the configured verified private logger with no public username or linked discussion. Reports cover `/play` and `/vplay` source failures, startup and queue outcomes only, including a track picked from their search results. Playback controls and automatic track changes do not post to the logger. Reports include verified source group name/ID, public track metadata, outcomes and timing, not private requesters, invite links or message contents. |
+| Manage startup, DM start or group report logs | The service startup diagnostic uses the configured destination. The separate DM start logger records each `/start` and basic Telegram profile fields only in a verified private logger. If Telegram exposes a separately set **public** profile photo or video, it may be sent as a spoiler. Set `VM_START_LOGGER=0` to disable DM start logging. Group reports use their own `/setlog`. |
+| Investigate an update or playback failure | In the owner's DM, use `/updatestatus` or `/logs file`. Match its playback reference and timing to the service logs. The updater's Telegram readiness marker is more specific than systemd "active." |
+| Investigate a native worker startup failure | Use `journalctl -u venommusic-next.service -n 100 --no-pager` or `docker logs --tail 100 venommusic-next`. Look for `"scope":"ntgcalls"`: an enum mismatch or missing handshake rejects that worker before playback. Use the pinned dependencies and run `npm run smoke:native` under the same Node 24 runtime. |
+
+Logger event cards use Telegram-native date/time when supported. Plain-text Telegram cards and exports use **IST**; JSON host diagnostics use UTC ISO timestamps. Do not post raw system journals, credentials, or state files in a public chat.
+
+---
+
+## 🧠 Architecture
+
+```mermaid
+flowchart LR
+    A["💬 Telegram commands"] --> B["🤖 mtcute bot"]
+    B --> C["📋 Per-group queue"]
+    S["🌐 API / yt-dlp / Telegram audio"] --> F["🎞️ FFprobe + FFmpeg"]
+    C --> F
+    F --> W["⚙️ NTgCalls worker"]
+    W --> V["🎙️ Assistant account → Voice Chat"]
+```
+
+**Voice session lifecycle.** The mtcute bot receives commands; the separate assistant account joins the group's existing Telegram Voice Chat. Each active group has its own queue and isolated NTgCalls worker. The worker verifies its native enum contract before the parent sends an operation. Queue advance, loop, and seek swap streams inside the same healthy Voice Chat session. The worker and session are released on `/end`, departure, shutdown, fatal failure, or an empty queue reaching the idle timeout. Late stream-end events from an old track cannot advance the current one.
+
+**Media pipeline.** A YouTube request resolves through the configured API or local yt-dlp route. Telegram audio is read from the accessible original message. Playback downloads a bounded source file and probes it with FFprobe before starting FFmpeg. PCM streams to the worker; short video is fed over a FIFO on Linux rather than written as raw frames to disk. Seeking reopens FFmpeg on the retained source instead of downloading it again while it remains available. Download limits, preview duration, and source access checks still apply.
+
+### 🗺️ Project map
+
+| Path | Responsibility |
+| --- | --- |
+| [`src/bot/`](src/bot), [`src/config/`](src/config) | Telegram handlers, startup, reply routing and configuration. |
+| [`src/modules/`](src/modules) | Music, lyrics, Mixtape, Blindbeat, settings, logging, updates and PampaRobot modules. |
+| [`src/playback/`](src/playback), [`src/voice/`](src/voice) | Per-group player state and a supervised native Voice Chat worker. |
+| [`src/media/`](src/media), [`src/ui/`](src/ui) | Media providers, bounded preparation and Telegram cards. |
+| [`deploy/`](deploy), [`test/`](test) | Vynox-only systemd deployment and automated checks. |
+
+### 🧪 Development
+
+| Command | What it does |
+| --- | --- |
+| `npm run check` | Type-checks the project. |
+| `npm test` | Builds and runs the suite. |
+| `npm run smoke:native` | Exercises the native addon without connecting to Telegram. |
+
+Use the [Voice Chat acceptance checks](docs/voice-test.md) for live audio, mobile card rendering and permissions.
+
+---
+
+## 🙏 Credits
+
+See [PampaRobot attribution](docs/third-party/PampaRobot-NOTICE) and [its included license](docs/third-party/PampaRobot-LICENSE).
+
+<p align="center">
+  <a href="https://t.me/TomatoFist">📣 Support channel</a> ·
+  <a href="https://t.me/venom_chatting">💬 Support group</a> ·
+  <a href="https://github.com/venombolteop/VenomMusic">🕰️ Original Python bot</a>
+</p>
+
+<p align="center"><sub>Made with 🍅 by <a href="https://github.com/venombolteop">Venom</a> · TomatoFist</sub></p>

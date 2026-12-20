@@ -1,14 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
+import { readTelegram } from '../diagnostics/telegram-read.js';
 import { randomBytes } from 'node:crypto';
 import type { Chat, ChatMember, TelegramClient, User } from '@mtcute/node';
+import { mayReplaceEdit } from '../ui/anchored-card.js';
 import { profileMention } from '../ui/cards.js';
 import type { View } from '../ui/cards.js';
 import type { GroupState } from '../community/group-state.js';
-import { createLogger } from '../../../logger.js';
-
-const log = createLogger('pampa-moderation');
 
 export const MOD_UNDO_PREFIX = 'pampa:modundo:';
 const TTL_MS = 5 * 60_000;
@@ -56,16 +55,11 @@ export async function publishUndoResult(result: UndoResult, callbacks: {
   edit: (view: View) => Promise<unknown>;
   reply: (view: View) => Promise<unknown>;
 }): Promise<void> {
-  const acknowledgment = callbacks.answer(result.text).catch(error => {
-    log.debug('Moderation undo callback acknowledgment failed', error);
-  });
+  const acknowledgment = callbacks.answer(result.text).catch(() => undefined);
   try {
     if (!result.view) return;
     try { await callbacks.edit(result.view); }
-    catch (error) {
-      log.debug('Moderation undo edit failed; replying instead', error);
-      await callbacks.reply(result.view);
-    }
+    catch (error) { if (mayReplaceEdit(error)) await callbacks.reply(result.view); else throw error; }
   } finally {
     await acknowledgment;
   }
@@ -76,11 +70,11 @@ const allowed = (member: ChatMember | null) => member?.status === 'creator' ||
 const keyFor = (chatId: number, targetId: number) => `${chatId}:${targetId}`;
 
 async function readTarget(tg: Client, chat: Chat, target: User, kind: UndoAction['kind']): Promise<ChatMember | null> {
-  const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: target });
+  const member = await readTelegram('role', () => tg.getChatMember({ chatId: chat.inputPeer, userId: target }));
   if (kind !== 'ban' || (member && member.status !== 'left') || !tg.getChatMembers) return member;
   // A banned peer may be absent from an ordinary participant read. Consult
   // only one bounded page of Telegram's explicit removed-user list.
-  const banned = await tg.getChatMembers(chat.inputPeer, { type: 'banned', limit: 40 });
+  const banned = await readTelegram('role', () => tg.getChatMembers!(chat.inputPeer, { type: 'banned', limit: 40 }));
   const exact = banned.slice(0, 40).filter(({ raw }) => raw._ === 'channelParticipantBanned' &&
     raw.peer._ === 'peerUser' && raw.peer.userId === target.id);
   return exact.length === 1 ? exact[0]! : null;
@@ -177,9 +171,8 @@ export class ModerationUndo {
       const value = fingerprint(member, kind, target.id, botId, this.now());
       return value ? this.attach(chat.id, target, { kind, fingerprint: value }, view) :
         unavailable('Telegram returned a different kind of restriction.');
-    } catch (error) {
+    } catch {
       // A successful action should still be reported even if verification is unavailable.
-      log.warn('New moderation restriction could not be verified', error);
       return unavailable('Telegram could not verify the new restriction.');
     }
   }
@@ -210,12 +203,12 @@ export class ModerationUndo {
     if (!release) return notice('Another moderation action is in progress.');
     try {
       const chatId = chat.inputPeer;
-      if (!allowed(await tg.getChatMember({ chatId, userId: actor }))) {
+      if (!allowed(await readTelegram('role', () => tg.getChatMember({ chatId, userId: actor })))) {
         return notice('You need the Telegram permission to restrict members.');
       }
       const action = entry.action;
-      if (action.kind !== 'warn' && !allowed(await tg.getChatMember({ chatId, userId: 'me' }))) {
-        return notice('PampaRobot needs permission to restrict members.');
+      if (action.kind !== 'warn' && !allowed(await readTelegram('role', () => tg.getChatMember({ chatId, userId: 'me' })))) {
+        return notice('The bot needs permission to restrict members.');
       }
       const member = await readTarget(tg, chat, entry.target, action.kind);
       if (this.entries.get(token) !== entry || entry.expiresAt <= this.now()) {
@@ -245,8 +238,7 @@ export class ModerationUndo {
       }
       await tg.unrestrictChatMember(params);
       return success(entry, actor);
-    } catch (error) {
-      log.warn('Moderation undo failed', error);
+    } catch {
       this.drop(token);
       return notice(UNCONFIRMED);
     } finally {

@@ -17,14 +17,14 @@ test('every registered music command has syntax, role, context, real examples an
     assert.ok(entry.permissions && entry.where, name);
     assert.ok(entry.examples.some(([line, purpose]) => line.startsWith('/') && purpose.length > 12), name);
     assert.ok(entry.notes.length > 0, name);
-    const rich = helpForInput({}, {...ctx,owner:true}, name, token);
+    const rich = helpForInput({}, {...ctx,owner:true,privateStatus:true,inGroup:false}, name, token);
     assert.equal((rich.match(/<aside><i>/g) ?? []).length, 3, name);
     assert.equal((rich.match(/<table bordered striped compact>/g) ?? []).length, 3, name);
     assert.match(rich, /Permissions/);
     assert.match(rich, /Back to Topic/);
     assert.match(rich, /<code>/);
   }
-  assert.match(helpForInput({},ctx,'seek',token), /&lt;seconds or m:ss&gt;/);
+  assert.match(helpForInput({},ctx,'seek',token), /&lt;seconds, m:ss or h:mm:ss&gt;/);
   assert.match(helpForInput({},ctx,'end',token), /does not end the group/);
   assert.equal(requestedDetail('/np',false),'cmd_now');
   assert.equal(requestedDetail('endmusic',false),'cmd_end');

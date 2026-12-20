@@ -95,11 +95,11 @@ test('poster renderer produces actual square PNGs for Roman Hindi and Devanagari
 
 
 test('the five named palettes produce distinct posters and use an @username watermark', async () => {
-  assert.equal(momentWatermark(), '@PampaRobot');
+  assert.equal(momentWatermark(), 'Moment');
   assert.equal(momentWatermark('PampaRobot'), '@PampaRobot');
   assert.equal(momentWatermark('@PampaRobot'), '@PampaRobot');
   assert.equal(momentWatermark('OtherTestBot'), '@OtherTestBot');
-  assert.equal(momentWatermark('bad/username'), '@PampaRobot');
+  assert.equal(momentWatermark('bad/username'), 'Moment');
   const samples = await Promise.all(Object.keys(momentThemes).map(async theme => {
     const photo = await renderMomentPoster('Same quote for every color.', theme, 'PampaRobot');
     assert.equal(photo.readUInt32BE(16), 1080);

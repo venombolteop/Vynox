@@ -6,13 +6,20 @@
   "engines": {
     "node": ">=24 <25"
   },
+  "allowScripts": {
+    "better-sqlite3@12.11.1": true
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "doctor": "node --env-file-if-exists=.env dist/tools/doctor.js",
     "check": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --test test/*.test.mjs test/pampa/*.test.mjs",
+    "test": "npm run build && node --test --test-reporter=spec --test-reporter=./scripts/test-artifact-reporter.mjs --test-reporter-destination=stdout --test-reporter-destination=stderr test/*.test.mjs test/pampa/*.test.mjs",
     "start": "node --env-file-if-exists=.env dist/bot/index.js",
     "assistant:login": "node --env-file-if-exists=.env dist/tools/login.js",
-    "smoke:native": "node scripts/smoke-native.mjs"
+    "smoke:native": "node scripts/smoke-native.mjs",
+    "setup:youtube": "bash scripts/setup-youtube.sh",
+    "setup:youtube:wpc": "bash scripts/setup-youtube-wpc.sh",
+    "setup:youtube:full": "bash scripts/setup-youtube-full.sh"
   },
   "dependencies": {
     "@fontsource/noto-sans": "5.3.1",

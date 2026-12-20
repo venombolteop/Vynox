@@ -227,7 +227,9 @@ export async function transcodeSticker(bytes: Buffer, kind: StickerMediaKind, op
         if (Date.now() >= deadline) break;
         const data = await output(await ffmpeg(filename, ['-vf', square + `,fps=${fps},format=yuva420p`, '-t', String(DURATION),
           '-c:v', 'libvpx-vp9', '-pix_fmt', 'yuva420p', '-b:v', bitrate, '-crf', String(crf), '-deadline', 'realtime',
-          '-cpu-used', '5', '-row-mt', '1', '-auto-alt-ref', '0']), stickerByteLimit(true, customEmoji));
+          // Older FFmpeg/libvpx can drop buffered tail frames at the -t cutoff,
+          // making a shortened encode look like it met the byte budget.
+          '-cpu-used', '5', '-row-mt', '1', '-auto-alt-ref', '0', '-lag-in-frames', '0']), stickerByteLimit(true, customEmoji));
         if (data) return { data, filename, kind: 'videoSticker', mime: 'video/webm', width: side, height: side };
       }
       if (customEmoji) throw new StickerTranscodeError('The video could not fit Telegram’s 64 KiB custom emoji limit. Try a simpler clip.');

@@ -130,7 +130,7 @@ export function chatProfileView(chat: Chat, full?: FullChat | null, options: Opt
   const about = clean(detail?.bio, 320);
   if (about) rows.push(['Description', about]);
   return {
-    title: clean(chat.title, 100) || 'Telegram chat', titleLevel: 3,
+    title: clean(chat.title, 100) || 'Telegram chat', titleIsData: true, titleLevel: 3,
     iconEmoji: chat.chatType === 'channel' ? '📢' : '👥', quote: 'Telegram chat profile',
     columns: ['DETAIL', 'VALUE'], rows,
     detailSections: [

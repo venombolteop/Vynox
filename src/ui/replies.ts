@@ -1,14 +1,15 @@
+import { linkedTrack, type TrackLabel } from './track-link.js';
 import type { PlayView } from '../playback/rooms.js';
 import type { EmojiPalette, Icon } from './emoji.js';
 import { escape, quote, table, title } from './layout.js';
 
-type Field = readonly [string, string, Icon?];
+type Field = readonly [string, string | TrackLabel, Icon?];
 export const timeLabel = (seconds: number) => {
   const n = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
   return Math.floor(n / 60) + ':' + String(n % 60).padStart(2, '0');
 };
-const asMarkup = (rows: readonly Field[]) => rows.map(([label, value, icon]) => [label, escape(value), icon] as const);
-const note = (value?: string) => value ? '<p>' + escape(value) + '</p>' : '';
+const asMarkup = (rows: readonly Field[]) => rows.map(([label, value, icon]) => [label, typeof value === 'string' ? escape(value) : linkedTrack(value), icon] as const);
+const note = (value?: string) => value ? '<aside><i>' + escape(value) + '</i></aside>' : '';
 export function runtimeReply(ids: EmojiPalette, heading: string, context: string, symbol: Icon,
   rows: readonly Field[], next?: string) {
   return title(heading, ids, symbol) + quote(context, ids) +
@@ -20,7 +21,7 @@ export function botHealth(ids: EmojiPalette, assistant: boolean, uptime: number,
     ['Telegram', 'Connected via MTProto', 'OK'],
     ['Assistant', assistant ? 'Online' : 'Offline', assistant ? 'OK' : 'WARN'],
     ['Uptime', timeLabel(uptime), 'CLOCK'],
-  ], assistant ? undefined : 'Playback needs the assistant. See /status.');
+  ], assistant ? undefined : 'Playback needs the playback assistant.');
 }
 
 export function requestMode(ids: EmojiPalette, mode: 'admins' | 'open', changed: boolean) {
@@ -51,7 +52,7 @@ export function actionReceipt(ids: EmojiPalette, action: PlayerAction, view: Pla
   const state = view.current ? view.paused ? 'Paused' : 'Playing' : view.interrupted ? 'Interrupted' : 'Idle';
   const rows: Field[] = [];
   if (active) {
-    rows.push(['Track', active.title, 'MUSIC']);
+    rows.push(['Track', active, 'MUSIC']);
     if (action === 'pause' || action === 'resume' || action === 'seek' || action === 'reconnect')
       rows.push(['Position', timeLabel(view.elapsed), 'CLOCK']);
   }
@@ -64,7 +65,7 @@ export function actionReceipt(ids: EmojiPalette, action: PlayerAction, view: Pla
       state === 'Interrupted' ? 'Use /reconnect to retry, or /skip to move on.' : undefined);
 }
 
-export function voteReceipt(ids: EmojiPalette, track: string, count: number, skipped: boolean) {
+export function voteReceipt(ids: EmojiPalette, track: string | TrackLabel, count: number, skipped: boolean) {
   return runtimeReply(ids, skipped ? 'Skip vote passed' : 'Skip vote recorded', 'Music · Group vote', 'VOTES',
     [['Track', track, 'MUSIC'], ['Unique votes', count + ' / 3', 'VOTES']],
     skipped ? 'The player moved past this track.' : 'Each member can vote once per track.');

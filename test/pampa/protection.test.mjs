@@ -702,3 +702,23 @@ test('an unconfirmed report send is not retried or displayed as success', async 
     assert.doesNotMatch(renderView(outcome).content, /Sensitive RPC details|Private reason/);
   });
 });
+
+test('slow Telegram membership reads do not stall group command dispatch or delete messages', async t => {
+  await withState(async state => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    state.setSetting(chat.id, 'fsub.channel', 'joinhere');
+    for (const hangInChannel of [false, true]) {
+      const hanging = new Promise(() => {});
+      let didCheckChannel = false;
+      const tg = { getChatMember({ chatId }) {
+        if (chatId === 'joinhere') { didCheckChannel = true; return hanging; }
+        return hangInChannel ? Promise.resolve(regularMember) : hanging;
+      } };
+      const result = guardSubscription({ tg, state, chat, message: fakeMessage({ text: '/play sample' }) });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(didCheckChannel, hangInChannel);
+      t.mock.timers.tick(2000);
+      assert.deepEqual(await result, {});
+    }
+  });
+});

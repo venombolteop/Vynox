@@ -12,6 +12,8 @@ export function chatConfig(env: Env) {
   }
   return {
     max,
+    logDmStarts: env.VM_START_LOGGER?.trim() !== '0',
+    cleanCommands: env.VM_CLEAN_COMMANDS?.trim() !== '0',
     // An explicitly set invalid override must not silently send to a different room.
     loggerId: numericChatId(env.VM_LOGGER_CHAT_ID?.trim() ? env.VM_LOGGER_CHAT_ID : env.LOGGER_ID),
   };
@@ -28,4 +30,9 @@ export function commandContext(chat: ChatKind, sender: Sender | undefined) {
   if (sender?.type !== 'user' || sender.isBot || sender.isDeleted || !Number.isSafeInteger(sender.id) || sender.id <= 0) return;
   if (chat.type === 'user' && chat.id === sender.id) return 'dm' as const;
   if (isMusicGroup(chat)) return 'group' as const;
+}
+
+/** Detailed host status never belongs in a shared conversation, even when the owner asks there. */
+export function mayReadPrivateStatus(chat: ChatKind, sender: Sender | undefined, ownerId: number | undefined) {
+  return ownerId !== undefined && sender?.id === ownerId && commandContext(chat, sender) === 'dm';
 }

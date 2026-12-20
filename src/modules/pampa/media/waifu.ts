@@ -4,9 +4,7 @@
 import { boundedJson } from '../../../media/json-response.js';
 import type { View } from '../ui/cards.js';
 import { escapeHtml } from '../ui/cards.js';
-import { createLogger } from '../../../logger.js';
-
-const log = createLogger('pampa-art');
+import { IMAGE_WAIT_MS } from '../ui/image-deadline.js';
 
 export const waifuCommands = ['waifu', 'neko', 'husbando', 'kitsune'] as const;
 export type WaifuCommand = typeof waifuCommands[number];
@@ -224,13 +222,13 @@ export class WaifuImArt {
     this.retryAfter = Date.now() + 60_000;
     this.loading = (async () => {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 8_000);
+      const timer = setTimeout(() => controller.abort(), IMAGE_WAIT_MS);
       timer.unref?.();
       try {
         const response = await this.fetchImpl(waifuImGallery, {
           headers: {
             accept: 'application/json',
-            'user-agent': 'PampaRobot/0.1 (SFW image drop)',
+            'user-agent': 'VenomMusic-Next/0.1 (SFW image drop)',
           },
           signal: controller.signal,
         });
@@ -239,9 +237,8 @@ export class WaifuImArt {
           this.images = images;
           this.fetchedAt = Date.now();
         }
-      } catch (error) {
+      } catch {
         // Keep cached API art, if any. With an empty cache the card is text-only.
-        log.warn('SFW gallery refresh failed', error);
       } finally {
         clearTimeout(timer);
         this.loading = undefined;
@@ -263,7 +260,7 @@ export async function withApiArt(view: View, gallery: Pick<WaifuImArt, 'ensure' 
   decorate = true): Promise<View> {
   let img = view.img;
   if (img === undefined && decorate) {
-    await gallery.ensure().catch(error => log.debug('Waifu gallery ensure failed', error));
+    await gallery.ensure().catch(() => undefined);
     img = gallery.pick()?.url;
   }
   if (!img) return view;
@@ -343,7 +340,7 @@ export async function fetchWaifu(type: WaifuCommand, fetchImpl: Fetcher = fetch,
       const response = await fetchImpl(endpoint, {
         headers: {
           accept: 'application/json',
-          'user-agent': 'PampaRobot/0.1 (SFW image drop)',
+          'user-agent': 'VenomMusic-Next/0.1 (SFW image drop)',
         },
         signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
       });
@@ -354,9 +351,8 @@ export async function fetchWaifu(type: WaifuCommand, fetchImpl: Fetcher = fetch,
           ? parseWaifuIm(payload)
           : parseWaifu(payload);
       if (parsed) return parsed;
-    } catch (error) {
+    } catch {
       // Try the next endpoint; a dead provider must not break the card.
-      log.debug('Waifu provider endpoint failed', error);
     } finally {
       clearTimeout(timer);
     }

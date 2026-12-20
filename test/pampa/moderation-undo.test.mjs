@@ -13,7 +13,7 @@ const chat = { id: -1001001, chatType: 'supergroup', inputPeer: 'group' };
 const actor = { type: 'user', id: 42, displayName: 'First Admin' };
 const secondAdmin = { type: 'user', id: 43, displayName: 'Second <Admin>' };
 const target = { type: 'user', id: 51, displayName: 'Test Member' };
-const input = { sender: actor, replyToMessage: { id: 90, origin: 'same_chat' } };
+const input = { id: 91, sender: actor, replyToMessage: { id: 90, origin: 'same_chat' } };
 const admin = { status: 'admin', permissions: { banUsers: true } };
 const regular = { status: 'member' };
 
@@ -78,6 +78,26 @@ test('moderation cards bind to the exact group and sent message; only a currentl
   assert.deepEqual(calls, ['ban', 'unban']);
 });
 
+test('Undo reverses /dban and /dmute restrictions, not message deletion', async (t) => {
+  for (const [command, action, reversal] of [['dban', 'ban', 'unban'], ['dmute', 'mute', 'unmute']]) {
+    const x = setup(t);
+    const bothPermissions = { status: 'admin', permissions: { banUsers: true, deleteMessages: true } };
+    x.perms.set(actor.id, bothPermissions);
+    x.perms.set('me', bothPermissions);
+    x.tg.deleteMessagesById = async (peer, ids) => {
+      assert.equal(peer, chat.inputPeer);
+      assert.deepEqual(ids, [90]);
+      x.calls.push('delete');
+    };
+    const callback = await x.card(command);
+    const result = await x.pressResult(callback);
+    assert.match(result.text, /undone/i);
+    assert.deepEqual(result.view.rows.find(([key]) => key === 'Replied message'),
+      ['Replied message', 'Deleted · Undo cannot restore it']);
+    assert.deepEqual(x.calls, [action, 'delete', reversal]);
+  }
+});
+
 test('native undo only reverses a matching bot restriction and never adopts a changed punishment', async (t) => {
   for (const replace of [
     (x) => x.setRestriction('restricted', { ...muteRights, untilDate: 0 }, { kickedBy: 5000 }),
@@ -138,7 +158,7 @@ test('expired buttons, lost bot rights and uncertain RPCs do not repeat mutation
   advance(-300_001);
   const current = await card('mute');
   perms.set('me', regular);
-  assert.match(await press(current), /PampaRobot needs permission/);
+  assert.match(await press(current), /The bot needs permission/);
   perms.set('me', admin);
   tg.unrestrictChatMember = async () => { calls.push('unknown'); throw new Error('timeout'); };
   assert.match(await press(current), /could not be confirmed/);
@@ -270,7 +290,7 @@ test('the undo outcome edits in place, sends a reply only if the edit fails, and
     const recorded = [];
     const output = {
       answer: async (text) => { recorded.push(['answer', text]); },
-      edit: async (view) => { recorded.push(['edit', view.title]); if (reject) throw new Error('edit refused'); },
+      edit: async (view) => { recorded.push(['edit', view.title]); if (reject) throw Object.assign(new Error('edit refused'), { text: 'MESSAGE_ID_INVALID' }); },
       reply: async (view) => { recorded.push(['reply', view.title]); },
     };
     await publishUndoResult(await x.pressResult(callback, { type: 'user', id: 555 }), output);
@@ -292,4 +312,13 @@ test('moderation layout includes safe clickable mentions and a premium Undo icon
   assert.match(withPremium, /type="callback_data" style="success"[^>]*><tg-emoji emoji-id="5812345678901234567">↩️<\/tg-emoji> Undo/);
   const withoutPremium = renderView(view, {}).content;
   assert.match(withoutPremium, />↩️ Undo<\/tg-button>/);
+});
+
+test('ambiguous edit rejection does not publish a duplicate moderation receipt', async () => {
+  let replies = 0;
+  await assert.rejects(publishUndoResult({ text: 'Undo applied', view: { title: 'Warning removed' } }, {
+    answer: async () => {}, edit: async () => { throw new Error('transport timeout'); },
+    reply: async () => { replies++; },
+  }), /timeout/);
+  assert.equal(replies, 0);
 });

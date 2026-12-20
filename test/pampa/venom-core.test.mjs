@@ -67,6 +67,79 @@ test('admin operations target only verified current-chat member or replied messa
   assert.equal(calls.length, 3);
 });
 
+test('/dban and /dmute apply the restriction before deleting the exact reply', async () => {
+  for (const [command, method, title] of [
+    ['dban', 'banChatMember', 'Member banned'],
+    ['dmute', 'restrictChatMember', 'Member muted'],
+  ]) {
+    const { client, calls } = mock();
+    const result = await moderate(client, null, 999, chat, { ...message, id: 91 }, command, '');
+    assert.equal(result.title, title);
+    assert.deepEqual(calls.map(([key]) => key), [method, 'deleteMessagesById']);
+    assert.equal(calls[0][1][command === 'dban' ? 'participantId' : 'userId'], subject);
+    assert.deepEqual(calls[1], ['deleteMessagesById', chat.inputPeer, [90]]);
+    assert.deepEqual(result.rows.find(([key]) => key === 'Replied message'),
+      ['Replied message', 'Deleted · Undo cannot restore it']);
+  }
+});
+
+test('delete-and-restrict refuses missing rights, unsafe replies, alternate targets and protected members', async () => {
+  const creator = { status: 'creator' };
+  const canRestrictOnly = { status: 'admin', permissions: { banUsers: true } };
+  const canDeleteOnly = { status: 'admin', permissions: { deleteMessages: true } };
+  const base = { ...message, id: 91 };
+  for (const command of ['dban', 'dmute']) {
+    for (const [actorMember, targetMember, botMember] of [
+      [canRestrictOnly, regular, creator], [canDeleteOnly, regular, creator],
+      [creator, regular, canRestrictOnly], [creator, regular, canDeleteOnly],
+      [creator, { status: 'creator' }, creator], [creator, { status: 'admin' }, creator],
+    ]) {
+      const { client, calls } = mock(actorMember, targetMember, botMember);
+      await moderate(client, null, 999, chat, base, command, '');
+      assert.deepEqual(calls, []);
+    }
+    for (const [patch, resultPatch, args] of [
+      [{ replyToMessage: null }, {}, '@someone'],
+      [{}, {}, '@someone'],
+      [{ replyToMessage: { ...reply, origin: 'other_chat' } }, {}, ''],
+      [{ replyToMessage: { ...reply, isScheduled: true } }, {}, ''],
+      [{}, { id: 89 }, ''],
+      [{}, { chat: { id: -1002 } }, ''],
+      [{}, { isService: true }, ''],
+      [{}, { sender: { type: 'chat' } }, ''],
+      [{}, { sender: actor }, ''],
+    ]) {
+      const { client, calls, original } = mock();
+      client.getReplyTo = async () => ({ ...original, ...resultPatch });
+      client.getUser = async () => assert.fail('never resolve an alternate target');
+      await moderate(client, null, 999, chat, { ...base, ...patch }, command, args);
+      assert.deepEqual(calls, []);
+    }
+    const { client, calls, original } = mock();
+    const forum = { ...chat, isForum: true };
+    client.getReplyTo = async () => ({ ...original, isTopicMessage: true, replyToMessage: { threadId: 77 } });
+    const result = await moderate(client, null, 999, forum, { ...base, isTopicMessage: true,
+      replyToMessage: { ...reply, threadId: 88 } }, command, '');
+    assert.equal(result.title, 'Same topic required');
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('restriction failure never deletes; deletion failure reports the confirmed restriction only', async () => {
+  const input = { ...message, id: 91 };
+  const { client, calls } = mock();
+  client.banChatMember = async () => { throw new Error('Timeout'); };
+  const unconfirmed = await moderate(client, null, 999, chat, input, 'dban', '');
+  assert.equal(unconfirmed.title, 'Action not confirmed');
+  assert.deepEqual(calls, []);
+  client.deleteMessagesById = async () => { throw new Error('Timeout'); };
+  const partial = await moderate(client, null, 999, chat, input, 'dmute', '');
+  assert.equal(partial.title, 'Member muted');
+  assert.deepEqual(calls.map(([key]) => key), ['restrictChatMember']);
+  assert.deepEqual(partial.rows.find(([key]) => key === 'Replied message'),
+    ['Replied message', 'Deletion not confirmed · Check the chat']);
+});
+
 test('restriction changes are bounded and preserve mixed restrictions', async () => {
   assert.equal(parseDuration('30d', 0).getTime(), 30 * 86400000);
   for (const n of ['0m', '31d', '-30m', 'forever']) assert.equal(parseDuration(n), null);

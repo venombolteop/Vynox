@@ -46,7 +46,7 @@ test('pickwinner picks only from the provided options', () => {
 
 test('hyperlink validates urls and renders real url buttons', () => {
   const good = funCommand('hyperlink', 'My site https://example.com/x?a=1&b=2');
-  assert.deepEqual(good.buttons, [[{ label: '🔗 My site', url: 'https://example.com/x?a=1&b=2' }]]);
+  assert.deepEqual(good.buttons, [[{ label: '🔗 My site', labelIsData: true, url: 'https://example.com/x?a=1&b=2' }]]);
   assert.match(renderView(good).content, /<tg-button type="url" style="primary" url="https:\/\/example\.com\/x\?a=1&amp;b=2">🔗 My site<\/tg-button>/);
   assert.match(funCommand('hyperlink', 'no link here').lines[0], /\/hyperlink text/);
   assert.match(funCommand('hyperlink', 'text javascript:alert(1)').lines[0], /\/hyperlink text/);

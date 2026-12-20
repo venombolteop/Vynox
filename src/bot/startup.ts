@@ -1,48 +1,66 @@
-import type { InputPeerLike, User, TelegramClient } from '@mtcute/node';
-import { render } from '../ui/telegram-rich.js';
-import { startupCard } from '../ui/cards.js';
+import { readFile } from 'node:fs/promises';
+import type { TelegramClient } from '@mtcute/node';
+import { prettyOs } from '../modules/pampa/diagnostics/sysinfo.js';
+import { renderUi as render } from '../ui/telegram-rich.js';
+import { startupCard, startupStatus, type StartupDetails, type StartupIdentity } from '../ui/startup-card.js';
 import type { EmojiPalette } from '../ui/emoji.js';
 import { bounded } from './time.js';
-import { createLogger } from '../logger.js';
 
-const log = createLogger('startup');
+type LogClient = Pick<TelegramClient, 'getFullChat' | 'sendRichMessage' | 'sendText'>;
 
-type Identity = Pick<User, 'username' | 'isBot'>;
-type LogClient = Pick<TelegramClient, 'getChat' | 'sendRichMessage' | 'sendText'>;
+async function versionOf(packageName: '@mtcute/node' | 'ntgcalls') {
+  try {
+    const file = new URL('./package.json', import.meta.resolve(packageName));
+    const { version } = JSON.parse(await readFile(file, 'utf8')) as { version?: unknown };
+    if (typeof version === 'string' && /^\d+\.\d+\.\d+(?:[-+][\w.-]{1,48})?$/.test(version)) return version;
+  } catch { /* diagnostics must not block boot */ }
+  return 'unknown';
+}
 
-export function startupAnnouncer(tg: LogClient, destination: number | undefined, bot: Identity, assistant: Identity | null,
-  palette: EmojiPalette, warn: (message: string, error?: unknown) => void = (message, error) => log.warn(message, error)) {
-  let active = false, attempted = false, warned = false;
-  let observed: { id: number; peer: InputPeerLike } | undefined;
-  const markup = startupCard(bot.username ?? undefined, assistant?.username ?? undefined, !!assistant && !assistant.isBot, palette);
-  const announce = async (hint?: { id: number; peer: InputPeerLike }) => {
-    if (!destination || attempted || (hint && hint.id !== destination)) return;
-    if (active) { if (hint) observed = hint; return; }
+async function runtimeInfo() {
+  const [platform, mtcute, ntgcalls] = await Promise.all([prettyOs(), versionOf('@mtcute/node'), versionOf('ntgcalls')]);
+  return { platform, node: process.version, mtcute, ntgcalls };
+}
+
+export function startupAnnouncer(tg: LogClient, destination: number | undefined, bot: StartupIdentity,
+  assistant: StartupIdentity | null, palette: EmojiPalette, details: StartupDetails,
+  warn: (message: string) => void = console.warn) {
+  let active = false, attempted = false, warned = false, observed = false;
+  const announce = async (hint?: number) => {
+    if (!destination || !Number.isSafeInteger(destination) || destination >= 0 || attempted ||
+        (hint !== undefined && hint !== destination)) return;
+    if (active) { if (hint !== undefined) observed = true; return; }
     active = true;
     try {
-      let peer = hint?.peer;
-      if (!peer) {
-        try {
-          const chat = await bounded(tg.getChat(destination), 7000);
-          if (chat.id !== destination || !['group','supergroup','channel'].includes(chat.chatType)) throw new Error('wrong logger');
-          peer = chat.inputPeer;
-        } catch (error) {
-          if (!warned) { warned = true; warn('Startup logger not resolved. Check that the bot can read the configured logger chat.', error); }
-          return;
-        }
+      let chat;
+      try {
+        chat = await bounded(tg.getFullChat(destination), 7000);
+        if (chat.id !== destination || !chat.isMember || chat.isMin ||
+            !['group', 'supergroup', 'channel'].includes(chat.chatType) ||
+            (chat.chatType === 'channel' && !chat.isCreator && !chat.adminRights?.postMessages))
+          throw new Error('wrong or inaccessible logger');
+      } catch {
+        if (!warned) { warned = true; warn('Startup logger not resolved. Check that the bot can post in the configured logger chat.'); }
+        return;
       }
-      // After attempting delivery, do not send a second startup card on an
-      // ambiguous Telegram error. A peer discovered later can only retry resolution.
+      // Public and linked chats only get status. A message event can wake peer
+      // resolution, but cannot bypass verification or supply a different target.
+      const privateLogger = chat.full && !chat.username && !chat.usernames?.some(name => name.active) &&
+        !('linkedChatId' in chat.full && chat.full.linkedChatId) &&
+        !('hasLink' in chat.raw && chat.raw.hasLink);
+      const markup = privateLogger ? startupCard(bot, assistant, details, await runtimeInfo(), palette)
+        : startupStatus(!!assistant && !assistant.isBot, palette);
+      // Never resend after an ambiguous Telegram response.
       attempted = true;
-      const dest = peer;
-      await bounded(render(markup, content => tg.sendRichMessage(dest, { content, silent: true, abortSignal: AbortSignal.timeout(8000) }),
-        plain => tg.sendText(dest, plain, { silent: true, abortSignal: AbortSignal.timeout(8000) })), 17000);
-    } catch (error) { warn('Telegram did not confirm delivery of the startup logger card.', error); }
+      await bounded(render(markup, content => tg.sendRichMessage(chat.inputPeer,
+        { content, silent: true, abortSignal: AbortSignal.timeout(8000) }), plain => tg.sendText(chat.inputPeer,
+        plain, { silent: true, abortSignal: AbortSignal.timeout(8000) }), undefined, palette), 17000);
+    } catch { warn('Telegram did not confirm delivery of the startup logger card.'); }
     finally {
       active = false;
       if (observed && !attempted) {
-        const next = observed; observed = undefined;
-        queueMicrotask(() => { void announce(next); });
+        observed = false;
+        queueMicrotask(() => { void announce(destination); });
       }
     }
   };

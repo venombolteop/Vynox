@@ -47,10 +47,10 @@ async function read<T>(request: () => Promise<T>): Promise<T | undefined> {
 
 function groupRight(label: string, member: ChatMember | null | undefined, right: Right): Check | undefined {
   if (member === undefined) return unknown(label, 'Telegram did not confirm the bot’s group permissions.');
-  if (!isAdmin(member)) return fix(label, `Make PampaRobot an admin here and enable ${rights[right]}.`);
+  if (!isAdmin(member)) return fix(label, `Make the bot an admin here and enable ${rights[right]}.`);
   if (member?.status === 'creator') return;
   if (!member?.permissions) return unknown(label, `Telegram did not expose the ${rights[right]} permission for this group.`);
-  if (member.permissions[right] !== true) return fix(label, `Enable ${rights[right]} for PampaRobot in this group.`);
+  if (member.permissions[right] !== true) return fix(label, `Enable ${rights[right]} for the bot in this group.`);
 }
 
 function checkFlood(limit: string | undefined, action: string | undefined, duration: string | undefined,
@@ -94,7 +94,7 @@ async function checkSubscription(tg: Client, channel: string, bot: ChatMember | 
   const member = await read(() => tg.getChatMember({ chatId: destination.inputPeer, userId: 'me' }));
   if (member === undefined) return unknown(label, 'Telegram did not confirm the bot’s role in the linked channel.');
   return isAdmin(member) ? ready(label, 'Channel admin and group Delete Messages permission verified.') :
-    fix(label, 'Make PampaRobot an admin in the linked channel.');
+    fix(label, 'Make the bot an admin in the linked channel.');
 }
 
 async function checkLogger(tg: Client, chatId: number, link: string | undefined,
@@ -113,10 +113,10 @@ async function checkLogger(tg: Client, chatId: number, link: string | undefined,
   }
   const member = await read(() => tg.getChatMember({ chatId: destination.inputPeer, userId: 'me' }));
   if (member === undefined) return unknown(label, 'Telegram did not confirm the bot’s role in the logger.');
-  if (!isAdmin(member)) return fix(label, 'Make PampaRobot an admin in the linked logger.');
+  if (!isAdmin(member)) return fix(label, 'Make the bot an admin in the linked logger.');
   if (destination.chatType === 'channel' && member?.status !== 'creator') {
     if (!member?.permissions) return unknown(label, 'Telegram did not expose the logger channel’s admin permissions.');
-    if (member.permissions.postMessages !== true) return fix(label, 'Enable Post Messages for PampaRobot in the logger channel.');
+    if (member.permissions.postMessages !== true) return fix(label, 'Enable Post Messages for the bot in the logger channel.');
   }
   return ready(label, reports ? 'Logger admin access verified. No test post sent.' :
     'Logger access verified, but reports are off. Use /reports on if needed.');
@@ -154,7 +154,7 @@ export async function fixGroupCommand(tg: Client, state: Settings, chat: Chat, m
       off('Force-subscribe', 'No channel linked.'),
   ]);
   const botCheck = bot === undefined ? unknown('Bot role', 'Telegram did not confirm the bot’s role here.') :
-    isAdmin(bot) ? ready('Bot role', 'Admin in this group.') : fix('Bot role', 'Make PampaRobot an admin to use protection tools.');
+    isAdmin(bot) ? ready('Bot role', 'Admin in this group.') : fix('Bot role', 'Make the bot an admin to use protection tools.');
   const lockCheck = !locks ? off('Content locks', 'None configured.') :
     groupRight('Content locks', bot, 'deleteMessages') ?? ready('Content locks', `${locks} message type(s) locked.`);
   const legacy = chat.chatType === 'group';

@@ -21,7 +21,7 @@ const marks = { core: '9007199254740993', guide: '9007199254740997', signal: '90
 test('link and media settings validate strictly but stay optional', () => {
   const base = loadConfig(cfg);
   assert.equal(base.supportUrl, undefined);
-  assert.equal(base.repoUrl, 'https://github.com/venombolteop/PampaRobot');
+  assert.equal(base.repoUrl, 'https://github.com/venombolteop/VenomMusic');
   const full = loadConfig({
     ...cfg,
     PAMPA_SUPPORT_URL: 'https://t.me/pampasupport',
@@ -397,4 +397,14 @@ test('native Telegram profile images render as reusable attachments and fail bac
   assert.match(attempts[0].content, /tg:\/\/photo\?id=profile/);
   assert.equal(card.attachments, undefined);
   assert.match(card.content, /User ID/);
+});
+
+test('combined group tool delivery keeps custom emoji on strict edits and replies', async () => {
+  let attempts = 0;
+  await assert.rejects(deliverView(startView('PampaRobot', {}), marks, async card => {
+    attempts++;
+    assert.match(card.content, /tg:\/\/emoji|<tg-emoji/);
+    throw new Error('400: CUSTOM_EMOJI_INVALID');
+  }, true, true), /CUSTOM_EMOJI_INVALID/);
+  assert.equal(attempts, 1);
 });

@@ -86,7 +86,7 @@ export async function renderMomentPoster(quote: string, theme: MomentTheme = 'cr
   ctx.fillRect(94, 109, 42, 5);
   ctx.fillStyle = colors.soft;
   ctx.font = '700 25px Pampa Latin';
-  ctx.fillText('PAMPA MOMENT', 154, 113);
+  ctx.fillText('MOMENT', 154, 113);
 
   ctx.fillStyle = colors.surface;
   ctx.strokeStyle = colors.soft + '43';

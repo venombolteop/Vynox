@@ -60,7 +60,7 @@ test('/info @username resolves fresh instead of falling back to the sender or th
   assert.match(html, /Visible bio &lt;safe&gt;\./);
   assert.ok((html.match(/<table/g) || []).length >= 3);
   assert.match(html, /<aside><i>🛡 Telegram account<\/i><\/aside><table/);
-  assert.match(html, /<aside><i>📋 PampaRobot moderation<\/i><\/aside><table/);
+  assert.match(html, /<aside><i>📋 Group moderation<\/i><\/aside><table/);
 
   assert.doesNotMatch(html, /requester|Hidden_Profile|919999999999/);
 });

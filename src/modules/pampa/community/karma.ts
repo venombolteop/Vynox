@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ayush Kumar (venombolteop)
 // SPDX-License-Identifier: MIT
 
+import { optionalTelegram } from '../diagnostics/telegram-read.js';
 import { reportDiagnostic } from '../diagnostics/runtime-logs.js';
 import type { Chat, Message, TelegramClient, User } from '@mtcute/node';
 import type { View } from '../ui/cards.js';
@@ -9,9 +10,6 @@ import { pemoji } from '../ui/emoji-db.js';
 import { explicitReply } from '../ui/delivery.js';
 import type { GroupState } from './group-state.js';
 import { mayManageRules } from './rules.js';
-import { createLogger } from '../../../logger.js';
-
-const log = createLogger('pampa-karma');
 
 export const karmaCommands = ['karma', 'karmastat'] as const;
 export type KarmaCommand = typeof karmaCommands[number];
@@ -39,10 +37,7 @@ function human(sender: Message['sender']) {
 async function replyMember(tg: Client, chat: Chat, message: Message) {
   const reply = explicitReply(message);
   if (reply?.origin !== 'same_chat' || !reply.id || reply.isScheduled) return null;
-  const original = await tg.getReplyTo(message).catch(error => {
-    log.debug('Karma reply lookup failed', error);
-    return null;
-  });
+  const original = await optionalTelegram('source', () => tg.getReplyTo(message));
   if (!original || original.id !== reply.id || original.chat.id !== chat.id || original.isService) return null;
   return human(original.sender);
 }
@@ -53,7 +48,7 @@ function recordVote(state: GroupState, chat: Chat, voter: User, member: User, de
   if (score === previous) return;
   // Optional analytics must never prevent a karma change from being shown.
   try { record?.(chat.id, voter, member, delta); }
-  catch (error) { reportDiagnostic('rewind-tally', error); }
+  catch { reportDiagnostic('rewind-tally'); console.warn('Group tools could not record the Rewind tally.'); }
   const up = score > previous;
   return {
     titleHtml: `${pemoji(up ? '📈' : '📉')} ${up ? 'Karma increased' : 'Karma decreased'}`,
@@ -108,10 +103,7 @@ export async function karmaCommand(tg: Client, state: GroupState, chat: Chat, me
     if (value !== 'on' && value !== 'off') {
       return card('Karma', 'Reply with /karma +1 or /karma -1 to vote. Admins: /karma on or /karma off.');
     }
-    const member = await tg.getChatMember({ chatId: chat.inputPeer, userId: actor }).catch(error => {
-      log.debug('Karma admin membership lookup failed', error);
-      return null;
-    });
+    const member = await optionalTelegram('role', () => tg.getChatMember({ chatId: chat.inputPeer, userId: actor }));
     if (!mayManageRules(member?.status)) return card('Karma', 'Only a verified group admin can change this.');
     state.setKarmaOn(chat.id, value === 'on');
     return status();
