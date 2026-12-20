@@ -85,7 +85,7 @@ export function funCommand(command: FunCommand, args: string, rand: () => number
     case 'joke':
       return card('Joke', 'Guaranteed groan.', [pick(jokes, rand)], 'core');
     case 'pickwinner': {
-      const options = args.split(/[,\n]/).map(value => value.trim()).filter(Boolean);
+      const options = args.split(/[,\n]/.test(args) ? /[,\n]/ : /\s+/).map(value => value.trim()).filter(Boolean);
       if (options.length < 2) {
         return card('Pick a winner', 'Random, unbiased.', ['Give at least two options: /pickwinner a, b, c']);
       }

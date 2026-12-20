@@ -48,3 +48,23 @@ export async function mayControl(tg: Pick<TelegramClient, 'getChatMember'>, acto
   if (actor.isBot || actor.isDeleted) return false;
   return actor.id === requestedBy || isAdmin(tg, actor, chat);
 }
+
+export function isVerifiedGroupMember(member: import('@mtcute/node').ChatMember | null | undefined) {
+  return member?.status === 'member' || member?.status === 'admin' || member?.status === 'creator' ||
+    (member?.status === 'restricted' && member.isMember === true);
+}
+
+const publicStartErrors = new Set([
+  'This would exceed the 30-track queue.',
+  'Player is busy. Try again shortly.',
+  'A Blindbeat clip is preparing or playing. Try again in a moment.',
+  'All playback slots are busy. Use /reconnect when a group finishes.',
+  'The assistant is muted by the group.',
+  'The bot is no longer in that group.',
+  'The bot is leaving that group.',
+]);
+
+export function publicPlaybackStartError(error: unknown) {
+  return error instanceof Error && publicStartErrors.has(error.message)
+    ? error.message : 'Playback could not start. Try again or use /reconnect.';
+}

@@ -48,6 +48,11 @@ const youtubePlaylistHosts = ['youtube.com', 'www.youtube.com', 'm.youtube.com',
 
 export type Audio = { path: string; seconds: number; decoder?: DecodeSource; video?: { path: string; width: number; height: number; fps: number };
   dispose(): Promise<void> };
+function parseMediaUrl(input: string, hint: string): URL {
+  try { return new URL(input); }
+  catch { throw new Error(hint); }
+}
+
 export class Media {
   private base?: URL;
   private local?: LocalYoutube;
@@ -102,9 +107,7 @@ export class Media {
     private readonly fetcher = fetch, private readonly telegram?: (track: Track, signal?: AbortSignal) => AsyncIterable<Uint8Array>, private readonly shutdown?: AbortSignal) {
     if (options.localYoutube) this.local = new LocalYoutube(options.localYoutube, shutdown, fetcher);
     if (!options.mediaBase) return;
-    let url: URL;
-    try { url = new URL(options.mediaBase); }
-    catch { throw new Error('VM_MEDIA_URL must be an HTTPS origin or loopback HTTP origin.'); }
+    const url = parseMediaUrl(options.mediaBase, 'VM_MEDIA_URL must be an HTTPS origin or loopback HTTP origin.');
     if (url.username || url.password || url.search || url.hash || url.pathname !== '/' ||
       !(url.protocol === 'https:' || url.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(url.hostname))) {
       throw new Error('VM_MEDIA_URL must be an HTTPS origin or loopback HTTP origin.');
@@ -170,7 +173,7 @@ export class Media {
   }
   async playRequest(input: string): Promise<MediaSelection> {
     if (/^https?:\/\//i.test(input)) {
-      const url = new URL(input);
+      const url = parseMediaUrl(input, 'Use a YouTube track or playlist link, or a song name.');
       if (youtubePlaylistHosts.includes(url.hostname) && url.pathname === '/playlist')
         return { tracks: await this.playlist(input), playlist: true };
     }
@@ -194,9 +197,7 @@ export class Media {
     if (query === 'sample' && this.options.sample) return [{ source: 'sample', id: 'sample', title: 'Local test audio' }];
     if (query.length < 2 || query.length > 200) throw new Error('Give a song name of 2–200 characters.');
     if (/^https?:\/\//i.test(query)) {
-      let u: URL;
-      try { u = new URL(query); }
-      catch { throw new Error('Use a YouTube track link or a song name.'); }
+      const u = parseMediaUrl(query, 'Use a YouTube track link or a song name.');
       const youtubeHost = ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'].includes(u.hostname);
       const id = u.hostname === 'youtu.be' ? u.pathname.slice(1) : !youtubeHost ? null :
         u.pathname === '/watch' ? u.searchParams.get('v') :
@@ -224,9 +225,7 @@ export class Media {
   async playlist(input: string): Promise<Track[]> {
     let id = input;
     if (/^https?:\/\//i.test(input)) {
-      let url: URL;
-      try { url = new URL(input); }
-      catch { throw new Error('Use a YouTube playlist link.'); }
+      const url = parseMediaUrl(input, 'Use a YouTube playlist link or ID.');
       if (!youtubePlaylistHosts.includes(url.hostname) ||
           url.username || url.password || url.port) throw new Error('Use a YouTube playlist link.');
       id = url.searchParams.get('list') ?? '';

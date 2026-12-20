@@ -345,3 +345,16 @@ test('admin listing filters all basic-group participants before limiting the vis
   assert.equal(view.rows.length, 1);
   assert.equal(view.rows[0][1].userId, 44);
 });
+
+test('recovery audit: title assigns only the rank after an inline target and keeps a replied title intact', async () => {
+  const staff = { status: 'admin', permissions: { addAdmins: true } };
+  const { client, calls } = mock(staff, staff);
+  const named = await moderate(client, null, 999, chat, { sender: actor },
+    'title', '@subject Team Lead');
+  assert.equal(named.title, 'Title updated');
+  assert.equal(calls[0][0], 'editChatMemberRank');
+  assert.equal(calls[0][1].participantId, subject);
+  assert.equal(calls[0][1].rank, 'Team Lead');
+  assert.equal((await moderate(client, null, 999, chat, message, 'title', 'Helper')).title, 'Title updated');
+  assert.equal(calls[1][1].rank, 'Helper');
+});

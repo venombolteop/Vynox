@@ -163,3 +163,14 @@ test('video retries an explicit plan cap once on the same API but not generic or
     assert.deepEqual(seen, heights);
   }
 });
+
+test('malformed media URLs reject before any provider request', async () => {
+  const bad = 'https://[';
+  const fetcher = async () => assert.fail('Malformed input must not reach the provider');
+  assert.throws(() => new Media({ mediaBase: bad, ffmpeg: 'ffmpeg' }, fetcher),
+    { message: 'VM_MEDIA_URL must be an HTTPS origin or loopback HTTP origin.' });
+  const m = new Media({ mediaBase: 'https://media.example', ffmpeg: 'ffmpeg' }, fetcher);
+  await assert.rejects(m.playRequest(bad), { message: 'Use a YouTube track or playlist link, or a song name.' });
+  await assert.rejects(m.search(bad), { message: 'Use a YouTube track link or a song name.' });
+  await assert.rejects(m.playlist(bad), { message: 'Use a YouTube playlist link or ID.' });
+});

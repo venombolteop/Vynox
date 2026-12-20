@@ -1,3 +1,4 @@
+import { config as recoveryConfig } from '../dist/config/env.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chatConfig, isMusicGroup } from '../dist/config/scope.js';
@@ -112,4 +113,12 @@ test('rich protocol fallback keeps a useful plain reply only on explicit rejecti
   assert.equal(ordinary, 1);
   await assert.rejects(render(message, async () => { throw new Error('network timeout'); }, async () => { ordinary++; }));
   assert.equal(ordinary, 1);
+});
+
+test('recovery audit: config accepts only a safe numeric owner ID', () => {
+  const base = { VM_API_ID: '12345', VM_API_HASH: 'a'.repeat(32) };
+  assert.equal(recoveryConfig({ ...base, VM_OWNER_ID: ' 42 ' }).ownerId, 42);
+  assert.equal(recoveryConfig({ ...base, VM_OWNER_ID: '9999999999999999' }).ownerId, undefined);
+  assert.equal(recoveryConfig({ ...base, VM_OWNER_ID: 'not-a-number' }).ownerId, undefined);
+  assert.throws(() => recoveryConfig({ ...base, VM_OWNER_ID: '9999999999999999', VM_ENABLE_UPDATES: '1' }), /VM_OWNER_ID/);
 });

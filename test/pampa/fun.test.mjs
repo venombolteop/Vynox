@@ -51,3 +51,13 @@ test('hyperlink validates urls and renders real url buttons', () => {
   assert.match(funCommand('hyperlink', 'no link here').lines[0], /\/hyperlink text/);
   assert.match(funCommand('hyperlink', 'text javascript:alert(1)').lines[0], /\/hyperlink text/);
 });
+
+test('recovery audit: pickwinner picks only from the provided options', () => {
+  const view = funCommand('pickwinner', 'ann, bob, cider', seq(0, 0.5, 0.99));
+  assert.ok(['ann', 'bob', 'cider'].includes(view.lines[0].replace('🏆 ', '')));
+  assert.match(funCommand('pickwinner', 'only-one').lines[0], /at least two/);
+  const phrases = funCommand('pickwinner', 'eat pizza, sleep in, write code', seq(0.5));
+  assert.equal(phrases.lines[0], '🏆 sleep in');
+  assert.ok(phrases.lines.includes('· eat pizza'));
+  assert.ok(phrases.lines.includes('· write code'));
+});
