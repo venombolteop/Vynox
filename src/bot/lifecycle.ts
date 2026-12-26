@@ -15,10 +15,12 @@ import { markCommandTrace, reportDiagnostic } from '../modules/pampa/diagnostics
 import { installPampa } from '../modules/pampa/install.js';
 import { type BotClients } from './clients.js';
 import { type PlayerPanels } from './panels.js';
+import type { installLab } from '../modules/lab/install.js';
 import { startContainerHealth } from '../tools/container-health.js';
 
 export async function startBotLifecycle(deps: {
   admissions: PlaybackAdmissions;
+  lab: ReturnType<typeof installLab>;
   announce: ReturnType<typeof startupAnnouncer>;
   assistant: BotClients['assistant'];
   autoUpdate: ReturnType<typeof setInterval> | undefined;
@@ -41,7 +43,7 @@ export async function startBotLifecycle(deps: {
   tg: TelegramClient;
   updater: Updater;
 }) {
-  const { admissions, announce, assistant, autoUpdate, blindbeat, cfg, createMedia, stopPanelEdits, dispatcher, emojiCount, mediaState, mixtapes, occupied, pampa, progress, recovery, revision, rooms, settings, shutdown, tg, updater } = deps;
+  const { admissions, lab, announce, assistant, autoUpdate, blindbeat, cfg, createMedia, stopPanelEdits, dispatcher, emojiCount, mediaState, mixtapes, occupied, pampa, progress, recovery, revision, rooms, settings, shutdown, tg, updater } = deps;
   dispatcher.onError((error, update) => {
     if (update.name === 'new_message') markCommandTrace(update.data.raw, 'handler-failed', error);
     reportDiagnostic('dispatcher');
@@ -121,6 +123,7 @@ export async function startBotLifecycle(deps: {
     stopPanelEdits();
     clearInterval(autoUpdate);
     clearInterval(mediaSetupTimer);
+    await lab.close();
     await blindbeat.close();
     await rooms.close();
     mixtapes.close();

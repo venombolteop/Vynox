@@ -1,0 +1,95 @@
+import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
+import type { Dispatcher } from '@mtcute/dispatcher';
+import { BotKeyboard, type Message, type TelegramClient } from '@mtcute/node';
+import { readBotCommand } from '../../bot/command-input.js';
+import { bounded } from '../../bot/time.js';
+import { commandContext } from '../../config/scope.js';
+import { logFailure } from '../../log.js';
+import { LabError, LabJobs, RemixCache } from './jobs.js';
+import { effects, isEffect, renderRemix } from './remix.js';
+import { materialize, ownUpload, type Uploaded } from './source.js';
+
+export type LabDeps = { tg: TelegramClient; dispatcher: Dispatcher; stateDir: string; ffmpeg: string;
+  botHandles: string[]; shutdown: AbortController; updating: () => Promise<boolean> };
+type Selection = { chat: number; actor: number; message: number; source: Uploaded; expires: number };
+const sessionMs = 10 * 60_000;
+export function installLab(deps: LabDeps) {
+  const { tg, dispatcher, ffmpeg, botHandles, shutdown, updating } = deps;
+  const jobs = new LabJobs(join(deps.stateDir, 'lab', 'work'));
+  const cache = new RemixCache(join(deps.stateDir, 'lab', 'remix-cache'));
+  const sessions = new Map<string, Selection>();
+  const publicError = (error: unknown) => error instanceof LabError ? error.message : 'Could not process this audio. Try another supported file.';
+  async function report(error: unknown, chat: number) { if (!(error instanceof LabError)) logFailure('lab', 'Lab request failed', error, chat); }
+  async function remix(m: Message, actor: number, args: string) {
+    if (await updating() || shutdown.signal.aborted) return;
+    if (args !== 'own') throw new LabError('Reply to your own authorized audio with /remix own. Sending own confirms the rights to process and share the output here.');
+    const source = await ownUpload(tg, m, actor);
+    for (const [key, value] of sessions) if (value.expires <= Date.now()) sessions.delete(key);
+    if (sessions.size >= 256 || [...sessions.values()].filter(s => s.actor === actor).length >= 3)
+      throw new LabError('Too many active remix menus. Wait for an existing menu to expire.');
+    const token = randomBytes(8).toString('hex');
+    const sent = await bounded(tg.sendText(m.chat.inputPeer, '🎛 Remix Lab · ' + source.title + '\nChoose an effect:', {
+      replyTo: m.id, replyMarkup: BotKeyboard.inline([
+        [BotKeyboard.callback(effects.slowed.name, 'vmlab:' + token + ':slowed'), BotKeyboard.callback(effects.nightcore.name, 'vmlab:' + token + ':nightcore')],
+        [BotKeyboard.callback(effects.eightd.name, 'vmlab:' + token + ':eightd'), BotKeyboard.callback(effects.bass.name, 'vmlab:' + token + ':bass')],
+      ]), abortSignal: AbortSignal.timeout(12_000),
+    }), 14_000);
+    sessions.set(token, { source, chat: m.chat.id, actor, message: sent.id, expires: Date.now() + sessionMs });
+  }
+  dispatcher.onNewMessage(m => {
+    if (m.isOutgoing || m.isService) return;
+    const input = readBotCommand(m.text, botHandles);
+    const actor = m.sender;
+    const scope = commandContext(m.chat, actor);
+    if (!input || input.word !== 'remix' || scope !== 'group' && scope !== 'dm') return;
+    void remix(m, actor.id, input.args).catch(async error => {
+      await report(error, m.chat.id);
+      await tg.sendText(m.chat.inputPeer, publicError(error), { replyTo: m.id, abortSignal: AbortSignal.timeout(8_000) }).catch(() => {});
+    });
+  }, 1);
+  dispatcher.onCallbackQuery(q => /^vmlab:/.test(q.dataStr ?? ''), q => {
+    void (async () => {
+      const match = /^vmlab:([a-f0-9]{16}):([a-z]+)$/.exec(q.dataStr ?? '');
+      const effect = match?.[2] ?? '';
+      const session = match && sessions.get(match[1]!);
+      const scope = commandContext(q.chat, q.user);
+      if (!session || scope !== 'group' && scope !== 'dm' || !isEffect(effect) ||
+        session.chat !== q.chat.id || session.actor !== q.user.id || session.message !== q.messageId || session.expires <= Date.now()) {
+        await q.answer({ text: 'This remix menu expired or belongs to another user.' }); return;
+      }
+      if (await updating() || shutdown.signal.aborted) { await q.answer({ text: 'Bot is updating.' }); return; }
+      // Reserve the job synchronously before acknowledging this choice.
+      let lastEdit = '';
+      const progress = async (text: string) => {
+        if (text === lastEdit) return;
+        lastEdit = text;
+        await bounded(q.editMessage({ text: '🎛 Remix Lab · ' + text }), 7_000).catch(() => {});
+      };
+      const result = jobs.submit(q.user.id, 180_000, progress, async task => {
+        await task.progress('Preparing ' + effects[effect].name + '…');
+        const input = join(task.directory, 'input.audio');
+        const output = join(task.directory, 'remix.mp3');
+        const key = cache.key(['v1', session.source.chat, session.source.actor, session.source.document, effect]);
+        // Recheck ownership and availability even on a cache hit.
+        await materialize(tg, session.source, input, task.signal);
+        if (!await cache.recall(key, output)) {
+          await task.progress('Rendering with FFmpeg…');
+          await renderRemix(ffmpeg, input, output, effect, task.signal);
+          await cache.store(key, output).catch(() => {});
+        }
+        await task.progress('Uploading…');
+        await tg.sendMedia(q.chat.inputPeer, { type: 'audio', file: output, fileName: 'remix.mp3',
+          title: session.source.title + ' · ' + effects[effect].name, performer: session.source.performer },
+          { replyTo: q.messageId, abortSignal: task.signal });
+        await task.progress('Finished ✓');
+      });
+      // Consume the menu once an active task is reserved; retries require a new menu.
+      sessions.delete(match![1]!);
+      void bounded(q.answer({ text: 'Remix queued.' }), 4_000).catch(() => {});
+      await result.catch(async error => { await report(error, q.chat.id); await progress(publicError(error)); });
+    })().catch(error => logFailure('lab', 'Lab callback failed', error, q.chat.id));
+  }, 1);
+  shutdown.signal.addEventListener('abort', () => { sessions.clear(); void jobs.close(); }, { once: true });
+  return { jobs, occupied: () => jobs.occupied(), close: () => jobs.close() };
+}

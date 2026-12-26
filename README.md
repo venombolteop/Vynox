@@ -320,3 +320,9 @@ See [PampaRobot attribution](docs/third-party/PampaRobot-NOTICE) and [its includ
 </p>
 
 <p align="center"><sub>Made with 🍅 by <a href="https://github.com/venombolteop">Venom</a> · TomatoFist</sub></p>
+
+## 🎛 Remix Lab
+
+Reply to **your own authorized, non-forwarded** audio (up to 32 MiB / five minutes) with `/remix own`. Choose Slowed + reverb, Nightcore, 8D or Bass boost. The bot returns an audio file and keeps scoped rendered outputs in VM_STATE_DIR for up to 24 hours (256 MiB limit). Use only your own audio or material you have permission to process and share in the current chat. No external lookup or download is used by this feature.
+
+One CPU media job runs at a time, with up to eight waiting and one active request per user; tasks expire after three minutes, temporary input/output files are removed and the updater waits for the queue to drain. FFmpeg must include libmp3lame.

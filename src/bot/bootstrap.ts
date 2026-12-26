@@ -19,6 +19,7 @@ import { registerPresence } from './presence.js';
 import { registerOwnerCommands } from './handlers/owner.js';
 import { registerMusicCommands } from './commands.js';
 import { registerCallbacks } from './callbacks.js';
+import { installLab } from '../modules/lab/install.js';
 import { startBotLifecycle } from './lifecycle.js';
 
 export async function runBot() {
@@ -75,7 +76,9 @@ export async function runBot() {
     await Promise.allSettled([tg.destroy(), assistant.close()]);
     throw new Error('Could not initialize community storage.');
   });
-  const occupied = () => busy.size > 0 || rooms.occupied() || blindbeat.occupied() || pampa.occupied();
+  const lab = installLab({ tg, dispatcher, stateDir: cfg.stateDir, ffmpeg: cfg.ffmpeg, botHandles, shutdown,
+    updating: async () => updates.requesting || await updater.waiting() || updates.requesting });
+  const occupied = () => lab.occupied() || busy.size > 0 || rooms.occupied() || blindbeat.occupied() || pampa.occupied();
   const autoUpdate = cfg.autoUpdate && revision ? setInterval(() => {
     if (updates.requesting || occupied() || shutdown.signal.aborted) return;
     updates.requesting = true;
@@ -138,7 +141,7 @@ export async function runBot() {
 
   await startBotLifecycle({
     admissions, announce, assistant, autoUpdate, blindbeat, cfg, createMedia, stopPanelEdits, dispatcher,
-    emojiCount, mediaState, mixtapes, occupied, pampa, progress, recovery, revision, rooms, settings,
+    emojiCount, mediaState, mixtapes, occupied, pampa, progress, recovery, revision, rooms, settings, lab,
     shutdown, tg, updater,
   });
 }
