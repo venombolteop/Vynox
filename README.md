@@ -338,3 +338,17 @@ In a DM, reply to your own authorized audio with `/beatdropadd own <title>` to b
 ## ⏳ Time Capsule
 
 Reply to your own authorized audio with `/capsule own 2027-01-01T09:00+05:30 Happy New Year!`. Supply an explicit timezone and a message (400 chars); schedule from 30 seconds to one year ahead. The date is confirmed in UTC after a bounded CPU job saves an MP3 locally. `/capsule list` shows your pending/failed capsules for the current chat, and `/capsule cancel <id>` deletes a pending/failed capsule. Maximum five per user and 64 total. A SQLite-backed scheduler attempts delivery at the requested time (one-second polling), catches up on restart, uses a persisted Telegram random ID for deduplication, and retries temporary failures up to five times. Offline service, invalid Telegram permissions or deleted topics may delay/prevent delivery. MP3s are removed after success/cancellation; failed capsules remain cancellable. Keep VM_STATE_DIR on persistent storage and protect its permissions.
+
+## 🎚 AI Mashup (optional CPU Demucs)
+
+Use a separate, CPU-only Python environment on the host (Python 3.10 or 3.11 recommended):
+
+```sh
+python3 -m venv /opt/vynox-demucs
+/opt/vynox-demucs/bin/pip install torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+/opt/vynox-demucs/bin/pip install demucs==4.0.1 numpy
+```
+
+Set `VM_DEMUCS_PYTHON=/opt/vynox-demucs/bin/python` in the systemd environment file. If using preinstalled local weights, specify absolute `VM_DEMUCS_MODEL_DIR` containing the htdemucs model files. Otherwise Demucs downloads its public model weights into the private VM_STATE_DIR/demucs cache the first time (network required, not a paid service). See the [Demucs documentation](https://github.com/facebookresearch/demucs).
+
+Reply to the authorized vocal-song upload with `/mashup own`, then reply to the authorized backing-song upload with the returned `/mashup own <code>` command. Uses only the first two minutes of each, derives local PCM analysis, separates htdemucs vocals and no_vocals on CPU (single worker, limited threads), matches estimated tempo and pitch within safe ranges, aligns estimated beat phase, mixes with clipping protection and returns an MP3. Poor/uncertain matches are warned and out-of-range transformations skipped; results are estimates, not guaranteed studio-quality. Jobs time out after 20 minutes. No external music lookup. `AI_BASE_URL`, `AI_API_KEY` and `AI_MODEL` are optional OpenAI-compatible settings. Local processing requires no API. Only if the host explicitly sets `VM_MASHUP_AI_ADVICE=1`, the bot sends numeric match metrics and fixed warning labels (never audio, title, or user identity) to the configured endpoint for a short extra explanation; API charges may apply. HTTP is accepted only on loopback; HTTPS elsewhere. An unavailable endpoint never blocks the local render.

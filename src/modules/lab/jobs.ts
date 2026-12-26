@@ -60,7 +60,7 @@ export function runTool(bin: string, args: readonly string[], signal: AbortSigna
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const limit = options.maxOutput ?? 256 * 1024;
-    const child = spawn(bin, args, { shell: false, detached: true, cwd: options.cwd, env: options.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(bin, args, { shell: false, detached: true, cwd: options.cwd, env: options.env ?? { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8' }, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '', forced: ReturnType<typeof setTimeout> | undefined, failed = false;
     const kill = (name: NodeJS.Signals) => {
       if (child.pid) try { process.kill(-child.pid, name); } catch { /* already ended */ }
