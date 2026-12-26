@@ -25,7 +25,7 @@
     <header class="header"><div class="mobile-brand"><div class="mark">V</div><div><b>VYNOX</b><small>MUSIC STUDIO</small></div></div><div class="header-title" id="headerTitle">Discover</div>
       <div class="header-actions"><span class="status-pill" id="connection"><span class="dot"></span><span>Connected</span></span>
       <button class="icon-button" id="settingsButton" aria-label="Settings"><i data-icon="settings"></i></button>
-      <button class="upload-top" id="openUpload"><i data-icon="plus"></i><span>Upload</span></button></div>
+      <button class="upload-top" id="openUpload" aria-label="Import private media"><i data-icon="plus"></i><span>Upload</span></button></div>
     </header>
     <main id="view" class="view" aria-label="Music workspace"></main>
   </div>
@@ -38,12 +38,12 @@
     <div class="dock-volume"><i data-icon="volume"></i><input id="volume" aria-label="Volume" type="range" min="0" max="1" step=".01" value=".85"></div>
   </section>
   <nav class="bottom-nav" id="mobileNav" aria-label="Mobile navigation">
-    <button data-page="home"><i data-icon="home"></i><span>Home</span></button>
-    <button data-page="search"><i data-icon="search"></i><span>Search</span></button>
-    <button data-page="library"><i data-icon="library"></i><span>Library</span></button>
-    <button data-page="queue"><i data-icon="queue"></i><span>Queue</span></button>
-    <button data-page="rooms"><i data-icon="rooms"></i><span>Rooms</span></button>
-    <button data-page="games"><i data-icon="games"></i><span>Arcade</span></button>
+    <button data-page="home" aria-label="Home"><i data-icon="home"></i><span>Home</span></button>
+    <button data-page="search" aria-label="Search"><i data-icon="search"></i><span>Search</span></button>
+    <button data-page="library" aria-label="Library"><i data-icon="library"></i><span>Library</span></button>
+    <button data-page="queue" aria-label="Queue"><i data-icon="queue"></i><span>Queue</span></button>
+    <button data-page="rooms" aria-label="Listening Rooms"><i data-icon="rooms"></i><span>Rooms</span></button>
+    <button data-page="games" aria-label="Arcade"><i data-icon="games"></i><span>Arcade</span></button>
   </nav>
   <audio id="audio" preload="metadata"></audio><div id="mediaParking" aria-hidden="true"><video id="personalVideo" preload="metadata" playsinline></video></div><audio id="roomAudio" preload="auto"></audio>
   <div id="toast" role="status" aria-live="polite" hidden></div>

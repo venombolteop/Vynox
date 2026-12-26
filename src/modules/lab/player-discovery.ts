@@ -88,6 +88,7 @@ function mediaOrigin(value:string):URL|undefined{
 const fallback=(status:Status):Remote=>({status,results:[],source:'official-link'});
 export class PlayerDiscovery {
  private readonly key:string;
+ private readonly embedIds:Set<string>;
  private readonly mediaBase?:URL;
  private readonly mediaKey:string;
  private readonly mediaConfigured:boolean;
@@ -102,13 +103,15 @@ export class PlayerDiscovery {
  private pausedUntil=0;
  private healthCache?:{value:MediaReadiness;expires:number};
  private healthPending?:Promise<MediaReadiness>;
- constructor(options:{apiKey?:string;mediaBase?:string;mediaKey?:string;fetcher?:typeof fetch;now?:()=>number}={}){
+ constructor(options:{apiKey?:string;mediaBase?:string;mediaKey?:string;embedIds?:string;fetcher?:typeof fetch;now?:()=>number}={}){
+  this.embedIds=new Set((options.embedIds??process.env.VM_LISTEN_EMBED_IDS??'').split(/[\s,]+/).filter(id=>videoId.test(id)).slice(0,200));
   this.key=(options.apiKey??process.env.VM_LISTEN_YOUTUBE_API_KEY??'').trim();
   const configured=(options.mediaBase??process.env.VM_MEDIA_URL??'').trim();
   this.mediaConfigured=!!configured;this.mediaBase=mediaOrigin(configured);
   this.mediaKey=(options.mediaKey??process.env.VM_MEDIA_KEY??'').trim();
   this.fetcher=options.fetcher??fetch;this.now=options.now??Date.now;
  }
+ framePolicy(){return this.embedIds.size?[...this.embedIds].map(id=>'https://www.youtube-nocookie.com/embed/'+id).join(' '):"'none'";}
  private async probeHealth():Promise<MediaReadiness>{
   if(!this.mediaBase)return this.mediaConfigured?'unavailable':'disabled';
   try{
@@ -232,6 +235,6 @@ export class PlayerDiscovery {
    {label:'Open Apple Music search',platform:'apple-music',url:'https://music.apple.com/in/search',queryIncluded:false},
    {label:'Open SoundCloud',platform:'soundcloud',url:'https://soundcloud.com/',queryIncluded:false},
   ];
-  return {query,local,youtube:{...youtube,searchUrl},links};
+  return {query,local,youtube:{...youtube,results:youtube.results.map(result=>({...result,...(this.embedIds.has(result.id)?{embedAllowed:true}:{})})),searchUrl},links};
  }
 }

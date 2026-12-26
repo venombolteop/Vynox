@@ -16,7 +16,7 @@ test('V3 discovery and arcade routes require signed active session, enforce priv
  const player=new PlayerApi(lib,join(dir,'uploads'),jobs,'/usr/bin/ffmpeg',()=>now);
  const rooms=new ListeningRooms(join(dir,'rooms'),()=>now);
  const server=makeRoomServer({rooms,player,botToken:token,origin:'https://music.example.com',member:async()=>false,now:()=>now,
-  discovery:{async status(){return {media:{configured:true,readiness:'ready',capabilities:['youtube-metadata-search']}}},async search(user,q,tracks){calls++;assert.equal(user,10);assert.deepEqual(tracks,[]);return {query:q,local:[],youtube:{status:'disabled',results:[]}}}}});
+  discovery:{framePolicy(){return "https://www.youtube-nocookie.com/embed/MockVideo01"},async status(){return {media:{configured:true,readiness:'ready',capabilities:['youtube-metadata-search']}}},async search(user,q,tracks){calls++;assert.equal(user,10);assert.deepEqual(tracks,[]);return {query:q,local:[],youtube:{status:'disabled',results:[]}}}}});
  function signed(user){
   const p=new URLSearchParams({auth_date:String(Math.floor(now/1000)),user:JSON.stringify({id:user,first_name:'PRIVATE NAME'})});
   const d=[...p].sort(([a],[b])=>a<b?-1:1).map(([k,v])=>k+'='+v).join('\n');
@@ -25,7 +25,12 @@ test('V3 discovery and arcade routes require signed active session, enforce priv
  try{
   await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port;
   const req=(path,user,sid,data)=>fetch(base+path,{method:data===undefined?'GET':'POST',headers:{...(user?{authorization:'TMA '+signed(user)}:{}),...(sid?{'x-vynox-session':sid}:{}),...(data===undefined?{}:{'content-type':'application/json'})},...(data===undefined?{}:{body:JSON.stringify(data)})});
-  assert.equal((await req('/api/player/search?q=test')).status,401);assert.equal((await req('/api/player/providers')).status,401);
+  assert.equal((await req('/api/player/search?q=test')).status,401);
+  const shell=await req('/');
+  const csp=shell.headers.get('content-security-policy');assert.match(csp,/frame-src https:\/\/www\.youtube-nocookie\.com\/embed\/MockVideo01;/);
+  const html=await shell.text();assert.match(html,/id="app"[^>]*hidden/);assert.doesNotMatch(html,/<iframe/i);
+  const js=await(await req('/app.js')).text();assert.match(js,/r\.embedAllowed!==true/);assert.match(js,/frame\.referrerPolicy='origin'/);
+assert.equal((await req('/api/player/providers')).status,401);
   assert.equal((await req('/api/player/search?q=test',10)).status,409);
   assert.equal((await req('/api/player/games',10)).status,409);
   assert.equal(calls,0);

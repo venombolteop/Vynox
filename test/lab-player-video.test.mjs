@@ -59,6 +59,16 @@ test('local video upload, silent video, authenticated range streams, audio fallb
   const first=await upload(av),second=await upload(silent);
   assert.equal(first.kind,'video');assert.equal(first.audio,true);assert.equal(first.art,true);
   assert.equal(second.kind,'video');assert.equal(second.audio,false);assert.equal(second.art,true);
+  // Persist chosen mode but reject impossible modes and cross-user IDs.
+  let mode=await(await post('/api/player/state',{queue:[first.id,second.id],current:first.id,position:1,mode:'audio'})).json();
+  assert.equal(mode.player.mode,'audio');assert.equal(mode.player.position,1);
+  mode=await(await post('/api/player/state',{queue:[first.id,second.id],current:first.id,position:1,mode:'video'})).json();
+  assert.equal(mode.player.mode,'video');
+  mode=await(await post('/api/player/state',{queue:[second.id],current:second.id,mode:'audio'})).json();
+  assert.equal(mode.player.mode,'video');
+  assert.equal(library.state(10).mode,'video');assert.equal(library.state(11).mode,'audio');
+  assert.equal(library.save(11,{queue:[first.id],current:first.id,mode:'video'}).current,null);
+
   const url=id=>base+'/api/player/media?id='+id;
   assert.equal((await fetch(url(first.id)+'&kind=video')).status,401);
   assert.equal((await fetch(url(first.id)+'&kind=video',{headers:{cookie:other.cookie}})).status,404);

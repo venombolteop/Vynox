@@ -233,7 +233,7 @@ export function makeRoomServer(options:ServerOptions) {
   const request=async(req:IncomingMessage,res:ServerResponse)=>{
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('Referrer-Policy','no-referrer');
-    res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self' https://telegram.org; style-src 'self'; connect-src 'self'; media-src 'self' blob:; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'");
+    res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self' https://telegram.org; style-src 'self'; connect-src 'self'; media-src 'self' blob:; img-src 'self' data: blob:; frame-src "+discovery.framePolicy()+"; base-uri 'none'; form-action 'none'");
     const url=new URL(req.url??'/',origin),path=url.pathname,staticFile=files.get(path);
     if(req.method==='GET'&&staticFile){res.writeHead(200,{'Content-Type':staticFile.type});res.end(staticFile.data);return;}
     if(!path.startsWith('/api/')){json(res,404,{error:'Not found'});return;}

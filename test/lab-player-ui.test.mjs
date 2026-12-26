@@ -1,0 +1,205 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { createHmac } from 'node:crypto';
+import { parseDocument } from 'htmlparser2';
+import { validateInitData } from '../dist/modules/lab/listening-room.js';
+
+const html=readFileSync(new URL('../web/listening-room/index.html',import.meta.url),'utf8');
+const script=readFileSync(new URL('../web/listening-room/app.js',import.meta.url),'utf8');
+const token='42:synthetic-ui-test-only';
+const signed=()=>{
+  const params=new URLSearchParams({auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:77,first_name:'Fixture'})});
+  const data=[...params].sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>k+'='+v).join('\n');
+  params.set('hash',createHmac('sha256',createHmac('sha256','WebAppData').update(token).digest()).update(data).digest('hex'));
+  return params.toString();
+};
+
+// Minimal deterministic DOM/media double. It never loads images, audio, video,
+// iframe documents or scripts. The app's own script and HTML are read verbatim.
+class Element {
+  constructor(tag,doc,content=''){
+    this.tagName=tag.toUpperCase();this.doc=doc;this.parentNode=null;this.childNodes=[];this.attributes={};
+    this.dataset={};this.className='';this._text=content;this.hidden=false;this.disabled=false;
+    this.events=new Map();this.paused=true;this.readyState=0;this.duration=60;this.currentTime=0;this.volume=1;this.playbackRate=1;this.controls=false;this.value='';
+    const classes=()=>new Set(this.className.split(/\s+/).filter(Boolean));
+    this.classList={
+      add:(...values)=>{const c=classes();values.forEach(x=>c.add(x));this.className=[...c].join(' ')},
+      remove:(...values)=>{const c=classes();values.forEach(x=>c.delete(x));this.className=[...c].join(' ')},
+      contains:v=>classes().has(v),
+      toggle:(v,force)=>{const yes=force===undefined?!classes().has(v):force;yes?this.classList.add(v):this.classList.remove(v);return yes},
+    };
+  }
+  get id(){return this.attributes.id||''} set id(v){this.attributes.id=String(v)}
+  get src(){return this.attributes.src||''} set src(v){this.attributes.src=String(v);this.doc.sources.push({tag:this.tagName,src:String(v)})}
+  get children(){return this.childNodes.filter(n=>n.tagName!=='#TEXT')}
+  get firstChild(){return this.childNodes[0]??null}
+  get textContent(){return this._text+this.childNodes.map(n=>n.textContent).join('')}
+  set textContent(v){this.replaceChildren();this._text=String(v??'')}
+  set innerHTML(v){this.replaceChildren();for(const n of parseDocument(v).children)this.append(this.doc.convert(n))}
+  get isConnected(){let p=this;while(p){if(p===this.doc.root)return true;p=p.parentNode}return false}
+  append(...nodes){for(let n of nodes){if(n==null)continue;if(typeof n==='string')n=this.doc.createTextNode(n);n.remove();n.parentNode=this;this.childNodes.push(n)}}
+  replaceChildren(...nodes){for(const n of this.childNodes)n.parentNode=null;this.childNodes=[];this._text='';this.append(...nodes)}
+  remove(){if(this.parentNode){this.parentNode.childNodes=this.parentNode.childNodes.filter(n=>n!==this);this.parentNode=null}}
+  setAttribute(name,value){
+    this.attributes[name]=String(value);
+    if(name==='class')this.className=String(value);
+    if(name==='hidden')this.hidden=true;
+    if(name==='disabled')this.disabled=true;
+    if(name==='value')this.value=String(value);
+    if(name==='type')this.type=String(value);
+    if(name.startsWith('data-'))this.dataset[name.slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]=String(value);
+  }
+  getAttribute(name){return this.attributes[name]??null}
+  removeAttribute(name){delete this.attributes[name];if(name==='hidden')this.hidden=false;}
+  matches(selector){
+    if(selector.startsWith('#'))return this.id===selector.slice(1);
+    let attr=/^([a-z]+)?\[([a-z-]+)(?:="([^"]*)")?\]$/i.exec(selector);
+    if(attr)return(!attr[1]||this.tagName===attr[1].toUpperCase())&&this.getAttribute(attr[2])!==null&&(attr[3]===undefined||this.getAttribute(attr[2])===attr[3]);
+    const cls=/^([a-z]+)?\.([a-z-]+)$/i.exec(selector);
+    if(cls)return(!cls[1]||this.tagName===cls[1].toUpperCase())&&this.classList.contains(cls[2]);
+    return this.tagName===selector.toUpperCase();
+  }
+  querySelectorAll(selector){let result=[];for(const child of this.children){if(child.matches(selector))result.push(child);result.push(...child.querySelectorAll(selector))}return result}
+  querySelector(selector){return this.querySelectorAll(selector)[0]??null}
+  addEventListener(name,fn,options){const arr=this.events.get(name)||[];arr.push({fn,once:!!options?.once});this.events.set(name,arr)}
+  dispatch(name,extra={}){const event={target:this,...extra};this['on'+name]?.(event);for(const item of [...(this.events.get(name)||[])]){if(item.once)this.events.set(name,(this.events.get(name)||[]).filter(x=>x!==item));item.fn(event)}}
+  click(){if(!this.disabled)this.dispatch('click')}
+  load(){this.currentTime=0;this.readyState=this.src?1:0;if(this.src)this.dispatch('loadedmetadata')}
+  play(){this.paused=false;this.dispatch('play');return Promise.resolve()}
+  pause(){if(!this.paused){this.paused=true;this.dispatch('pause')}}
+}
+class MockDocument {
+  constructor(){this.sources=[];this.root=new Element('#document',this);for(const child of parseDocument(html).children)this.root.append(this.convert(child));this.documentElement=this.root.querySelector('html')}
+  convert(n){if(n.type==='text')return this.createTextNode(n.data);const el=this.createElement(n.name||'comment');for(const [k,v] of Object.entries(n.attribs||{}))el.setAttribute(k,v);for(const c of n.children||[])el.append(this.convert(c));return el}
+  createElement(tag){return new Element(tag,this)}
+  createTextNode(s){return new Element('#text',this,String(s))}
+  getElementById(id){return this.root.querySelector('#'+id)}
+  querySelectorAll(s){return this.root.querySelectorAll(s)}
+  addEventListener(...args){this.root.addEventListener(...args)}
+}
+const turn=()=>new Promise(resolve=>setImmediate(resolve));
+const syntheticTracks=[
+  {id:'fixture-audio',title:'Fixture Noise',artist:'Local',kind:'audio',audio:true,art:false,seconds:60,bytes:30},
+  {id:'fixture-video',title:'Fixture Geometry',artist:'Local',kind:'video',audio:true,art:false,seconds:60,bytes:40},
+  {id:'fixture-silent',title:'Fixture Silent',artist:'Local',kind:'video',audio:false,art:false,seconds:60,bytes:20},
+];
+const externalResults=[
+  {id:'TESTabc1234',title:'Approved fixture',channel:'Fixture',url:'https://www.youtube.com/watch?v=TESTabc1234',embedAllowed:true},
+  {id:'TESTdef5678',title:'Unapproved fixture',channel:'Fixture',url:'https://www.youtube.com/watch?v=TESTdef5678',embedAllowed:false}
+];
+function createApp(initData=''){
+  const doc=new MockDocument(),requests=[],opened=[],timers=new Map(),intervals=new Map();let tick=0,nextTimer=1,ready=false;
+  let state={current:null,queue:[],position:0,volume:.85,repeat:'off',shuffle:false,speed:1,autoplay:false,theme:'dark',mode:'audio'};
+  const snapshot=()=>({session:'fixture-session',tracks:syntheticTracks,playlists:[],recent:[],player:state});
+  const response=(data,status=200)=>({ok:status>=200&&status<300,status,json:async()=>structuredClone(data)});
+  const fetch=async(path,opts)=>{
+    // Prevent unforeseen API requests from touching any real network.
+    assert.ok(path.startsWith('/api/'),path);
+    const parsed=new URL(path,'https://fixture.invalid'),body=opts.body?JSON.parse(opts.body):undefined;
+    requests.push({path,method:opts.method,headers:opts.headers,body});
+    const verified=validateInitData(String(opts.headers.authorization||'').slice(4),token);
+    if(!verified)return response({error:'No session'},401);
+    if(parsed.pathname==='/api/player/bootstrap')return response(snapshot());
+    assert.equal(opts.headers['x-vynox-session'],'fixture-session');
+    if(parsed.pathname==='/api/room/list')return response({own:null,shareBase:null});
+    if(parsed.pathname==='/api/player/search')return response({local:[],youtube:{source:'youtube-data-api',status:'ok',results:externalResults},links:[]});
+    if(parsed.pathname==='/api/player/heard'||parsed.pathname==='/api/player/library')return response(snapshot());
+    if(parsed.pathname==='/api/player/state'){state=body;return response({player:state})}
+    throw new Error('Unexpected mock request: '+path);
+  };
+  const delay=(map,fn,ms)=>{const id=nextTimer++;map.set(id,{fn,at:tick+Number(ms||0)});return id};
+  async function advance(ms){
+    const end=tick+ms;
+    while(true){
+      const due=[...timers.entries()].filter(([,v])=>v.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];
+      if(!due)break;timers.delete(due[0]);tick=due[1].at;due[1].fn();await turn();
+    }
+    tick=end;await turn();
+  }
+  const win={Telegram:initData?{WebApp:{initData,ready(){ready=true},expand(){},openLink(url){opened.push(url)}}}:undefined,scrollTo(){},addEventListener(){},open(url){opened.push(url)}};
+  runInNewContext(script,{window:win,document:doc,location:{origin:'https://fixture.invalid'},navigator:{},URL,performance:{now:()=>tick},fetch,
+    setTimeout:(fn,ms)=>delay(timers,fn,ms),clearTimeout:id=>timers.delete(id),setInterval:(fn,ms)=>delay(intervals,fn,ms),clearInterval:id=>intervals.delete(id)},
+    {filename:'web/listening-room/app.js'});
+  const id=id=>doc.getElementById(id);
+  const byLabel=label=>doc.root.querySelector('[aria-label="'+label+'"]');
+  const named=(name,root=doc.root)=>root.querySelectorAll('button').find(b=>b.textContent===name);
+  const choice=label=>id('modalBody').querySelectorAll('.media-choice-option').find(b=>b.querySelector('strong')?.textContent===label);
+  const navigate=async page=>{doc.root.querySelector('[data-page="'+page+'"]').click();await turn()};
+  const click=async node=>{assert.ok(node,'Expected a rendered button');node.click();await turn()};
+  return {doc,id,byLabel,named,choice,navigate,click,requests,opened,advance,get ready(){return ready},get state(){return state}};
+}
+
+test('actual Mini App script denies absent and forged initData, accepts synthetically signed direct launch',async()=>{
+  const anonymous=createApp();await turn();
+  assert.equal(anonymous.id('app').hidden,true);assert.equal(anonymous.id('gate').hidden,false);
+  assert.match(anonymous.id('gateTitle').textContent,/Access denied.*Telegram/);assert.equal(anonymous.requests.length,0);
+  const forged=createApp('forged');await turn();
+  assert.equal(forged.id('app').hidden,true);assert.equal(forged.requests.length,1);
+  const app=createApp(signed());await turn();
+  assert.equal(app.ready,true);assert.equal(app.id('gate').hidden,true);assert.equal(app.id('app').hidden,false);
+  assert.equal(app.requests[0].path,'/api/player/bootstrap');assert.equal(app.id('headerTitle').textContent,'Discover');
+});
+
+test('metadata results show choices and only explicitly approved synthetic video creates iframe; closing removes it',async()=>{
+  const app=createApp(signed());await turn();await app.navigate('search');
+  const search=app.byLabel('Search tracks');search.value='synthetic';search.dispatch('input');
+  await app.advance(600);
+  assert.ok(app.requests.some(r=>r.path==='/api/player/search?q=synthetic'));
+  await app.click(app.byLabel('Choose playback for Unapproved fixture'));
+  assert.equal(app.choice('Audio').disabled,true);
+  await app.click(app.choice('Video'));
+  assert.deepEqual(app.opened,['https://www.youtube.com/watch?v=TESTdef5678']);
+  assert.equal(app.doc.root.querySelector('iframe'),null);
+  await app.click(app.id('closeModal'));
+  await app.click(app.byLabel('Choose playback for Approved fixture'));
+  assert.equal(app.choice('Audio').disabled,true);
+  await app.click(app.choice('Audio'));
+  assert.equal(app.doc.root.querySelector('iframe'),null);
+  await app.click(app.choice('Video'));
+  const iframe=app.doc.root.querySelector('iframe');
+  assert.ok(iframe?.isConnected);
+  assert.match(iframe.src,/^https:\/\/www\.youtube-nocookie\.com\/embed\/TESTabc1234\?/);
+  assert.equal(iframe.parentNode.className,'provider-embed');
+  assert.equal(app.id('modal').hidden,false);
+  assert.equal(app.doc.sources.filter(x=>x.tag==='IFRAME').length,1);
+  await app.click(app.id('closeModal'));
+  assert.equal(app.doc.root.querySelector('iframe'),null);
+  assert.equal(iframe.isConnected,false);assert.equal(app.id('modal').hidden,true);
+  assert.ok(app.requests.every(r=>r.path.startsWith('/api/')));
+  assert.equal(app.doc.sources.filter(x=>x.tag==='IFRAME').length,1);
+});
+
+test('local track choice uses correct private audio/video source, preserves seek when switching, and disables audio on silent video',async()=>{
+  const app=createApp(signed());await turn();await app.navigate('library');
+  await app.click(app.byLabel('Play Fixture Geometry'));
+  assert.ok(app.choice('Video'));assert.equal(app.choice('Audio only').disabled,false);
+  await app.click(app.choice('Video'));
+  const audio=app.id('audio'),video=app.id('personalVideo');
+  assert.equal(video.src,'/api/player/media?id=fixture-video&kind=video');
+  assert.equal(video.parentNode.className,'video-host');assert.equal(video.controls,true);
+  assert.equal(video.paused,false);
+  const seek=app.id('fullProgress');seek.value='17';seek.dispatch('change');
+  await app.advance(450);
+  assert.equal(video.currentTime,17);
+  assert.equal(app.state.mode,'video');assert.equal(app.state.position,17);
+  await app.click(app.named('Audio',app.id('modalBody')));
+  assert.equal(audio.src,'/api/player/media?id=fixture-video');
+  assert.equal(audio.currentTime,17);assert.equal(audio.paused,false);
+  assert.equal(video.parentNode.id,'mediaParking');
+  await app.advance(450);
+  assert.equal(app.state.mode,'audio');assert.equal(app.state.position,17);
+  await app.click(app.id('fullPlay'));assert.equal(audio.paused,true);
+  await app.click(app.id('fullPlay'));assert.equal(audio.paused,false);
+  await app.click(app.id('closeModal'));
+  await app.click(app.byLabel('Play Fixture Silent'));
+  assert.equal(app.choice('Audio only').disabled,true);
+  await app.click(app.choice('Video'));
+  assert.equal(video.src,'/api/player/media?id=fixture-silent&kind=video');
+  assert.equal(app.named('Audio',app.id('modalBody')),undefined);
+  await app.click(app.id('closeModal'));
+  await app.click(app.byLabel('Play Fixture Noise'));
+  assert.equal(audio.src,'/api/player/media?id=fixture-audio');assert.equal(audio.paused,false);
+  await app.advance(450);assert.equal(app.state.mode,'audio');
+});

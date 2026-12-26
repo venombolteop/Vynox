@@ -155,3 +155,20 @@ test('health failures are bounded, cached, and never disclose origins or malform
  const invalid=new PlayerDiscovery({apiKey:'',mediaBase:'http://example.com',fetcher:async()=>assert.fail('invalid origin must not fetch')});
  assert.equal((await invalid.status()).media.readiness,'unavailable');
 });
+
+test('official embeds are opt-in on exact approved IDs; upstream flags cannot enable them',async()=>{
+ const approved='MockVideo01',unapproved='MockVideo02';
+ const fixture=()=>new Response(JSON.stringify({results:[
+  {id:approved,title:'Synthetic fixture',channel:'Fixture'},
+  {id:unapproved,title:'Other fixture',embedAllowed:true,url:'https://untrusted.invalid'},
+ ]}));
+ const a=new PlayerDiscovery({mediaBase:'http://127.0.0.1:3200',mediaKey:'',apiKey:'',embedIds:approved+',../bad',fetcher:async(url)=>{assert.equal(url.pathname,'/v1/search');return fixture()}});
+ assert.equal(a.framePolicy(),'https://www.youtube-nocookie.com/embed/'+approved);
+ const r=await a.search(10,'fixture',[]);
+ assert.equal(r.youtube.results[0].embedAllowed,true);
+ assert.equal(r.youtube.results[1].embedAllowed,undefined);
+ assert.equal(r.youtube.results[1].url,'https://www.youtube.com/watch?v='+unapproved);
+ const b=new PlayerDiscovery({mediaBase:'http://127.0.0.1:3200',mediaKey:'',apiKey:'',embedIds:'',fetcher:async()=>fixture()});
+ assert.equal(b.framePolicy(),"'none'");
+ assert.ok((await b.search(10,'fixture',[])).youtube.results.every(x=>x.embedAllowed===undefined));
+});

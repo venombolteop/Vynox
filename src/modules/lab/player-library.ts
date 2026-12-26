@@ -10,9 +10,9 @@ export const MAX_UPLOAD = 32 * 1024 * 1024;
 const USER_LIMIT = 256 * 1024 * 1024, GLOBAL_LIMIT = 2 * 1024 * 1024 * 1024;
 export type Track = { id:string; title:string; artist:string; seconds:number; bytes:number; art:boolean; added:number; favorite:boolean; kind:'audio'|'video'; audio:boolean };
 export type PlayerState = { queue:string[]; current:string|null; position:number; volume:number; repeat:'off'|'all'|'one';
-  shuffle:boolean; speed:number; autoplay:boolean; theme:'dark'|'light' };
+  shuffle:boolean; speed:number; autoplay:boolean; theme:'dark'|'light'; mode:'audio'|'video' };
 export const initialPlayer = ():PlayerState => ({queue:[], current:null, position:0, volume:.85,
-  repeat:'off', shuffle:false, speed:1, autoplay:false, theme:'dark'});
+  repeat:'off', shuffle:false, speed:1, autoplay:false, theme:'dark', mode:'audio'});
 const text = (value:unknown,max:number) => typeof value==='string' ? value.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,max) : '';
 type TrackRow = {id:string;title:string;artist:string;seconds:number;bytes:number;art:number;added:number;favorite:number;kind:'audio'|'video';audio:number};
 const track = (row:TrackRow):Track => ({...row,art:!!row.art,favorite:!!row.favorite,audio:!!row.audio});
@@ -137,11 +137,12 @@ export class PlayerLibrary {
     const queue=Array.isArray(raw.queue)?[...new Set(raw.queue.filter((id):id is string=>typeof id==='string'&&ids.has(id)))].slice(0,100):[];
     const current=typeof raw.current==='string'&&ids.has(raw.current)?raw.current:null;
     if(current&&!queue.includes(current))queue.unshift(current);
-    const seconds=current?this.get(user,current)!.seconds:0;
+    const item=current?this.get(user,current):undefined,seconds=item?.seconds??0;
+    const mode=item?.kind==='video'&&(item.audio===false||raw.mode!=='audio')?'video':'audio';
     const clamp=(value:unknown,min:number,max:number,fallback:number)=>typeof value==='number'&&Number.isFinite(value)?Math.min(max,Math.max(min,value)):fallback;
     return {queue,current,position:clamp(raw.position,0,seconds,0),volume:clamp(raw.volume,0,1,base.volume),
       repeat:raw.repeat==='all'||raw.repeat==='one'?raw.repeat:'off',shuffle:raw.shuffle===true,
-      speed:clamp(raw.speed,.75,1.5,1),autoplay:raw.autoplay===true,theme:raw.theme==='light'?'light':'dark'};
+      speed:clamp(raw.speed,.75,1.5,1),autoplay:raw.autoplay===true,theme:raw.theme==='light'?'light':'dark',mode};
   }
   state(user:number):PlayerState{
     const row=this.db.prepare('SELECT data FROM player WHERE user=?').get(user);
