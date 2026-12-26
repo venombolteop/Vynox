@@ -16,9 +16,10 @@
       <button data-page="library"><i data-icon="library"></i><span>Library</span></button>
       <button data-page="queue"><i data-icon="queue"></i><span>Queue</span></button>
       <button data-page="rooms"><i data-icon="rooms"></i><span>Rooms</span></button>
+      <button data-page="games"><i data-icon="games"></i><span>Arcade</span></button>
       <button data-page="settings"><i data-icon="settings"></i><span>Settings</span></button>
     </nav>
-    <div class="rail-bottom"><span class="dot"></span> Authenticated<br><small>PRIVATE • AUTHORIZED AUDIO</small></div>
+    <div class="rail-bottom"><span class="dot"></span> Authenticated<br><small>PRIVATE • AUTHORIZED MEDIA</small></div>
   </aside>
   <div class="workspace">
     <header class="header"><div class="mobile-brand"><div class="mark">V</div><div><b>VYNOX</b><small>MUSIC STUDIO</small></div></div><div class="header-title" id="headerTitle">Discover</div>
@@ -42,8 +43,9 @@
     <button data-page="library"><i data-icon="library"></i><span>Library</span></button>
     <button data-page="queue"><i data-icon="queue"></i><span>Queue</span></button>
     <button data-page="rooms"><i data-icon="rooms"></i><span>Rooms</span></button>
+    <button data-page="games"><i data-icon="games"></i><span>Arcade</span></button>
   </nav>
-  <audio id="audio" preload="metadata"></audio><audio id="roomAudio" preload="auto"></audio>
+  <audio id="audio" preload="metadata"></audio><div id="mediaParking" aria-hidden="true"><video id="personalVideo" preload="metadata" playsinline></video></div><audio id="roomAudio" preload="auto"></audio>
   <div id="toast" role="status" aria-live="polite" hidden></div>
   <div class="modal-backdrop" id="modal" hidden><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><div class="modal-heading"><h2 id="modalTitle"></h2><button id="closeModal" class="icon-button" aria-label="Close"><i data-icon="close"></i></button></div><div id="modalBody"></div></section></div>
 </div>

@@ -65,3 +65,19 @@ i svg,.icon svg{width:100%;height:100%;fill:none;stroke:currentColor;stroke-widt
  .modal-backdrop{place-items:end center;padding:0}.modal{width:100%;max-height:90dvh;padding:17px 15px calc(18px + env(safe-area-inset-bottom,0px));border-radius:24px 24px 0 0;border-bottom:0}.modal-heading h2{font-size:20px}#toast{bottom:calc(148px + env(safe-area-inset-bottom,0px))}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;scroll-behavior:auto!important}}
+
+/* Music Studio V3: media and arcade */
+#mediaParking{display:none}
+.video-host,.upload-preview{width:100%;max-width:100%;border-radius:17px;overflow:hidden;background:#04060d;aspect-ratio:16/9;margin:6px 0 16px}
+.video-host video{display:block;width:100%;height:100%;object-fit:contain}
+.video-art:after{content:"▶";z-index:2;inset:auto 3px 3px auto;width:16px;height:16px;display:grid;place-items:center;transform:none;border-radius:5px;background:#000a;border:0;color:#fff;font-size:10px}
+.discovery-result{display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px}
+.discovery-result .secondary{flex:none}.discovery-result strong{white-space:normal}
+.arcade-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:16px 0}
+.arcade-card{display:grid;align-content:start;gap:10px;background:linear-gradient(150deg,var(--raised),var(--card))}
+.arcade-card h2{margin:0}.arcade-card p,.arcade-card .subheading{margin:0}
+.arcade-emblem{font-size:40px;font-weight:900;color:var(--accent);width:60px;height:60px;background:var(--surface);border:1px solid var(--line);border-radius:16px;display:grid;place-items:center}
+.arcade-challenge{padding:20px}.arcade-sequence{display:flex;gap:8px;justify-content:center}.pattern-tile,.pattern-btn{display:grid;place-items:center;min-width:40px;min-height:52px;padding:8px;border-radius:12px;background:var(--raised);border:1px solid var(--line);font-size:24px;font-weight:900;color:var(--accent)}.arcade-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:10px 0}.arcade-options .primary{min-height:52px}
+.leader-row{display:grid;grid-template-columns:32px minmax(0,1fr) auto;gap:8px;align-items:center;padding:12px 4px;border-bottom:1px solid var(--line)}.leader-row:last-child{border:0}.leader-row strong{overflow-wrap:anywhere}.leader-rank{font-size:14px;color:var(--accent)}
+@media(max-width:760px){.bottom-nav{grid-template-columns:repeat(6,minmax(0,1fr))}.bottom-nav button{font-size:9px}.arcade-grid{gap:8px}.arcade-card{padding:13px}.arcade-emblem{width:46px;height:46px;font-size:30px}.arcade-sequence{gap:5px}.pattern-tile{min-width:34px;min-height:46px}.video-host{margin:0 0 12px}}
+.arcade-challenge input[type=number]{width:100%;min-width:0;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:11px;padding:12px}

@@ -14,6 +14,8 @@ import { materialize, ownUpload } from './source.js';
 import type { LabDeps } from './install.js';
 import { PlayerLibrary } from './player-library.js';
 import { PlayerApi, playerJson } from './player-api.js';
+import { PlayerDiscovery } from './player-discovery.js';
+import { PlayerGames } from './player-games.js';
 
 const tokenPattern = /^[a-f0-9]{32}$/;
 const emojiSet = new Set(['🔥','❤️','👏','🎶','😍','⚡']);
@@ -204,7 +206,7 @@ export class ListeningRooms {
   close(){clearInterval(this.timer);for(const r of this.rooms.values())this.remove(r);}
 }
 type ServerOptions = { rooms: ListeningRooms; botToken:string; origin:string; member:(chat:number,user:number)=>Promise<boolean>;
-  now?:()=>number; assets?:string; player?:PlayerApi; shareBase?:string; updating?:()=>Promise<boolean> };
+  now?:()=>number; assets?:string; player?:PlayerApi; discovery?:PlayerDiscovery; shareBase?:string; updating?:()=>Promise<boolean> };
 const json = (res:ServerResponse,code:number,data:unknown) => {
   res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data));
 };
@@ -218,6 +220,7 @@ async function body(req:IncomingMessage) {
 }
 export function makeRoomServer(options:ServerOptions) {
   const {rooms,botToken,origin,member,player}=options,now=options.now??Date.now;
+  const discovery=options.discovery??new PlayerDiscovery({now}),games=player?new PlayerGames(player.library.db,now):undefined;
   const assets=options.assets??resolve(import.meta.dirname,'../../../web/listening-room');
   const files=new Map([
     ['/',{type:'text/html; charset=utf-8',data:readFileSync(join(assets,'index.html'))}],
@@ -245,6 +248,21 @@ export function makeRoomServer(options:ServerOptions) {
     if(!bucket&&rate.size>=4096){json(res,429,{error:'Too many clients'});return;}
     if(!bucket||time-bucket.start>=60_000){bucket={start:time,count:0};rate.set(auth.user,bucket);}
     if(++bucket.count>180){json(res,429,{error:'Slow down'});return;}
+    if(player&&(path==='/api/player/search'||path==='/api/player/providers'||path==='/api/player/games'||path.startsWith('/api/player/games/'))){
+      if(!player.active(auth.user,req.headers['x-vynox-session'])){json(res,409,{error:'Reopen in Telegram.'});return;}
+      try{
+        if(path==='/api/player/providers'&&req.method==='GET'){json(res,200,await discovery.status());return;}
+        if(path==='/api/player/search'&&req.method==='GET'){json(res,200,await discovery.search(auth.user,url.searchParams.get('q'),player.library.list(auth.user)));return;}
+        if(path==='/api/player/games'&&req.method==='GET'&&games){json(res,200,games.dashboard(auth.user));return;}
+        if(req.method==='POST'&&games){
+          const data=await body(req).catch(()=>{throw new LabError('Invalid request.');});
+          if(path==='/api/player/games/profile'){json(res,200,games.profile(auth.user,data));return;}
+          if(path==='/api/player/games/start'){json(res,200,games.start(auth.user,data.game));return;}
+          if(path==='/api/player/games/finish'){json(res,200,games.finish(auth.user,data.id,data.answer));return;}
+        }
+        json(res,405,{error:'Method not allowed.'});
+      }catch(e){json(res,e instanceof LabError?400:500,{error:e instanceof LabError?e.message:'Unable to complete that operation.'});}return;
+    }
     if(path.startsWith('/api/player/')&&player){await player.handle(req,res,url,auth.user);return;}
     if(path==='/api/room/list'&&req.method==='GET'){
       const r=rooms.ownPrivate(auth.user);json(res,200,{own:r?{token:r.token,title:r.title,expires:r.expires}:null,

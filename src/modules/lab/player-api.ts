@@ -28,14 +28,21 @@ function readMeta(value:unknown,max:number){
  if(typeof value!=='string'||value.length>2000)return '';
  try{return decodeURIComponent(value).replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,max);}catch{return '';}
 }
+type ProbeStream={index:number;codec_type?:string;width?:number;height?:number;disposition?:{attached_pic?:number}};
 async function probe(ffmpeg:string,source:string,signal:AbortSignal){
  const raw=await runTool(join(dirname(ffmpeg),'ffprobe'),['-v','error',...localMediaInput,source,
-  '-show_entries','format=duration:format_tags=title,artist:stream=codec_type','-of','json'],signal,{maxOutput:32768});
- const p=JSON.parse(raw) as {format?:{duration?:string;tags?:Record<string,string>};streams?:{codec_type?:string}[]};
- const seconds=Number(p.format?.duration);
- if(!p.streams?.some(s=>s.codec_type==='audio')||!Number.isFinite(seconds)||seconds<1||seconds>300.3)
-  throw new LabError('Use an audio file between one second and five minutes.');
- return {seconds,tags:p.format?.tags??{},cover:p.streams.some(s=>s.codec_type==='video')};
+  '-show_entries','format=duration:format_tags=title,artist:stream=index,codec_type,width,height:stream_disposition=attached_pic','-of','json'],signal,{maxOutput:32768});
+ const p=JSON.parse(raw) as {format?:{duration?:string;tags?:Record<string,string>};streams?:ProbeStream[]};
+ const seconds=Number(p.format?.duration),streams=(p.streams??[]).filter(s=>Number.isSafeInteger(s.index)&&s.index>=0);
+ const audio=streams.find(s=>s.codec_type==='audio');
+ const video=streams.find(s=>s.codec_type==='video'&&!s.disposition?.attached_pic);
+ const cover=streams.find(s=>s.codec_type==='video'&&s.disposition?.attached_pic)??video;
+ if((!audio&&!video)||!Number.isFinite(seconds)||seconds<1||seconds>300.3)
+  throw new LabError('Use an audio or video file between one second and five minutes.');
+ // Bound decoded frame size before sending untrusted input to the encoder.
+ if(video&&(!Number.isSafeInteger(video.width)||!Number.isSafeInteger(video.height)||video.width!<2||video.height!<2||video.width!>4096||video.height!>4096))
+  throw new LabError('Video dimensions must be between 2 and 4096 pixels.');
+ return {seconds,tags:p.format?.tags??{},audio,video,cover};
 }
 export class PlayerApi{
  private sessions=new Map<number,Session>();
@@ -76,15 +83,15 @@ export class PlayerApi{
   const now=this.now();let usage=this.mediaRate.get(session.user);
   if(!usage||now-usage.since>=60_000){usage={since:now,count:0};this.mediaRate.set(session.user,usage);}
   if(++usage.count>180){playerJson(res,429,{error:'Slow down.'});return;}
-  const id=url.searchParams.get('id'),kind=url.searchParams.get('kind')==='art'?'jpg':'mp3';
+  const id=url.searchParams.get('id'),requested=url.searchParams.get('kind'),kind=requested==='art'?'jpg':requested==='video'?'mp4':'mp3';
   if(!validTrackId(id)){playerJson(res,404,{error:'Media not found.'});return;}
   const file=this.library.media(session.user,id,kind);
   if(!file){playerJson(res,404,{error:'Media not found.'});return;}
   let size:number;try{size=statSync(file).size;}catch{playerJson(res,404,{error:'Media not found.'});return;}
-  const type=kind==='jpg'?'image/jpeg':'audio/mpeg';
+  const type=kind==='jpg'?'image/jpeg':kind==='mp4'?'video/mp4':'audio/mpeg';
   let start=0,end=size-1,partial=false;
   const header=req.headers.range;
-  if(header&&kind==='mp3'){
+  if(header&&kind!=='jpg'){
    const m=/^bytes=(\d*)-(\d*)$/.exec(header);
    if(!m||(!m[1]&&!m[2])){res.writeHead(416,{'Content-Range':'bytes */'+size});res.end();return;}
    if(!m[1])start=Math.max(0,size-Number(m[2]));
@@ -99,23 +106,23 @@ export class PlayerApi{
  }
  private async upload(req:IncomingMessage,user:number){
   this.prune();
-  if(this.stopped||req.headers['x-vynox-rights']!=='own')throw new LabError('Confirm your rights to process and store this audio.');
+  if(this.stopped||req.headers['x-vynox-rights']!=='own')throw new LabError('Confirm your rights to process and store this media.');
   const mime=String(req.headers['content-type']??'').split(';')[0]!;
-  if(!mime.startsWith('audio/')&&!['application/octet-stream','video/mp4'].includes(mime))throw new LabError('Choose an audio file.');
+  if(!mime.startsWith('audio/')&&!mime.startsWith('video/')&&mime!=='application/octet-stream')throw new LabError('Choose an audio or video file.');
   const length=Number(req.headers['content-length']??0);
-  if(!Number.isFinite(length)||length<0||length>MAX_UPLOAD)throw new LabError('Audio exceeds 32 MiB.');
+  if(!Number.isFinite(length)||length<0||length>MAX_UPLOAD)throw new LabError('Media exceeds 32 MiB.');
   if(this.receiving.has(user)||this.receiving.size>=3||[...this.uploads.values()].some(j=>j.user===user&&['queued','processing'].includes(j.status))||
     this.uploads.size>=128)throw new LabError('An upload is already in progress or the queue is full.');
   this.library.assertCapacity(user);this.receiving.add(user);
   let directory:string|undefined;
   try{
    directory=await mkdtemp(join(this.temp,'upload-'));
-   const source=join(directory,'source.audio'),hash=createHash('sha256');
+   const source=join(directory,'source.media'),hash=createHash('sha256');
    let bytes=0;
-   const meter=new Transform({transform(chunk:Buffer,_enc,done){bytes+=chunk.length;if(bytes>MAX_UPLOAD){done(new LabError('Audio exceeds 32 MiB.'));return;}
+   const meter=new Transform({transform(chunk:Buffer,_enc,done){bytes+=chunk.length;if(bytes>MAX_UPLOAD){done(new LabError('Media exceeds 32 MiB.'));return;}
      hash.update(chunk);done(null,chunk);}});
    await pipeline(req,meter,createWriteStream(source,{flags:'wx',mode:0o600}),{signal:AbortSignal.timeout(120_000)});
-   if(!bytes)throw new LabError('Empty audio file.');
+   if(!bytes)throw new LabError('Empty media file.');
    const sha=hash.digest('hex'),id=randomBytes(12).toString('hex');
    const title=readMeta(req.headers['x-vynox-title'],120),artist=readMeta(req.headers['x-vynox-artist'],80);
    const prior=this.library.findSha(user,sha);
@@ -128,21 +135,34 @@ export class PlayerApi{
    const ownedDir=directory;directory=undefined;
    const progress=async(message:string)=>{job.status='processing';job.message=message;};
    void this.jobs.submit(user,180_000,progress,async task=>{
-    await task.progress('Checking audio…');
-    const meta=await probe(this.ffmpeg,source,task.signal),output=join(task.directory,'audio.mp3');
-    await task.progress('Preparing private streaming copy…');
-    await runTool(this.ffmpeg,[...ffmpegBase,...localMediaInput,source,'-map','0:a:0','-vn','-sn','-dn','-t','300',
-      '-map_metadata','-1','-c:a','libmp3lame','-b:a','128k',output],task.signal);
-    let cover:string|undefined;
+    await task.progress('Checking media…');
+    const meta=await probe(this.ffmpeg,source,task.signal);
+    let output:string|undefined,video:string|undefined,cover:string|undefined;
+    if(meta.audio){
+      output=join(task.directory,'audio.mp3');
+      await task.progress('Preparing private audio copy…');
+      await runTool(this.ffmpeg,[...ffmpegBase,...localMediaInput,source,'-map','0:'+meta.audio.index,'-vn','-sn','-dn','-t','300',
+        '-map_metadata','-1','-map_chapters','-1','-c:a','libmp3lame','-b:a','128k',output],task.signal);
+    }
+    if(meta.video){
+      video=join(task.directory,'video.mp4');
+      await task.progress('Preparing private video copy (up to 720p)…');
+      await runTool(this.ffmpeg,[...ffmpegBase,'-filter_threads','2',...localMediaInput,source,
+       '-map','0:'+meta.video.index,...(meta.audio?['-map','0:'+meta.audio.index]:['-an']),'-sn','-dn','-t','300',
+       '-map_metadata','-1','-map_chapters','-1','-vf','scale=w=min(1280\\,iw):h=min(720\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,fps=30',
+       '-c:v','libx264','-threads','2','-preset','veryfast','-pix_fmt','yuv420p','-b:v','650k','-maxrate','850k','-bufsize','1700k',
+       ...(meta.audio?['-c:a','aac','-b:a','96k','-ac','2']:[]),'-movflags','+faststart',video],task.signal);
+    }
     if(meta.cover){
       const image=join(task.directory,'cover.jpg');
-      try{await runTool(this.ffmpeg,[...ffmpegBase,...localMediaInput,source,'-map','0:v:0','-frames:v','1',
+      try{await runTool(this.ffmpeg,[...ffmpegBase,...localMediaInput,video??source,
+       '-map',video?'0:v:0':'0:'+meta.cover.index,'-frames:v','1',
        '-vf','scale=320:320:force_original_aspect_ratio=decrease','-q:v','5',image],task.signal);
        if(statSync(image).size<=256*1024)cover=image;
-      }catch{/* Embedded cover is optional. */}
+      }catch{/* Preview artwork is optional. */}
     }
     task.signal.throwIfAborted();
-    return this.library.add(user,{sha,seconds:meta.seconds,title:title||meta.tags.title||'Untitled audio',artist:artist||meta.tags.artist||''},output,cover);
+    return this.library.add(user,{sha,seconds:meta.seconds,title:title||meta.tags.title||(video?'Untitled video':'Untitled audio'),artist:artist||meta.tags.artist||''},output,cover,video);
    }).then(item=>{job.status='ready';job.message='Added to your library.';job.track=item;},
     error=>{job.status='failed';job.message=publicError(error);})
     .finally(()=>{job.expires=this.now()+ttl;void rm(ownedDir,{recursive:true,force:true}).catch(()=>{});});
