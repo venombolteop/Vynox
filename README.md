@@ -326,3 +326,7 @@ See [PampaRobot attribution](docs/third-party/PampaRobot-NOTICE) and [its includ
 Reply to **your own authorized, non-forwarded** audio (up to 32 MiB / five minutes) with `/remix own`. Choose Slowed + reverb, Nightcore, 8D or Bass boost. The bot returns an audio file and keeps scoped rendered outputs in VM_STATE_DIR for up to 24 hours (256 MiB limit). Use only your own audio or material you have permission to process and share in the current chat. No external lookup or download is used by this feature.
 
 One CPU media job runs at a time, with up to eight waiting and one active request per user; tasks expire after three minutes, temporary input/output files are removed and the updater waits for the queue to drain. FFmpeg must include libmp3lame.
+
+## 🎬 Visualizer Clip
+
+Reply to your authorized audio with `/visualizer own` or `/visualizer own Happy birthday`. A 720×1280, 15-second MP4 includes the embedded album art (or a local abstract graphic), an animated waveform, title, optional dedication and bot username. Uses the first 15 seconds, padding short clips with silence; FFmpeg needs libx264 and AAC. Jobs share the same bounded queue.

@@ -8,6 +8,7 @@ import { commandContext } from '../../config/scope.js';
 import { logFailure } from '../../log.js';
 import { LabError, LabJobs, RemixCache } from './jobs.js';
 import { effects, isEffect, renderRemix } from './remix.js';
+import { makeVisualizer, clipWidth, clipHeight, clipSeconds } from './visualizer.js';
 import { materialize, ownUpload, type Uploaded } from './source.js';
 
 export type LabDeps = { tg: TelegramClient; dispatcher: Dispatcher; stateDir: string; ffmpeg: string;
@@ -37,13 +38,35 @@ export function installLab(deps: LabDeps) {
     }), 14_000);
     sessions.set(token, { source, chat: m.chat.id, actor, message: sent.id, expires: Date.now() + sessionMs });
   }
+  async function visualizer(m: Message, actor: number, args: string) {
+    if (await updating() || shutdown.signal.aborted) return;
+    const match = /^own(?:\s+([\s\S]{1,100}))?$/.exec(args);
+    if (!match) throw new LabError('Reply to your authorized audio with /visualizer own [dedication].');
+    const source = await ownUpload(tg, m, actor);
+    const receipt = await tg.sendText(m.chat.inputPeer, '🎬 Visualizer queued…', { replyTo: m.id, abortSignal: AbortSignal.timeout(8_000) });
+    const progress = async (text: string) => { await bounded(tg.editMessage({ chatId: m.chat.inputPeer,
+      message: receipt.id, text: '🎬 Visualizer · ' + text }), 7_000).catch(() => {}); };
+    await jobs.submit(actor, 180_000, progress, async task => {
+      await task.progress('Reading upload…');
+      const input = join(task.directory, 'input.audio'), output = join(task.directory, 'visualizer.mp4');
+      await materialize(tg, source, input, task.signal);
+      await task.progress('Creating 15-second vertical video…');
+      await makeVisualizer(ffmpeg, input, task.directory, output, { title: source.title, artist: source.performer,
+        dedication: match[1], username: botHandles[0] }, task.signal);
+      await task.progress('Uploading…');
+      await tg.sendMedia(m.chat.inputPeer, { type: 'video', file: output, fileName: 'visualizer.mp4',
+        width: clipWidth, height: clipHeight, duration: clipSeconds, supportsStreaming: true },
+        { replyTo: receipt.id, abortSignal: task.signal });
+      await task.progress('Finished ✓');
+    }).catch(async error => { await report(error, m.chat.id); await progress(publicError(error)); });
+  }
   dispatcher.onNewMessage(m => {
     if (m.isOutgoing || m.isService) return;
     const input = readBotCommand(m.text, botHandles);
     const actor = m.sender;
     const scope = commandContext(m.chat, actor);
-    if (!input || input.word !== 'remix' || scope !== 'group' && scope !== 'dm') return;
-    void remix(m, actor.id, input.args).catch(async error => {
+    if (!input || !['remix', 'visualizer'].includes(input.word) || scope !== 'group' && scope !== 'dm') return;
+    void (input.word === 'visualizer' ? visualizer : remix)(m, actor.id, input.args).catch(async error => {
       await report(error, m.chat.id);
       await tg.sendText(m.chat.inputPeer, publicError(error), { replyTo: m.id, abortSignal: AbortSignal.timeout(8_000) }).catch(() => {});
     });
