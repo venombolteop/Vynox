@@ -396,3 +396,16 @@ button.discovery-result:hover,button.discovery-result:focus-visible {
 .private-delete-confirm { background:var(--surface); border:1px solid var(--line); padding:10px; border-radius:11px; }
 .private-delete-confirm p { margin:0; }
 @media(max-width:360px) { .private-video-row { padding:10px; } .private-upload { padding:11px; } }
+
+/* Streaming vs buffered playback: real actions only, no unavailable faux controls. */
+.track-summary{display:flex;min-width:0;gap:12px;align-items:center;padding:8px 2px}
+.track-summary .track-meta{flex:1;min-width:0;overflow:hidden}
+.local-media-choice{min-width:0;border:1px solid var(--line);background:var(--card);border-radius:15px;padding:9px}
+.local-media-choice .media-choice-option{border:0;background:transparent}
+.local-media-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin-top:5px}
+.local-media-actions>*{min-width:0;max-width:100%;width:100%}
+.save-media{display:inline-flex;justify-content:center;align-items:center;text-align:center;text-decoration:none;min-height:38px;min-width:0;color:var(--text);overflow-wrap:anywhere}
+.save-media:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.discovery-action{font-size:11px;padding:7px 9px;text-align:center;white-space:normal;max-width:100px}
+.discovery-result .track-meta strong{-webkit-line-clamp:2}
+@media(max-width:360px){.discovery-result:has(.discovery-thumb)>.discovery-action{max-width:100%}.local-media-actions{grid-template-columns:minmax(0,1fr)}}

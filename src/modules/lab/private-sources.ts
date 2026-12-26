@@ -7,8 +7,8 @@ const ttl=60*60_000,maxConsents=4096;
 const validUser=(user:number)=>Number.isSafeInteger(user)&&user>0;
 
 /**
- * Optional private local-library category. Disabled unless explicitly enabled
- * by the operator, and separately disabled for each authenticated user until
+ * Private local-library category is available unless explicitly disabled
+ * by the operator (invalid values fail closed), and remains disabled for each user until
  * explicit adult/legal-use confirmation. No external URLs, lookup or streams.
  * The caller MUST verify signed Telegram initData and current main session.
  */
@@ -16,7 +16,8 @@ export class PrivateSources {
  readonly available:boolean;
  private consent=new Map<number,Consent>();
  constructor(env:Record<string,string|undefined>=process.env,private now=Date.now){
-  this.available=env.VM_LISTEN_PRIVATE_ENABLED==='1';
+  const setting=env.VM_LISTEN_PRIVATE_ENABLED;
+  this.available=setting===undefined||setting==='1';
  }
  private allowed(user:number,session:string){
   return this.available&&validUser(user)&&sessionId.test(session);

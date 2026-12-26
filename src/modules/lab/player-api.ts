@@ -28,6 +28,24 @@ function readMeta(value:unknown,max:number){
  if(typeof value!=='string'||value.length>2000)return '';
  try{return decodeURIComponent(value).replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,max);}catch{return '';}
 }
+// Filename metadata is user-controlled. Strip path/device/control characters,
+// keep the extension fixed by the stored encoding, and send an ASCII fallback
+// plus the UTF-8 RFC 5987 filename for clients supporting non-Latin names.
+function attachmentName(title:string,extension:'mp3'|'mp4'){
+ const raw=title.toWellFormed().normalize('NFC')
+  .replace(/[\p{Cc}\p{Cf}<>:"/\\|?*%]/gu,'_').replace(/\s+/gu,' ').trim()
+  .replace(/^[. ]+|[. ]+$/g,'');
+ const chars=Array.from(raw).slice(0,96);while(Buffer.byteLength(chars.join(''),'utf8')>180)chars.pop();
+ let name=chars.join('').replace(/[. ]+$/g,'')||'Vynox media';
+ const reserved=/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+ if(reserved.test(name))name='Vynox '+name;
+ let fallback=name.normalize('NFKD').replace(/[^a-zA-Z0-9 ._-]/g,'_').replace(/_+/g,'_')
+  .replace(/^[. _-]+|[. _-]+$/g,'')||'Vynox media';
+ if(reserved.test(fallback))fallback='Vynox '+fallback;
+ const filename=name+'.'+extension;
+ const encoded=encodeURIComponent(filename).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());
+ return 'attachment; filename="'+fallback+'.'+extension+'"; filename*=UTF-8\'\''+encoded;
+}
 type ProbeStream={index:number;codec_type?:string;width?:number;height?:number;disposition?:{attached_pic?:number}};
 async function probe(ffmpeg:string,source:string,signal:AbortSignal){
  const raw=await runTool(join(dirname(ffmpeg),'ffprobe'),['-v','error',...localMediaInput,source,
@@ -104,7 +122,10 @@ export class PlayerApi{
    if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<start||start>=size){res.writeHead(416,{'Content-Range':'bytes */'+size});res.end();return;}
    partial=true;
   }
+  const download=url.searchParams.get('download')==='1'&&kind!=='jpg';
+  const disposition=download?attachmentName(this.library.get(session.user,id)?.title??'Vynox media',kind):undefined;
   res.writeHead(partial?206:200,{'Content-Type':type,'Content-Length':end-start+1,'Accept-Ranges':'bytes',
+   ...(disposition?{'Content-Disposition':disposition}:{}),
    'Cache-Control':'private, no-store',...(partial?{'Content-Range':'bytes '+start+'-'+end+'/'+size}:{})});
   if(req.method==='HEAD'){res.end();return;}
   await pipeline(createReadStream(file,{start,end}),res).catch(()=>{});

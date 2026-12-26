@@ -27,7 +27,9 @@ test('official API metadata only, validates ids, builds canonical links, dedupli
  let calls=0,now=1;
  const discovery=new PlayerDiscovery({mediaBase:'',mediaKey:'',apiKey:'fake-key',now:()=>now,fetcher:async(url,options)=>{
   calls++;
-  assert.equal(url.origin,'https://www.googleapis.com');assert.equal(url.pathname,'/youtube/v3/search');
+  assert.equal(url.origin,'https://www.googleapis.com');
+  if(url.pathname==='/youtube/v3/videos')return response([]);
+  assert.equal(url.pathname,'/youtube/v3/search');
   assert.equal(url.searchParams.get('key'),'fake-key');assert.equal(url.searchParams.get('type'),'video');
   assert.equal(url.searchParams.get('part'),'snippet');assert.equal(url.searchParams.get('maxResults'),'12');
   assert.equal(options.redirect,'error');assert.ok(options.signal instanceof AbortSignal);
@@ -39,8 +41,8 @@ test('official API metadata only, validates ids, builds canonical links, dedupli
   {id:'0123456789A',title:"Fractions '101'",channel:'Test',url:'https://www.youtube.com/watch?v=0123456789A',platform:'youtube',source:'youtube-data-api'},
  ]);
  assert.equal(r.youtube.status,'ok');assert.equal(JSON.stringify(r).includes('fake-key'),false);
- await discovery.search(101,'SKETCH',[]);assert.equal(calls,1);
- now+=30*60_000+1;await discovery.search(101,'sketch',[]);assert.equal(calls,2);
+ await discovery.search(101,'SKETCH',[]);assert.equal(calls,2);
+ now+=30*60_000+1;await discovery.search(101,'sketch',[]);assert.equal(calls,4);
 });
 test('concurrent same-query searches share metadata calls but retain separate own results',async()=>{
  let resolve,calls=0;
@@ -83,6 +85,7 @@ test('existing Venom API metadata is first and ignores untrusted returned URLs',
  let calls=0;
  const discovery=new PlayerDiscovery({mediaBase:'http://127.0.0.1:3200',mediaKey:'fake-media-key',apiKey:'fake-official-key',fetcher:async(url,options)=>{
   calls++;
+  if(url.pathname==='/youtube/v3/videos'){assert.equal(url.origin,'https://www.googleapis.com');return response([]);}
   assert.equal(url.href,'http://127.0.0.1:3200/v1/search');
   assert.equal(options.method,'POST');assert.equal(options.redirect,'error');
   assert.equal(options.headers['x-api-key'],'fake-media-key');
@@ -94,16 +97,16 @@ test('existing Venom API metadata is first and ignores untrusted returned URLs',
   ]}));
  }});
  const r=await discovery.search(1,'sketch',own);
- assert.equal(calls,1);assert.equal(r.youtube.source,'venom-media-api');
+ assert.equal(calls,2);assert.equal(r.youtube.source,'venom-media-api');
  assert.deepEqual(r.youtube.results,[{id:'Abcd_123-Xy',title:'Example sketch',channel:'Channel',url:'https://www.youtube.com/watch?v=Abcd_123-Xy',platform:'youtube',source:'venom-media-api',seconds:85}]);
  assert.equal(JSON.stringify(r).includes('fake-media-key'),false);assert.equal(JSON.stringify(r).includes('.invalid'),false);
 });
 test('Venom empty or failing metadata falls through to official YouTube; invalid origin is not fetched',async()=>{
  for(const primary of [new Response('{"results":[]}'),new Response('error',{status:502})]){
   const calls=[];
-  const d=new PlayerDiscovery({mediaBase:'https://metadata.example.test/',mediaKey:'fake',apiKey:'official',fetcher:async(url)=>{calls.push(url.origin);return url.hostname==='metadata.example.test'?primary:response([entry('Abcd_123-Xy')]);}});
+  const d=new PlayerDiscovery({mediaBase:'https://metadata.example.test/',mediaKey:'fake',apiKey:'official',fetcher:async(url)=>{calls.push(url.origin);return url.hostname==='metadata.example.test'?primary:url.pathname==='/youtube/v3/videos'?response([]):response([entry('Abcd_123-Xy')]);}});
   const r=await d.search(1,'example',[]);
-  assert.deepEqual(calls,['https://metadata.example.test','https://www.googleapis.com']);assert.equal(r.youtube.source,'youtube-data-api');
+  assert.deepEqual(calls,['https://metadata.example.test','https://www.googleapis.com','https://www.googleapis.com']);assert.equal(r.youtube.source,'youtube-data-api');
  }
  for(const base of ['http://example.test','https://user:pass@example.test','https://metadata.example.test/path','https://metadata.example.test/?x=1','file:///tmp/a']){
   const d=new PlayerDiscovery({mediaBase:base,apiKey:'',fetcher:async()=>assert.fail('invalid origin')});
@@ -171,4 +174,42 @@ test('official embeds are opt-in on exact approved IDs; upstream flags cannot en
  const b=new PlayerDiscovery({mediaBase:'http://127.0.0.1:3200',mediaKey:'',apiKey:'',embedIds:'',fetcher:async()=>fixture()});
  assert.equal(b.framePolicy(),"'none'");
  assert.ok((await b.search(10,'fixture',[])).youtube.results.every(x=>x.embedAllowed===undefined));
+});
+
+
+test('official batch eligibility allows only CC non-music embeddable metadata plus explicit approved IDs',async()=>{
+ const ids=['MockVideo01','MockVideo02','MockVideo03','MockVideo04','MockVideo05','MockVideo06','MockVideo07','MockVideo08'];
+ const [yes,standard,music,noembed,unknown,invalid,approved,absent]=ids;
+ let searchCalls=0,verifyCalls=0,now=1;
+ const d=new PlayerDiscovery({mediaBase:'',apiKey:'test',embedIds:approved,now:()=>now,fetcher:async(url,options)=>{
+  assert.equal(url.origin,'https://www.googleapis.com');assert.equal(options.method,'GET');
+  if(url.pathname==='/youtube/v3/search'){searchCalls++;return response(ids.map(id=>entry(id)));}
+  assert.equal(url.pathname,'/youtube/v3/videos');verifyCalls++;
+  assert.equal(url.searchParams.get('part'),'status,snippet');
+  assert.deepEqual(url.searchParams.get('id').split(','),ids.filter(id=>id!==approved));
+  assert.equal(url.searchParams.get('fields'),'items(id,status(embeddable,license),snippet(categoryId))');
+  assert.equal(options.redirect,'error');assert.ok(options.signal);
+  const status=(id,license='creativeCommon',embeddable=true,categoryId='27')=>({id,status:{embeddable,license},snippet:{categoryId}});
+  return response([status(yes),status(standard,'youtube'),status(music,'creativeCommon',true,'10'),
+   status(noembed,'creativeCommon',false),status(unknown,'creativeCommon',true,'999'),status(invalid,'creativeCommon','true'),status('OtherVideo1')]);
+ }});
+ assert.equal(d.framePolicy(),'https://www.youtube-nocookie.com/embed/');
+ const result=await d.search(13,'fixture',[]);
+ assert.deepEqual(result.youtube.results.filter(r=>r.embedAllowed).map(r=>r.id),[yes,approved]);
+ now+=29*60_000;await d.search(14,'different fixture',[]);
+ assert.equal(searchCalls,2);assert.equal(verifyCalls,1);
+ now+=60_001;
+ // Second query remains cached, but its attached permission has expired.
+ assert.deepEqual((await d.search(14,'different fixture',[])).youtube.results.filter(r=>r.embedAllowed).map(r=>r.id),[approved]);
+ await d.search(14,'new search',[]);assert.equal(verifyCalls,2);
+});
+test('metadata permission failure, duplicate, malformed and absent records remain link-only',async()=>{
+ for(const failure of [
+  ()=>{throw Error('offline')},()=>response(null,429),()=>new Response('bad json'),
+  ()=>response([{id:'MockVideo01',status:{embeddable:true,license:'creativeCommon'},snippet:{categoryId:'27'}},{id:'MockVideo01',status:{embeddable:false}}]),
+  ()=>response([{id:'MockVideo01',status:{embeddable:true,license:'creativeCommon'}}]),
+ ]){
+  const d=new PlayerDiscovery({apiKey:'test',embedIds:'',mediaBase:'',fetcher:async url=>url.pathname==='/youtube/v3/search'?response([entry('MockVideo01')]):failure()});
+  const r=await d.search(1,'fixture',[]);assert.equal(r.youtube.status,'ok');assert.equal(r.youtube.results[0].embedAllowed,undefined);
+ }
 });

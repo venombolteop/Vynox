@@ -95,7 +95,11 @@ const externalResults=[
 const privateFixture={id:'fixture-private-shapes',title:'Fixture private shapes',kind:'video',audio:false,seconds:60,bytes:40};
 function createApp(initData='',options={}){
   let privateEnabled=!!options.privateEnabled,privateSession=null,privateSerial=0;
-  const doc=new MockDocument(),requests=[],opened=[],timers=new Map(),intervals=new Map();let tick=0,nextTimer=1,ready=false;
+  const doc=new MockDocument(),requests=[],opened=[],timers=new Map(),intervals=new Map(),blobs=[],revoked=[];let tick=0,nextTimer=1,ready=false;
+  class MockURL extends URL {
+    static createObjectURL(blob){const value='blob:fixture.invalid/'+(blobs.length+1);blobs.push({blob,value});return value}
+    static revokeObjectURL(url){revoked.push(url)}
+  }
   let state={current:null,queue:[],position:0,volume:.85,repeat:'off',shuffle:false,speed:1,autoplay:false,theme:'dark',mode:'audio'};
   const snapshot=()=>({session:'fixture-session',tracks:syntheticTracks,playlists:[],recent:[],player:state});
   const response=(data,status=200)=>({ok:status>=200&&status<300,status,json:async()=>structuredClone(data)});
@@ -104,6 +108,15 @@ function createApp(initData='',options={}){
     assert.ok(path.startsWith('/api/'),path);
     const parsed=new URL(path,'https://fixture.invalid'),body=opts.body?JSON.parse(opts.body):undefined;
     requests.push({path,method:opts.method,headers:opts.headers,body});
+    if(['/api/player/media','/api/private-player/media'].includes(parsed.pathname)){
+      assert.equal(opts.credentials,'same-origin');assert.equal(opts.method,'GET');
+      assert.equal(opts.headers,undefined);
+      if(parsed.pathname==='/api/private-player/media')assert.ok(privateEnabled&&privateSession);
+      const kind=parsed.searchParams.get('kind'),mime=kind==='video'?'video/mp4':'audio/mpeg';
+      const bytes=new Uint8Array([1,2,3,4,5,6]);let read=false;
+      return {ok:true,headers:{get:name=>name==='content-type'?mime:name==='content-length'?String(bytes.length):null},
+        body:{getReader:()=>({read:async()=>read?{done:true}:(read=true,{done:false,value:bytes}),cancel:async()=>{},releaseLock(){}})}};
+    }
     const verified=validateInitData(String(opts.headers.authorization||'').slice(4),token);
     if(!verified)return response({error:'No session'},401);
     if(parsed.pathname==='/api/player/bootstrap')return response(snapshot());
@@ -113,7 +126,7 @@ function createApp(initData='',options={}){
     if(parsed.pathname==='/api/player/heard'||parsed.pathname==='/api/player/library')return response(snapshot());
     if(parsed.pathname==='/api/player/state'){state=body;return response({player:state})}
     if(parsed.pathname.startsWith('/api/private-player/')){
-      if(!options.privateFeature)return response({error:'Not found'},404);
+      if(options.privateFeature===false)return response({error:'Not found'},404);
       if(parsed.pathname==='/api/private-player/access'){
         if(opts.method==='GET')return response({enabled:privateEnabled});
         if(body.enabled===true&&body.confirmed!==true)return response({error:'Confirm first'},400);
@@ -140,7 +153,7 @@ function createApp(initData='',options={}){
     tick=end;await turn();
   }
   const win={Telegram:initData?{WebApp:{initData,ready(){ready=true},expand(){},openLink(url){opened.push(url)}}}:undefined,scrollTo(){},addEventListener(){},open(url){opened.push(url)}};
-  runInNewContext(script,{window:win,document:doc,location:{origin:'https://fixture.invalid'},navigator:{},URL,performance:{now:()=>tick},fetch,
+  runInNewContext(script,{window:win,document:doc,location:{origin:'https://fixture.invalid'},navigator:{},URL:MockURL,Blob,AbortController,performance:{now:()=>tick},fetch,
     setTimeout:(fn,ms)=>delay(timers,fn,ms),clearTimeout:id=>timers.delete(id),setInterval:(fn,ms)=>delay(intervals,fn,ms),clearInterval:id=>intervals.delete(id)},
     {filename:'web/listening-room/app.js'});
   const id=id=>doc.getElementById(id);
@@ -149,7 +162,7 @@ function createApp(initData='',options={}){
   const choice=label=>id('modalBody').querySelectorAll('.media-choice-option').find(b=>b.querySelector('strong')?.textContent===label);
   const navigate=async page=>{doc.root.querySelector('[data-page="'+page+'"]').click();await turn()};
   const click=async node=>{assert.ok(node,'Expected a rendered button');node.click();await turn()};
-  return {doc,id,byLabel,named,choice,navigate,click,requests,opened,advance,get ready(){return ready},get state(){return state}};
+  return {doc,id,byLabel,named,choice,navigate,click,requests,opened,advance,blobs,revoked,get ready(){return ready},get state(){return state}};
 }
 
 test('actual Mini App script denies absent and forged initData, accepts synthetically signed direct launch',async()=>{
@@ -163,22 +176,16 @@ test('actual Mini App script denies absent and forged initData, accepts syntheti
   assert.equal(app.requests[0].path,'/api/player/bootstrap');assert.equal(app.id('headerTitle').textContent,'Discover');
 });
 
-test('metadata results show choices and only explicitly approved synthetic video creates iframe; closing removes it',async()=>{
+test('metadata rows open unapproved results externally and only approved synthetic video creates iframe; closing removes it',async()=>{
   const app=createApp(signed());await turn();await app.navigate('search');
   const search=app.byLabel('Search tracks');search.value='synthetic';search.dispatch('input');
   await app.advance(600);
   assert.ok(app.requests.some(r=>r.path==='/api/player/search?q=synthetic'));
-  await app.click(app.byLabel('Choose playback for Unapproved fixture'));
-  assert.equal(app.choice('Audio').disabled,true);
-  await app.click(app.choice('Video'));
+  await app.click(app.byLabel('Open YouTube · Unapproved fixture'));
   assert.deepEqual(app.opened,['https://www.youtube.com/watch?v=TESTdef5678']);
   assert.equal(app.doc.root.querySelector('iframe'),null);
-  await app.click(app.id('closeModal'));
-  await app.click(app.byLabel('Choose playback for Approved fixture'));
-  assert.equal(app.choice('Audio').disabled,true);
-  await app.click(app.choice('Audio'));
-  assert.equal(app.doc.root.querySelector('iframe'),null);
-  await app.click(app.choice('Video'));
+  assert.equal(app.id('modal').hidden,true);
+  await app.click(app.byLabel('Watch here · Approved fixture'));
   const iframe=app.doc.root.querySelector('iframe');
   assert.ok(iframe?.isConnected);
   assert.match(iframe.src,/^https:\/\/www\.youtube-nocookie\.com\/embed\/TESTabc1234\?/);
@@ -195,7 +202,7 @@ test('metadata results show choices and only explicitly approved synthetic video
 test('local track choice uses correct private audio/video source, preserves seek when switching, and disables audio on silent video',async()=>{
   const app=createApp(signed());await turn();await app.navigate('library');
   await app.click(app.byLabel('Play Fixture Geometry'));
-  assert.ok(app.choice('Video'));assert.equal(app.choice('Audio only').disabled,false);
+  assert.ok(app.choice('Video'));assert.equal(app.choice('Audio').disabled,false);
   await app.click(app.choice('Video'));
   const audio=app.id('audio'),video=app.id('personalVideo');
   assert.equal(video.src,'/api/player/media?id=fixture-video&kind=video');
@@ -215,18 +222,18 @@ test('local track choice uses correct private audio/video source, preserves seek
   await app.click(app.id('fullPlay'));assert.equal(audio.paused,false);
   await app.click(app.id('closeModal'));
   await app.click(app.byLabel('Play Fixture Silent'));
-  assert.equal(app.choice('Audio only').disabled,true);
+  assert.equal(app.choice('Audio'),undefined);
   await app.click(app.choice('Video'));
   assert.equal(video.src,'/api/player/media?id=fixture-silent&kind=video');
   assert.equal(app.named('Audio',app.id('modalBody')),undefined);
   await app.click(app.id('closeModal'));
-  await app.click(app.byLabel('Play Fixture Noise'));
+  await app.click(app.byLabel('Play Fixture Noise'));await app.click(app.choice('Audio'));
   assert.equal(audio.src,'/api/player/media?id=fixture-audio');assert.equal(audio.paused,false);
   await app.advance(450);assert.equal(app.state.mode,'audio');
 });
 
-test('private viewing entry is absent by default and when globally disabled (404), with normal player access preserved',async()=>{
-  const app=createApp(signed());await turn();
+test('private viewing entry is absent before Settings and when globally disabled (404), with normal player access preserved',async()=>{
+  const app=createApp(signed(),{privateFeature:false});await turn();
   assert.equal(app.requests.some(r=>r.path.startsWith('/api/private-player/')),false);
   assert.equal(app.doc.root.querySelector('.private-settings'),null);
   await app.navigate('settings');
@@ -240,8 +247,8 @@ test('private viewing entry is absent by default and when globally disabled (404
 });
 
 test('private video is explicitly opted in, uses modal-only native playback, private session header and complete cleanup with opt-out',async()=>{
-  const app=createApp(signed(),{privateFeature:true});await turn();
-  await app.navigate('library');await app.click(app.byLabel('Play Fixture Noise'));
+  const app=createApp(signed());await turn();
+  await app.navigate('library');await app.click(app.byLabel('Play Fixture Noise'));await app.click(app.choice('Audio'));
   assert.equal(app.id('audio').paused,false);
   const countPrivate=()=>app.requests.filter(r=>r.path.startsWith('/api/private-player/'));
   assert.deepEqual(countPrivate(),[]);
@@ -280,8 +287,15 @@ test('private video is explicitly opted in, uses modal-only native playback, pri
   await app.click(app.named('Loop: off',modal));assert.equal(video.loop,true);
   assert.ok(app.named('Loop: on',modal));
   await app.click(app.named('Stop video',modal));assert.equal(video.paused,true);assert.equal(video.src,'');assert.equal(video.parentNode.hidden,true);
-  await app.click(app.named('Watch',modal));assert.equal(video.paused,false);
+  const save=app.byLabel('Save video file to device');assert.ok(save);
+  assert.equal(save.href,'/api/private-player/media?id='+privateFixture.id+'&kind=video&download=1');
+  assert.notEqual(save.getAttribute('download'),null);
+  await app.click(app.named('Download & play',modal));assert.equal(video.paused,false);
+  assert.equal(video.src,app.blobs.at(-1).value);assert.equal(app.blobs.at(-1).blob.type,'video/mp4');
+  const bufferedUrl=video.src;
+  assert.equal(app.requests.at(-1).path,'/api/private-player/media?id='+privateFixture.id+'&kind=video');
   await app.click(app.id('closeModal'));
+  assert.ok(app.revoked.includes(bufferedUrl));
   assert.equal(app.id('modal').hidden,true);assert.equal(video.paused,true);
   assert.equal(video.src,'');assert.equal(video.isConnected,false);
   assert.equal(app.byLabel('Private video playback'),null);
@@ -302,4 +316,22 @@ test('private video is explicitly opted in, uses modal-only native playback, pri
   assert.equal(app.named('Disable private access'),undefined);
   assert.ok(app.requests.every(r=>r.path.startsWith('/api/')));
   assert.ok(app.requests.filter(r=>r.path==='/api/player/heard').every(r=>r.body.id!==privateFixture.id));
+});
+
+test('local authorized video can buffer to a bounded Blob and save links stay private, switching tracks revokes Blob URL',async()=>{
+  const app=createApp(signed());await turn();await app.navigate('library');
+  await app.click(app.byLabel('Play Fixture Geometry'));
+  const video=app.id('personalVideo'),saveVideo=app.byLabel('Save video file to device'),saveAudio=app.byLabel('Save audio file to device');
+  assert.equal(saveVideo.href,'/api/player/media?id=fixture-video&kind=video&download=1');
+  assert.equal(saveAudio.href,'/api/player/media?id=fixture-video&download=1');
+  assert.notEqual(saveVideo.getAttribute('download'),null);
+  const videoChoice=app.choice('Video').parentNode;
+  await app.click(app.named('Download & play',videoChoice));
+  assert.equal(app.blobs.length,1);assert.equal(app.blobs[0].blob.type,'video/mp4');assert.equal(app.blobs[0].blob.size,6);
+  assert.equal(video.src,app.blobs[0].value);assert.equal(video.paused,false);
+  assert.ok(app.requests.some(r=>r.path==='/api/player/media?id=fixture-video&kind=video'));
+  await app.click(app.id('closeModal'));
+  await app.click(app.byLabel('Play Fixture Noise'));await app.click(app.choice('Audio'));
+  assert.ok(app.revoked.includes(app.blobs[0].value));
+  assert.equal(app.id('audio').src,'/api/player/media?id=fixture-audio');
 });

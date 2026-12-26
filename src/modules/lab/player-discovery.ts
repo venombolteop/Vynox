@@ -4,11 +4,15 @@ import type { Track } from './player-library.js';
 // This service retrieves discovery metadata only. It never resolves streams,
 // downloads media, or accepts caller-controlled origins.
 const API='https://www.googleapis.com/youtube/v3/search';
+const VIDEO_METADATA='https://www.googleapis.com/youtube/v3/videos';
+// Known non-music category IDs; uncertain, legacy and unknown categories are
+// link-only. Creative Commons and embeddability must also be explicit.
+const nonMusicCategories=new Set(['1','2','15','17','19','20','22','23','24','25','26','27','28','29']);
 const videoId=/^[A-Za-z0-9_-]{11}$/;
 const cacheTtl=30*60_000, failureTtl=60_000, minute=60_000, day=24*60*minute;
 const maxDaily=80, maxPerMinute=5, maxConcurrent=4, maxCache=256, maxResponse=128*1024;
 type Source='venom-media-api'|'youtube-data-api'|'official-link';
-type Result={id:string;title:string;channel:string;url:string;platform:'youtube';source:Exclude<Source,'official-link'>;seconds?:number};
+type Result={id:string;title:string;channel:string;url:string;platform:'youtube';source:Exclude<Source,'official-link'>;seconds?:number;embedAllowed?:true};
 type Status='ok'|'disabled'|'unavailable'|'rate-limited';
 type Remote={status:Status;results:Result[];source:Source};
 type Cached={value:Remote;expires:number};
@@ -98,6 +102,9 @@ export class PlayerDiscovery {
  private inflight=new Map<string,Promise<Remote>>();
  private users=new Map<number,Quota>();
  private calls:number[]=[];
+ private verificationCalls:number[]=[];
+ private eligibility=new Map<string,{allowed:boolean;expires:number}>();
+ private verificationPausedUntil=0;
  private mediaCalls:number[]=[];
  private mediaPausedUntil=0;
  private pausedUntil=0;
@@ -111,7 +118,7 @@ export class PlayerDiscovery {
   this.mediaKey=(options.mediaKey??process.env.VM_MEDIA_KEY??'').trim();
   this.fetcher=options.fetcher??fetch;this.now=options.now??Date.now;
  }
- framePolicy(){return this.embedIds.size?[...this.embedIds].map(id=>'https://www.youtube-nocookie.com/embed/'+id).join(' '):"'none'";}
+ framePolicy(){if(this.key)return 'https://www.youtube-nocookie.com/embed/';return this.embedIds.size?[...this.embedIds].map(id=>'https://www.youtube-nocookie.com/embed/'+id).join(' '):"'none'";}
  private async probeHealth():Promise<MediaReadiness>{
   if(!this.mediaBase)return this.mediaConfigured?'unavailable':'disabled';
   try{
@@ -201,10 +208,48 @@ export class PlayerDiscovery {
    return {status:'ok',results:metadata(await readBoundedJson(response),'youtube-data-api'),source:'youtube-data-api'};
   }catch{return fallback('unavailable');}
  }
+ private async eligibilityFor(results:Result[]):Promise<Remote['results']>{
+  if(!this.key||!results.length)return results;
+  const now=this.now();
+  for(const [id,row] of this.eligibility)if(row.expires<=now)this.eligibility.delete(id);
+  const ids=results.map(r=>r.id).filter(id=>!this.embedIds.has(id)&&!this.eligibility.has(id));
+  this.verificationCalls=this.verificationCalls.filter(t=>t>now-day);
+  if(ids.length&&this.verificationCalls.length<160&&this.verificationPausedUntil<=now){
+   this.verificationCalls.push(now);
+   const allowed=new Set<string>(),requested=new Set(ids);let validResponse=false;
+   try{
+    const url=new URL(VIDEO_METADATA);
+    url.search=new URLSearchParams({key:this.key,part:'status,snippet',id:ids.join(','),fields:'items(id,status(embeddable,license),snippet(categoryId))'}).toString();
+    const response=await this.fetcher(url,{method:'GET',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(4000),headers:{accept:'application/json'}});
+    if(!response.ok){
+     if(response.status===403||response.status===429)this.verificationPausedUntil=this.now()+5*minute;
+     await response.body?.cancel().catch(()=>{});
+    }else{
+     const raw=await readBoundedJson(response);
+     if(raw&&typeof raw==='object'&&'items' in raw&&Array.isArray(raw.items)){
+      validResponse=true;const seen=new Set<string>(),duplicates=new Set<string>();
+      for(const item of raw.items.slice(0,50)){
+       const id=item?.id;
+       if(typeof id!=='string'||!requested.has(id))continue;
+       if(seen.has(id)){duplicates.add(id);continue;}seen.add(id);
+       if(item.status?.embeddable===true&&item.status?.license==='creativeCommon'&&
+          typeof item.snippet?.categoryId==='string'&&nonMusicCategories.has(item.snippet.categoryId))allowed.add(id);
+      }
+      for(const id of duplicates)allowed.delete(id);
+     }
+    }
+   }catch{/* Missing, rejected, or malformed official metadata is link-only. */}
+   for(const id of ids){
+    if(this.eligibility.size>=2048){const oldest=this.eligibility.keys().next().value;if(oldest!==undefined)this.eligibility.delete(oldest);}
+    this.eligibility.set(id,{allowed:allowed.has(id),expires:this.now()+(validResponse?cacheTtl:failureTtl)});
+   }
+  }
+  return results;
+ }
  private async lookup(query:string):Promise<Remote>{
-  const primary=await this.mediaLookup(query);if(primary.results.length)return primary;
+  const primary=await this.mediaLookup(query);if(primary.results.length)return {...primary,results:await this.eligibilityFor(primary.results)};
   const secondary=await this.officialLookup(query);
-  if(secondary.status==='ok')return secondary;
+  if(secondary.status==='ok')return {...secondary,results:await this.eligibilityFor(secondary.results)};
   if(primary.status==='ok')return primary;
   return secondary.status==='disabled'?primary:secondary;
  }
@@ -222,6 +267,10 @@ export class PlayerDiscovery {
   }).finally(()=>this.inflight.delete(key));
   this.inflight.set(key,request);return request;
  }
+ private canEmbed(id:string){
+  const proof=this.eligibility.get(id);
+  return this.embedIds.has(id)||!!(proof?.allowed&&proof.expires>this.now());
+ }
  async search(user:number,value:unknown,tracks:readonly Track[]){
   if(!Number.isSafeInteger(user)||user<1)throw new LabError('Invalid user.');
   const query=normalizedQuery(value),local=searchOwnTracks(tracks,query);
@@ -235,6 +284,6 @@ export class PlayerDiscovery {
    {label:'Open Apple Music search',platform:'apple-music',url:'https://music.apple.com/in/search',queryIncluded:false},
    {label:'Open SoundCloud',platform:'soundcloud',url:'https://soundcloud.com/',queryIncluded:false},
   ];
-  return {query,local,youtube:{...youtube,results:youtube.results.map(result=>({...result,...(this.embedIds.has(result.id)?{embedAllowed:true}:{})})),searchUrl},links};
+  return {query,local,youtube:{...youtube,results:youtube.results.map(result=>({...result,...(this.canEmbed(result.id)?{embedAllowed:true}:{})})),searchUrl},links};
  }
 }

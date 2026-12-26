@@ -7,8 +7,12 @@ const config={VM_LISTEN_PRIVATE_ENABLED:'1'};
 const denied={available:false,optedIn:false,links:[]};
 const ready={available:true,optedIn:false,links:[]};
 
-test('private category is disabled by default, operator enable is exact and no external links are accepted',()=>{
- for(const env of [{},{VM_LISTEN_PRIVATE_ENABLED:'true'},{VM_LISTEN_PRIVATE_ENABLED:'0'}]){
+test('private category is available by default but consent is not; explicit disable and invalid operator values fail closed',()=>{
+ for(const env of [{},{VM_LISTEN_PRIVATE_ENABLED:undefined},config]){
+  const p=new PrivateSources(env);assert.deepEqual(p.status(1234,sid),ready);assert.equal(p.consented(1234,()=>true),false);
+  assert.throws(()=>p.optIn(1234,sid,false),/Explicit/);
+ }
+ for(const env of [{VM_LISTEN_PRIVATE_ENABLED:''},{VM_LISTEN_PRIVATE_ENABLED:'true'},{VM_LISTEN_PRIVATE_ENABLED:'false'},{VM_LISTEN_PRIVATE_ENABLED:'0'},{VM_LISTEN_PRIVATE_ENABLED:' 1'},{VM_LISTEN_PRIVATE_ENABLED:'2'}]){
   const p=new PrivateSources(env);assert.deepEqual(p.status(1234,sid),denied);assert.throws(()=>p.optIn(1234,sid,true),/unavailable/);
  }
  const p=new PrivateSources({...config,VM_LISTEN_PRIVATE_LINKS:'[{"label":"Sample","url":"https://example.com/"}]'});

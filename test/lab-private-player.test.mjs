@@ -54,6 +54,13 @@ test('private video opt-in is per signed active session; uploaded video is siloe
   const media=p+'/media?id='+id+'&kind=video';
   assert.equal((await fetch(base+media)).status,401);
   assert.equal((await fetch(base+media,{headers:{cookie:a.cookie}})).status,401);
+  assert.equal((await fetch(base+media+'&download=1')).status,401);
+  assert.equal((await fetch(base+media+'&download=1',{headers:{cookie:a.cookie}})).status,401);
+  const dl=await fetch(base+media+'&download=1',{headers:{cookie}});
+  assert.equal(dl.status,200);assert.equal(dl.headers.get('content-disposition'),"attachment; filename=\"Neutral fixture.mp4\"; filename*=UTF-8''Neutral%20fixture.mp4");
+  assert.deepEqual(Buffer.from(await dl.arrayBuffer()),await readFile(join(dir,'private',id+'.mp4')));
+  const dlRange=await fetch(base+media+'&download=1',{headers:{cookie,range:'bytes=0-99'}});
+  assert.equal(dlRange.status,206);assert.match(dlRange.headers.get('content-disposition'),/^attachment;/);assert.equal((await dlRange.arrayBuffer()).byteLength,100);
   const range=await fetch(base+media,{headers:{cookie,range:'bytes=0-99'}});assert.equal(range.status,206);assert.equal(range.headers.get('content-type'),'video/mp4');assert.equal((await range.arrayBuffer()).byteLength,100);
   assert.equal((await fetch(base+p+'/media?id='+id,{headers:{cookie}})).status,404);
   assert.deepEqual((await(await get(n+'/library',10,a.session)).json()).tracks,[]);
@@ -64,9 +71,11 @@ test('private video opt-in is per signed active session; uploaded video is siloe
   const privateB=await get(p+'/bootstrap',11,b.session),bSid=(await privateB.json()).session,bCookie=privateB.headers.get('set-cookie').split(';')[0];
   assert.deepEqual((await(await get(p+'/library',11,b.session,bSid)).json()).tracks,[]);
   assert.equal((await fetch(base+media,{headers:{cookie:bCookie}})).status,404);
+  assert.equal((await fetch(base+media+'&download=1',{headers:{cookie:bCookie}})).status,404);
   assert.equal((await post(p+'/delete',11,b.session,bSid,{id})).status,400);
   assert.equal((await post(p+'/access',10,a.session,sid,{enabled:false})).status,200);
   assert.equal((await fetch(base+media,{headers:{cookie}})).status,401);
+  assert.equal((await fetch(base+media+'&download=1',{headers:{cookie}})).status,401);
   assert.equal((await get(p+'/library',10,a.session,sid)).status,403);
   assert.deepEqual((await(await get(p+'/access',11,b.session,bSid)).json()),{enabled:true});
   assert.equal((await post(p+'/access',10,a.session,null,{enabled:true,confirmed:true})).status,200);
@@ -74,13 +83,14 @@ test('private video opt-in is per signed active session; uploaded video is siloe
   assert.equal((await newBoot.json()).tracks[0].id,id);
   const replacement=await boot(10);assert.notEqual(replacement.session,a.session);
   assert.equal((await fetch(base+media,{headers:{cookie:newCookie}})).status,401);
+  assert.equal((await fetch(base+media+'&download=1',{headers:{cookie:newCookie}})).status,401);
   assert.deepEqual(await(await get(p+'/access',10,replacement.session)).json(),{enabled:false});
  }finally{server.closeAllConnections();if(server.listening)await new Promise(r=>server.close(r));rooms.close();await jobs.close();normal.close();privatePlayer.close();await rm(dir,{recursive:true,force:true});}
 });
-test('private section is globally disabled by default',async()=>{
+test('private section can be globally disabled',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'vynox-private-off-')),jobs=new LabJobs(join(dir,'work'),1,8,0);
  const normal=new PlayerApi(new PlayerLibrary(join(dir,'pub'),join(dir,'pub.sqlite')),join(dir,'uploads'),jobs,'/usr/bin/ffmpeg');
- const rooms=new ListeningRooms(join(dir,'rooms')),server=makeRoomServer({rooms,player:normal,privateSources:new PrivateSources({}),botToken:token,origin:'https://fixture.example.com',member:async()=>false});
+ const rooms=new ListeningRooms(join(dir,'rooms')),server=makeRoomServer({rooms,player:normal,privateSources:new PrivateSources({VM_LISTEN_PRIVATE_ENABLED:'0'}),botToken:token,origin:'https://fixture.example.com',member:async()=>false});
  try{await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port;const auth={authorization:'TMA '+sign(10)};
   const boot=await fetch(base+'/api/player/bootstrap',{headers:auth}),main=(await boot.json()).session;
   assert.equal((await fetch(base+'/api/private-player/access',{headers:{...auth,'x-vynox-session':main}})).status,404);
