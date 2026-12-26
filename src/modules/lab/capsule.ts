@@ -128,7 +128,7 @@ export function installCapsules(deps: LabDeps, jobs: LabJobs) {
     const scope = commandContext(m.chat, actor);
     if (scope !== 'group' && scope !== 'dm') return;
     const input = readBotCommand(m.text, botHandles);
-    if (input?.word !== 'capsule') return;
+    if (input?.word !== 'capsule' || !jobs.permitCommand(actor.id)) return;
     if (input.args === 'list') {
       const rows = capsules.list(m.chat.id, actor.id);
       await say(m, '⏳ Your capsules\n' + (rows.map(r => r.id + ' · ' + new Date(r.due).toISOString() + ' · ' + r.status).join('\n') || 'None.'));

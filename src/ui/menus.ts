@@ -27,6 +27,10 @@ const pages = {
       ['Spotify · Apple Music · SoundCloud', 'Use track links to choose a matching YouTube result.'],
       ['JioSaavn · Resso', 'Use public metadata when available, then choose a matching result.'],
       ['Telegram audio', 'Reply to an accessible audio file or voice note.']] },
+  lab: { label: 'Music Lab', icon: 'MUSIC', description: 'Creative tools for your own authorized uploaded audio.',
+    commands: [['/remix own','Choose a remix effect.'], ['/visualizer own [dedication]','Render a vertical waveform clip.'],
+      ['/beatdrop · /beatboard','Play a mystery clip quiz and see scores.'], ['/capsule own <date> <message>','Schedule audio delivery.'],
+      ['/mashup own','Combine two uploads with optional CPU Demucs.'], ['/room own','Start the configured Mini App room.']] },
   settings: { label: 'Group Settings', icon: 'GROUP', description: 'Check bot health and choose who can request new tracks.',
     commands: [['/ping', 'Check whether the bot and playback assistant are online.'],
       ['/settings', 'Show the group play mode.'], ['/playmode open | admins', 'Admins choose who can queue music.'],
@@ -56,7 +60,7 @@ const helpRoutes: Readonly<Record<string, Topic>> = {
   pause: 'control', resume: 'control', skip: 'control', end: 'control', seek: 'control',
   voteskip: 'control', reconnect: 'control', sources: 'sources', lyrics: 'sources',
   spotify: 'sources', youtube: 'sources', apple: 'sources', status: 'owner', ping: 'settings', settings: 'settings', playmode: 'settings',
-  owner: 'owner', update: 'owner', updatestatus: 'owner',
+  lab: 'lab', owner: 'owner', update: 'owner', updatestatus: 'owner',
 };
 export const validPage = (value: string): value is MenuPage =>
   value === 'home' || value === 'help' || value === 'status' || value === 'grouphelp' || Object.hasOwn(pages, value) || detailCommand(value) !== undefined;
@@ -149,7 +153,7 @@ export function helpCard(ids: EmojiPalette, ctx?: MenuContext, token?: string, t
       quote(notFound ? 'Topic not found. Choose a section below.' : 'Pick a topic or send /help play.', ids, notFound ? 'WARN' : 'HELP') +
       table([['Play & Search', code('/help play'), 'PLAY'], ['Queue & Loop', code('/help queue'), 'QUEUE'],
         ['Playback Controls', code('/help seek'), 'SETTINGS'], ['Sources & Lyrics', code('/help lyrics'), 'LYRICS'],
-        ['Group Settings', code('/help settings'), 'GROUP'], ...(ctx?.owner ? [['Owner Tools', code('/help update'), 'UPDATE'] as const] : [])], ids,
+        ['Music Lab', code('/help lab'), 'MUSIC'], ['Group Settings', code('/help settings'), 'GROUP'], ...(ctx?.owner ? [['Owner Tools', code('/help update'), 'UPDATE'] as const] : [])], ids,
       ['TOPIC', 'SHORTCUT']) +
       (token ? navRows.join('') + buttonRow([nav(token,'home','Home','HOME'),nav(token,'grouphelp','Group Tools','GROUP')], ids) : '');
   }

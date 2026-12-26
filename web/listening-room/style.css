@@ -1,0 +1,13 @@
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#080d19;color:#eef7ff}
+*{box-sizing:border-box}body{margin:0;display:flex;justify-content:center;background:radial-gradient(ellipse at top,#1a3062,#080d19 63%);min-height:100dvh}
+main{width:min(100%,500px);padding:25px 22px 38px;text-align:center}.label{font-size:12px;letter-spacing:3px;color:#72e3ff;font-weight:700}
+.cover{width:160px;height:160px;margin:26px auto;background:linear-gradient(145deg,#142e53,#060a17);border:1px solid #72e3ff77;border-radius:32px;display:grid;place-items:center;box-shadow:0 12px 50px #36baff22}
+.ring{width:120px;height:120px;border:3px solid #64d8ff55;box-shadow:inset 0 0 20px #62d9ff33;border-radius:50%;display:grid;place-items:center;font-size:60px;color:#75f1ff}
+h1{font-size:25px;overflow-wrap:anywhere;margin:5px 0}p{color:#b0c6e5;font-size:14px;min-height:21px}
+button{border:1px solid #365376;color:#eaf6ff;background:#172b48;border-radius:14px;font-weight:700;font-size:15px;padding:13px 14px;cursor:pointer}
+button:disabled{opacity:.35;cursor:not-allowed}#enable{background:#5be2f8;color:#08142b;width:100%;margin-bottom:14px}
+.timeline{display:flex;align-items:center;gap:8px;color:#94b7d3;font-size:12px}input{min-width:80px;flex:1;accent-color:#64e5fd}
+.controls{display:flex;gap:10px;margin:16px 0 28px}.controls button{flex:1}.section{display:flex;justify-content:space-between;color:#a4c2e6;font-size:13px;font-weight:600}
+.reactions{height:44px;display:flex;align-items:center;gap:7px;overflow:hidden;font-size:23px}.reaction{animation:rise .6s ease-out}@keyframes rise{from{opacity:0;transform:translateY(14px) scale(.7)}to{opacity:1;transform:translateY(0) scale(1)}}
+.emoji{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}.emoji button{font-size:22px;padding:10px 2px}
+.most{border-radius:18px;background:#15213a;text-align:left;padding:18px 16px;margin-top:22px;display:grid;gap:8px}.most span{font-size:11px;letter-spacing:2px;color:#fcba70}.most strong{font-size:17px}small{display:block;color:#8da4be;margin-top:20px;font-size:12px}

@@ -28,9 +28,11 @@ test('help topics have commands, paging and owner-only navigation', () => {
   assert.equal(helpTopic('updatestatus', false), undefined);
   assert.equal(helpTopic('updatestatus', true), 'owner');
   assert.match(helpCard(ids, ctx, token), /Playback Controls/);
+  assert.match(helpCard(ids, ctx, token), /Music Lab/);
+  assert.match(menuCard('lab', ctx, ids, token), /cmd_visualizer/);
   assert.doesNotMatch(helpCard(ids, ctx, token), /Owner Tools/);
   const topic = menuCard('queue', ctx, ids, token);
-  assert.match(topic, /Music Help · 2 \/ 5/);
+  assert.match(topic, /Music Help · 2 \/ 6/);
   assert.match(topic, /Previous/);
   assert.match(topic, /Next/);
   assert.match(topic, /All Topics/);

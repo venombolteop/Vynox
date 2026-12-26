@@ -115,6 +115,9 @@ export function installBeatDrop(deps: LabDeps, jobs: LabJobs) {
     const scope = commandContext(m.chat, actor);
     if (scope !== 'group' && scope !== 'dm') return;
     const input = readBotCommand(m.text, botHandles);
+    const isCommand = !!input && ['beatdropadd','beatdropclear','beatdrop','beatboard','guess'].includes(input.word);
+    const isClipReply = scope === 'group' && !input && game.replyTarget(m.chat.id) === m.replyToMessage?.id && !!m.replyToMessage?.id;
+    if ((!isCommand && !isClipReply) || !jobs.permitCommand(actor.id)) return;
     if (scope === 'dm' && input?.word === 'beatdropadd') {
       const match = /^own\s+([\s\S]{1,120})$/.exec(input.args);
       if (!match) throw new LabError('Reply to authorized audio with /beatdropadd own <title>. This permits sharing a three-second quiz clip in groups.');

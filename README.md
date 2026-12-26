@@ -325,7 +325,7 @@ See [PampaRobot attribution](docs/third-party/PampaRobot-NOTICE) and [its includ
 
 Reply to **your own authorized, non-forwarded** audio (up to 32 MiB / five minutes) with `/remix own`. Choose Slowed + reverb, Nightcore, 8D or Bass boost. The bot returns an audio file and keeps scoped rendered outputs in VM_STATE_DIR for up to 24 hours (256 MiB limit). Use only your own audio or material you have permission to process and share in the current chat. No external lookup or download is used by this feature.
 
-One CPU media job runs at a time, with up to eight waiting and one active request per user; tasks expire after three minutes, temporary input/output files are removed and the updater waits for the queue to drain. FFmpeg must include libmp3lame.
+One CPU media job runs at a time, with up to eight waiting and one active request per user, a 20-second submission cooldown and six Lab commands per user per ten seconds; tasks expire after three minutes, temporary input/output files are removed and the updater waits for the queue to drain. FFmpeg must include libmp3lame.
 
 ## 🎬 Visualizer Clip
 
@@ -352,3 +352,23 @@ python3 -m venv /opt/vynox-demucs
 Set `VM_DEMUCS_PYTHON=/opt/vynox-demucs/bin/python` in the systemd environment file. If using preinstalled local weights, specify absolute `VM_DEMUCS_MODEL_DIR` containing the htdemucs model files. Otherwise Demucs downloads its public model weights into the private VM_STATE_DIR/demucs cache the first time (network required, not a paid service). See the [Demucs documentation](https://github.com/facebookresearch/demucs).
 
 Reply to the authorized vocal-song upload with `/mashup own`, then reply to the authorized backing-song upload with the returned `/mashup own <code>` command. Uses only the first two minutes of each, derives local PCM analysis, separates htdemucs vocals and no_vocals on CPU (single worker, limited threads), matches estimated tempo and pitch within safe ranges, aligns estimated beat phase, mixes with clipping protection and returns an MP3. Poor/uncertain matches are warned and out-of-range transformations skipped; results are estimates, not guaranteed studio-quality. Jobs time out after 20 minutes. No external music lookup. `AI_BASE_URL`, `AI_API_KEY` and `AI_MODEL` are optional OpenAI-compatible settings. Local processing requires no API. Only if the host explicitly sets `VM_MASHUP_AI_ADVICE=1`, the bot sends numeric match metrics and fixed warning labels (never audio, title, or user identity) to the configured endpoint for a short extra explanation; API charges may apply. HTTP is accepted only on loopback; HTTPS elsewhere. An unavailable endpoint never blocks the local render.
+
+## 🎧 Listening Room (Telegram Mini App)
+
+Host a separate shared listening session using your own authorized uploaded audio, without interrupting Voice Chat. In a group reply to your audio with `/room own`. Open the Mini App link and select Enable audio. Host can play, pause, and seek; other verified group members follow the authoritative server clock with drift correction, and react in real time. A five-second bucket with the largest number of distinct 🔥 reactors is the most-fire moment. `/room close` closes the host's group room; all rooms expire after one hour (and on restart). Maximum eight rooms and 64 active listeners per room. A bot that can verify its group members is required (prefer admin). Browser playback needs a user gesture. Each media request requires authenticated Telegram initData and verified group membership; unsigned/expired data and wrong-room access are rejected. No external music providers are used.
+
+Setup on Linux:
+
+1. Configure the systemd service as in [deployment](#-deployment--updates), using a persistent private VM_STATE_DIR. Set `VM_LISTEN_URL=https://listen.example.com` and `VM_LISTEN_PORT=8787` in the service environment (HTTPS origin only, no path). The Node server binds exclusively to 127.0.0.1; do not expose port 8787.
+2. In @BotFather set this same HTTPS URL as the bot's Main Mini App, or create a named Mini App and set `VM_LISTEN_APP_NAME` to its short name. Group links use Telegram's direct Mini App launch format including `startapp`. See [Telegram Mini Apps](https://core.telegram.org/bots/webapps).
+3. Install Caddy on the **same VPS**, replace listen.example.com in [deploy/Caddyfile.listening-room.example](deploy/Caddyfile.listening-room.example) with your real hostname, and integrate the block into /etc/caddy/Caddyfile. After configuring DNS/TLS, validate and reload Caddy. Do not publish the Node port.
+4. With Cloudflare, create a DNS record for the dedicated hostname pointing to the VPS origin and enable proxying. Set origin TLS to Full (strict); use a valid origin certificate, or allow Caddy to obtain and renew a publicly trusted certificate. Set cache to bypass for this hostname, especially /api/*; the server also sends no-store. Preserve the Authorization header. Do not proxy unrelated bot services. If the VPS has no public IP, use a configured Cloudflare Tunnel with the same loopback upstream instead.
+
+```sh
+sudo caddy validate --config /etc/caddy/Caddyfile
+sudo systemctl reload caddy
+sudo systemctl restart venommusic-next
+curl -fsS http://127.0.0.1:8787/ >/dev/null
+```
+
+The dedicated service unit already grants private persistent state access and uses systemd, not Docker. Reconfigure/restart only when the current Voice Chat queue and lab jobs are idle. Optional Demucs Python venv must be readable under the service's ProtectHome setting. No API or Telegram bot credentials belong in the Caddyfile. The HTTP smoke check above only establishes loopback availability; verify Mini App launch and playback across two consenting Telegram accounts before production.

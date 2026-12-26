@@ -76,7 +76,7 @@ export async function runBot() {
     await Promise.allSettled([tg.destroy(), assistant.close()]);
     throw new Error('Could not initialize community storage.');
   });
-  const lab = installLab({ tg, dispatcher, stateDir: cfg.stateDir, ffmpeg: cfg.ffmpeg, botHandles, shutdown,
+  const lab = installLab({ tg, dispatcher, stateDir: cfg.stateDir, ffmpeg: cfg.ffmpeg, botHandles, botToken: cfg.botToken, shutdown,
     updating: async () => updates.requesting || await updater.waiting() || updates.requesting });
   const occupied = () => lab.occupied() || busy.size > 0 || rooms.occupied() || blindbeat.occupied() || pampa.occupied();
   const autoUpdate = cfg.autoUpdate && revision ? setInterval(() => {

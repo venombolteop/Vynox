@@ -17,7 +17,7 @@ export function inspectUpload(m: Message | null | undefined, chat: number, actor
     !media || (media.type !== 'audio' && media.type !== 'voice') ||
     media.type === 'voice' && media.ttlSeconds ||
     !Number.isFinite(media.duration) || media.duration < 1 || media.duration > labMaxSeconds ||
-    Number(media.fileSize) < 1 || Number(media.fileSize) > labMaxBytes)
+    !Number.isSafeInteger(Number(media.fileSize)) || Number(media.fileSize) < 1 || Number(media.fileSize) > labMaxBytes)
     throw new LabError('Reply to your own unprotected, non-forwarded authorized audio (max 32 MiB / 5 min).');
   return { chat, actor, message: m.id, document: media.raw.id.toString(), seconds: media.duration,
     title: media.type === 'audio' ? (media.title || 'Uploaded audio').slice(0, 120) : 'Voice note',
@@ -28,12 +28,13 @@ export async function ownUpload(tg: Pick<TelegramClient, 'getMessages'>, message
   if (!reply || reply.origin !== 'same_chat' || reply.raw.replyToPeerId || reply.isScheduled || !reply.id || reply.id <= 0)
     throw new LabError('Reply to your own authorized audio with this command.');
   const [original] = await bounded(tg.getMessages(message.chat.inputPeer, [reply.id]), 8000);
+  if (original?.id !== reply.id) throw new LabError('Audio unavailable.');
   return inspectUpload(original, message.chat.id, actor);
 }
 export async function materialize(tg: Pick<TelegramClient, 'getMessages' | 'downloadAsIterable'>, source: Uploaded, file: string, signal: AbortSignal) {
   const [original] = await bounded(tg.getMessages(source.chat, [source.message]), 8000);
   const checked = inspectUpload(original, source.chat, source.actor);
-  if (checked.document !== source.document) throw new LabError('The uploaded audio changed.');
+  if (checked.message !== source.message || checked.document !== source.document) throw new LabError('The uploaded audio changed.');
   signal.throwIfAborted();
   const media = original!.media;
   if (!media || (media.type !== 'audio' && media.type !== 'voice')) throw new LabError('Audio unavailable.');

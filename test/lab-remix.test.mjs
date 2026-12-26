@@ -67,3 +67,11 @@ test('registered remix command generates scoped inline menu, rejects foreign cal
   assert.match(denied,/another user/);
   await lab.close();
 }));
+
+test('command ingress per-user limits are bounded and reset',async()=>temp(async dir=>{
+ let now=0;const jobs=new LabJobs(dir,1,1,0,()=>now);
+ for(let i=0;i<6;i++)assert.equal(jobs.permitCommand(1),true);
+ assert.equal(jobs.permitCommand(1),false);assert.equal(jobs.permitCommand(2),true);
+ now+=10001;assert.equal(jobs.permitCommand(1),true);
+ await jobs.close();
+}));

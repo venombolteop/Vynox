@@ -96,6 +96,7 @@ export function installMashup(deps: LabDeps, jobs: LabJobs) {
     if (m.isOutgoing || m.isService || shutdown.signal.aborted) return;
     const input = readBotCommand(m.text, botHandles), actor = m.sender, scope = commandContext(m.chat, actor);
     if (input?.word !== 'mashup' || scope !== 'group' && scope !== 'dm') return;
+    if (!jobs.permitCommand(actor.id)) return;
     if (!settings) throw new LabError('AI Mashup is disabled. The host must install CPU Demucs and configure VM_DEMUCS_PYTHON.');
     if (await updating()) throw new LabError('Bot updating. Try later.');
     const args = /^own(?:\s+([a-f0-9]{16}))?$/.exec(input.args);

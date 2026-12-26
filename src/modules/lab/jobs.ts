@@ -1,3 +1,4 @@
+import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, rm, stat, rename, copyFile } from 'node:fs/promises';
@@ -12,12 +13,28 @@ export class LabJobs {
   private active = new Set<number>();
   private last = new Map<number, number>();
   private stop = new AbortController();
+  private ingress = new Map<number, { since: number; count: number }>();
   constructor(readonly directory: string, readonly concurrency = 1, readonly maxPending = 8,
     readonly cooldown = 20_000, private readonly now = Date.now) {
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 4 ||
         !Number.isInteger(maxPending) || maxPending < 1 || maxPending > 32) throw new Error('Invalid lab queue limits.');
+    mkdirSync(directory, {recursive:true,mode:0o700});
+    // A single bot instance owns this private state directory. Purge abandoned jobs after a crash.
+    for (const name of readdirSync(directory)) if (/^job-[a-zA-Z0-9]{6}$/.test(name)) rmSync(join(directory,name),{recursive:true,force:true});
   }
   occupied() { return this.active.size > 0; }
+  /** Bound metadata requests, selections, guesses and progress messages as well as CPU work. */
+  permitCommand(user: number) {
+    if (!Number.isSafeInteger(user) || user <= 0 || this.stop.signal.aborted) return false;
+    const now = this.now();
+    let recent = this.ingress.get(user);
+    if (!recent || now - recent.since >= 10_000) {
+      for (const [id, entry] of this.ingress) if (now - entry.since >= 10_000) this.ingress.delete(id);
+      if (this.ingress.size >= 4096) return false;
+      recent = { since: now, count: 0 }; this.ingress.set(user, recent);
+    }
+    return ++recent.count <= 6;
+  }
   async close() {
     this.stop.abort();
     for (const task of this.queue.splice(0)) { this.active.delete(task.user); task.reject(new LabError('Lab is shutting down.')); }
@@ -46,7 +63,7 @@ export class LabJobs {
           signal.throwIfAborted();
           await mkdir(this.directory, { recursive: true, mode: 0o700 });
           directory = await mkdtemp(join(this.directory, 'job-'));
-          const progress = async (text: string) => { signal.throwIfAborted(); await report(text); };
+          const progress = async (text: string) => { signal.throwIfAborted(); await Promise.race([report(text), new Promise<void>(resolve => { const timer=setTimeout(resolve, 8000); timer.unref(); })]); };
           resolve(await work({ signal, directory, progress }));
         } catch (error) { reject(signal.aborted ? new LabError('Lab task timed out or was cancelled.') : error); }
         finally { if (directory) await rm(directory, { recursive: true, force: true }).catch(() => {}); }

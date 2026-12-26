@@ -1,0 +1,10 @@
+# Replace with actual public hostname. Bind the application itself only to 127.0.0.1.
+listen.example.com {
+    encode zstd gzip
+    header {
+        Cache-Control "no-store"
+        Referrer-Policy "no-referrer"
+        X-Content-Type-Options "nosniff"
+    }
+    reverse_proxy 127.0.0.1:8787
+}

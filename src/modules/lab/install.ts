@@ -8,6 +8,7 @@ import { commandContext } from '../../config/scope.js';
 import { logFailure } from '../../log.js';
 import { LabError, LabJobs, RemixCache } from './jobs.js';
 import { effects, isEffect, renderRemix } from './remix.js';
+import { installListeningRoom } from './listening-room.js';
 import { installMashup } from './mashup.js';
 import { installCapsules } from './capsule.js';
 import { installBeatDrop } from './beatdrop.js';
@@ -15,7 +16,7 @@ import { makeVisualizer, clipWidth, clipHeight, clipSeconds } from './visualizer
 import { materialize, ownUpload, type Uploaded } from './source.js';
 
 export type LabDeps = { tg: TelegramClient; dispatcher: Dispatcher; stateDir: string; ffmpeg: string;
-  botHandles: string[]; shutdown: AbortController; updating: () => Promise<boolean> };
+  botHandles: string[]; botToken?: string; shutdown: AbortController; updating: () => Promise<boolean> };
 type Selection = { chat: number; actor: number; message: number; source: Uploaded; expires: number };
 const sessionMs = 10 * 60_000;
 export function installLab(deps: LabDeps) {
@@ -69,6 +70,7 @@ export function installLab(deps: LabDeps) {
     const actor = m.sender;
     const scope = commandContext(m.chat, actor);
     if (!input || !['remix', 'visualizer'].includes(input.word) || scope !== 'group' && scope !== 'dm') return;
+    if (!jobs.permitCommand(actor.id)) return;
     void (input.word === 'visualizer' ? visualizer : remix)(m, actor.id, input.args).catch(async error => {
       await report(error, m.chat.id);
       await tg.sendText(m.chat.inputPeer, publicError(error), { replyTo: m.id, abortSignal: AbortSignal.timeout(8_000) }).catch(() => {});
@@ -84,6 +86,7 @@ export function installLab(deps: LabDeps) {
         session.chat !== q.chat.id || session.actor !== q.user.id || session.message !== q.messageId || session.expires <= Date.now()) {
         await q.answer({ text: 'This remix menu expired or belongs to another user.' }); return;
       }
+      if (!jobs.permitCommand(q.user.id)) { await q.answer({text:'Slow down and try again.'}); return; }
       if (await updating() || shutdown.signal.aborted) { await q.answer({ text: 'Bot is updating.' }); return; }
       // Reserve the job synchronously before acknowledging this choice.
       let lastEdit = '';
@@ -119,8 +122,9 @@ export function installLab(deps: LabDeps) {
   const beatdrop = installBeatDrop(deps, jobs);
   const capsules = installCapsules(deps, jobs);
   const clearMashups = installMashup(deps, jobs);
+  const listening = installListeningRoom(deps, jobs);
   let closing: Promise<void> | undefined;
-  const close = () => closing ??= jobs.close().then(async () => { beatdrop.close(); await capsules.close(); });
+  const close = () => closing ??= jobs.close().then(async () => { beatdrop.close(); await capsules.close(); await listening.close(); });
   shutdown.signal.addEventListener('abort', () => { sessions.clear(); clearMashups(); void close(); }, { once: true });
-  return { jobs, occupied: () => jobs.occupied() || capsules.occupied(), close };
+  return { jobs, occupied: () => jobs.occupied() || capsules.occupied() || listening.occupied(), close };
 }

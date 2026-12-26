@@ -1,8 +1,8 @@
 import { canonicalMusicCommand, type MusicCommand } from '../modules/music/access.js';
 import type { Icon } from './emoji.js';
 
-export type HelpTopic = 'play' | 'queue' | 'control' | 'sources' | 'settings' | 'owner';
-type HelpCommand = MusicCommand | 'update' | 'updatestatus' | 'logger';
+export type HelpTopic = 'play' | 'queue' | 'control' | 'sources' | 'settings' | 'lab' | 'owner';
+type HelpCommand = MusicCommand | 'remix' | 'visualizer' | 'beatdrop' | 'beatdropadd' | 'beatdropclear' | 'guess' | 'beatboard' | 'capsule' | 'mashup' | 'room' | 'update' | 'updatestatus' | 'logger';
 export type DetailPage = `cmd_${HelpCommand}`;
 export type CommandGuide = Readonly<{
   topic: HelpTopic; title: string; icon: Icon; syntax: string; where: string; permissions: string;
@@ -63,6 +63,46 @@ export const guides: Record<HelpCommand, CommandGuide> = {
     'Plays a seven-second mystery clip and gives four song choices. A reveal shows the track and offers full playback.',
     [['/blindbeat', 'Start a round with the default search.'], ['/blindbeat Bollywood', 'Start a round with that theme.']],
     'The clip will not interrupt or replace an existing queue. The playback assistant must be online and able to speak.'),
+  remix: guide('lab', 'Remix Lab', 'MUSIC', '/remix own', 'DM or group, reply to your audio', open,
+    'Choose a local FFmpeg effect and receive a new audio file.',
+    [['/remix own','Reply to your own authorized audio and choose one of four effects.']],
+    'Use only audio you own or have permission to process and share. Up to 32 MiB / five minutes.'),
+  visualizer: guide('lab', 'Visualizer Clip', 'MUSIC', '/visualizer own [dedication]', 'DM or group, reply to your audio', open,
+    'Makes a 15-second vertical MP4 with local album art and animated waveform.',
+    [['/visualizer own Happy birthday','Make a vertical clip with an optional dedication.']],
+    'CPU jobs are queued; no external media fetch.'),
+  beatdrop: guide('lab', 'Beat Drop', 'MUSIC', '/beatdrop [own]', 'Group', open,
+    'Starts a three-second mystery clip round using your authorized song library.',
+    [['/beatdrop','Choose a random track previously added privately.'], ['/beatdrop own','Reply to your own authorized audio in a group.']],
+    'First correct title guess within 30 seconds wins; host cannot win their own round.'),
+  beatdropadd: guide('lab', 'Add quiz audio', 'MUSIC', '/beatdropadd own <title>', 'DM, reply to your audio', open,
+    'Adds an authorized track to your private Beat Drop library.',
+    [['/beatdropadd own My audio','Reply to your audio; permission covers a short clip in groups.']],
+    '40 entries per user. Source references are rechecked before clipping.'),
+  beatdropclear: guide('lab', 'Clear quiz library', 'QUEUE', '/beatdropclear', 'DM', open,
+    'Clears all your saved private quiz audio references.',
+    [['/beatdropclear','Remove your own saved quiz library, not group scores.']],
+    'The original audio messages are not deleted.'),
+  guess: guide('lab', 'Guess a mystery clip', 'MUSIC', '/guess <title>', 'Group', open,
+    'Submits a title guess during a Beat Drop round.',
+    [['/guess My audio','Guess the correct title or reply with the title directly to the clip.']],
+    'Only one first correct answer receives a win.'),
+  beatboard: guide('lab', 'Beat Drop leaderboard', 'QUEUE', '/beatboard', 'Group', open,
+    'Shows top ten winners and their current and best streaks.',
+    [['/beatboard','See this group’s persistent quiz leaderboard.']],
+    'Scores are scoped to each group.'),
+  capsule: guide('lab', 'Time Capsule', 'CLOCK', '/capsule own <ISO date> <message>', 'DM or group, reply to your audio', open,
+    'Saves audio and a message for scheduled delivery, with a cancellation ID.',
+    [['/capsule own 2027-01-01T09:00+05:30 Happy New Year!','Schedule a capsule with an explicit timezone.'], ['/capsule list','View your scheduled capsules in this chat.'], ['/capsule cancel <id>','Cancel your pending capsule by its saved ID.']],
+    'Capsules survive restarts. Offline service or Telegram errors can delay delivery.'),
+  mashup: guide('lab', 'AI Mashup', 'MUSIC', '/mashup own [code]', 'DM or group, reply to your audio', open,
+    'Separates vocals and backing, estimates tempo/key and mixes two authorized uploads.',
+    [['/mashup own','Reply to the vocal source, then use the returned code on the second source.']],
+    'Requires optional local CPU Demucs. Pair mismatch warnings are estimates.'),
+  room: guide('lab', 'Listening Room', 'MUSIC', '/room own | /room close', 'Group', open,
+    'Starts a separate shared Telegram Mini App room with synced host-controlled playback.',
+    [['/room own','Reply to your authorized audio to prepare a room.'], ['/room close','Host can close the current group room.']],
+    'Requires a configured HTTPS Mini App URL. Verified group members can join.'),
   queue: guide('queue', 'See the queue', 'QUEUE', '/queue', voice, open,
     'Shows the current track and the next ten upcoming tracks.',
     [['/q', 'Short form of /queue. Check the position before removing a track.']],

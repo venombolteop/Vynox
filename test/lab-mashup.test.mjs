@@ -23,14 +23,14 @@ test('FFmpeg real stem mix applies tempo and pitch safely to local nonmusical fi
   assert.ok((await stat(out)).size>2000);
  }finally{await rm(dir,{recursive:true,force:true})}
 });
-test('local PCM analysis estimates tempo of synthetic nonmusical pulse train',async()=>{
+test('local PCM analysis estimates tempo of synthetic nonmusical pulse train',async(t)=>{
  const dir=await mkdtemp(join(tmpdir(),'mashup-analysis-'));
  try{
   const path=join(dir,'pulse.wav'),signal=AbortSignal.timeout(30000);
   const python='/usr/bin/python3';
   await runTool(python,['-c','import wave,struct,sys\nr=22050\nwith wave.open(sys.argv[1],"wb") as f:\n f.setparams((1,2,r,0,"NONE","not compressed")); f.writeframes(b"".join(struct.pack("<h",10000 if k%(r//2)<80 else 0) for k in range(r*10)))',path],signal);
   // Use the CI host's Python via PATH; NumPy is required for this optional local feature.
-  try { await runTool('python3',['-c','import numpy'],signal); } catch { return; }
+  try { await runTool('python3',['-c','import numpy'],signal); } catch { t.skip('NumPy not installed for optional analysis'); return; }
   const result=JSON.parse(await runTool('python3',['scripts/mashup-analysis.py',path],signal));
   assert.ok(result.tempoConfidence>.15);
   assert.ok(Math.abs(result.bpm-120)<5 || Math.abs(result.bpm-60)<3);
