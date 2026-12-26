@@ -1,0 +1,149 @@
+import { DatabaseSync } from 'node:sqlite';
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, readdirSync, statSync, copyFileSync, rmSync, constants } from 'node:fs';
+import { join } from 'node:path';
+import { LabError } from './jobs.js';
+
+const trackId = /^[a-f0-9]{24}$/;
+export const validTrackId = (id: unknown): id is string => typeof id === 'string' && trackId.test(id);
+export const MAX_UPLOAD = 32 * 1024 * 1024;
+const USER_LIMIT = 256 * 1024 * 1024, GLOBAL_LIMIT = 2 * 1024 * 1024 * 1024;
+export type Track = { id:string; title:string; artist:string; seconds:number; bytes:number; art:boolean; added:number; favorite:boolean };
+export type PlayerState = { queue:string[]; current:string|null; position:number; volume:number; repeat:'off'|'all'|'one';
+  shuffle:boolean; speed:number; autoplay:boolean; theme:'dark'|'light' };
+export const initialPlayer = ():PlayerState => ({queue:[], current:null, position:0, volume:.85,
+  repeat:'off', shuffle:false, speed:1, autoplay:false, theme:'dark'});
+const text = (value:unknown,max:number) => typeof value==='string' ? value.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,max) : '';
+type TrackRow = {id:string;title:string;artist:string;seconds:number;bytes:number;art:number;added:number;favorite:number};
+const track = (row:TrackRow):Track => ({...row,art:!!row.art,favorite:!!row.favorite});
+export class PlayerLibrary {
+  readonly db:DatabaseSync;
+  constructor(private directory:string, file:string,private now=Date.now){
+    mkdirSync(directory,{recursive:true,mode:0o700});
+    this.db = new DatabaseSync(file);
+    this.db.exec(`PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+      CREATE TABLE IF NOT EXISTS tracks(id TEXT PRIMARY KEY,user INTEGER NOT NULL,title TEXT NOT NULL,artist TEXT NOT NULL,
+        seconds REAL NOT NULL,bytes INTEGER NOT NULL,art INTEGER NOT NULL,added INTEGER NOT NULL,sha TEXT NOT NULL,
+        UNIQUE(user,sha)) STRICT;
+      CREATE INDEX IF NOT EXISTS library_user ON tracks(user,added);
+      CREATE TABLE IF NOT EXISTS favorite(user INTEGER NOT NULL, track TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+        PRIMARY KEY(user,track)) STRICT;
+      CREATE TABLE IF NOT EXISTS playlists(id TEXT PRIMARY KEY,user INTEGER NOT NULL,name TEXT NOT NULL,added INTEGER NOT NULL) STRICT;
+      CREATE TABLE IF NOT EXISTS items(list TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+        track TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,ord INTEGER NOT NULL,PRIMARY KEY(list,track)) STRICT;
+      CREATE TABLE IF NOT EXISTS recent(user INTEGER NOT NULL,track TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+        played INTEGER NOT NULL,PRIMARY KEY(user,track)) STRICT;
+      CREATE TABLE IF NOT EXISTS player(user INTEGER PRIMARY KEY,data TEXT NOT NULL) STRICT;`);
+    for(const fileName of readdirSync(directory)){
+      const match=/^([a-f0-9]{24})\.(?:mp3|jpg)$/.exec(fileName);
+      if(match&&!this.db.prepare('SELECT 1 FROM tracks WHERE id=?').get(match[1]!))rmSync(join(directory,fileName),{force:true});
+    }
+  }
+  private path(id:string,kind:'mp3'|'jpg'){if(!validTrackId(id))throw new LabError('Invalid track.');return join(this.directory,id+'.'+kind);}
+  get(user:number,id:unknown):Track|undefined{
+    if(!validTrackId(id))return;
+    const row=this.db.prepare(`SELECT t.id,t.title,t.artist,t.seconds,t.bytes,t.art,t.added,
+      EXISTS(SELECT 1 FROM favorite f WHERE f.track=t.id AND f.user=t.user) favorite FROM tracks t WHERE user=? AND id=?`).get(user,id) as TrackRow|undefined;
+    return row&&track(row);
+  }
+  findSha(user:number,sha:string){
+    const row=this.db.prepare('SELECT id FROM tracks WHERE user=? AND sha=?').get(user,sha);
+    return row?this.get(user,row.id):undefined;
+  }
+  media(user:number,id:unknown,kind:'mp3'|'jpg'='mp3'){
+    const item=this.get(user,id);
+    if(!item||(kind==='jpg'&&!item.art))return;
+    return this.path(item.id,kind);
+  }
+  assertCapacity(user:number,bytes=0){
+    const a=this.db.prepare('SELECT count(*) n,coalesce(sum(bytes),0) total FROM tracks WHERE user=?').get(user)!;
+    const total=this.db.prepare('SELECT coalesce(sum(bytes),0) total FROM tracks').get()!;
+    if(Number(a.n)>=100||Number(a.total)+bytes>USER_LIMIT||Number(total.total)+bytes>GLOBAL_LIMIT)
+      throw new LabError('Library storage limit reached. Remove a track before adding another.');
+  }
+  add(user:number,details:{title:string;artist:string;seconds:number;sha:string},source:string,cover?:string){
+    const prior=this.findSha(user,details.sha);if(prior)return prior;
+    const id=randomBytes(12).toString('hex'),size=statSync(source).size,coverSize=cover?statSync(cover).size:0;
+    if(!Number.isSafeInteger(user)||user<1||!Number.isFinite(details.seconds)||details.seconds<1||details.seconds>300.3||
+      size<1||size>8*1024*1024||coverSize>256*1024||!/^([a-f0-9]{64})$/.test(details.sha))throw new LabError('Invalid media.');
+    const bytes=size+coverSize;this.assertCapacity(user,bytes);
+    try{
+      copyFileSync(source,this.path(id,'mp3'),constants.COPYFILE_EXCL);
+      if(cover)copyFileSync(cover,this.path(id,'jpg'),constants.COPYFILE_EXCL);
+      this.db.prepare('INSERT INTO tracks VALUES(?,?,?,?,?,?,?,?,?)')
+        .run(id,user,text(details.title,120)||'Untitled audio',text(details.artist,80),Math.min(details.seconds,300),bytes,cover?1:0,this.now(),details.sha);
+    }catch(error){rmSync(this.path(id,'mp3'),{force:true});rmSync(this.path(id,'jpg'),{force:true});throw error;}
+    return this.get(user,id)!;
+  }
+  list(user:number):Track[]{
+    return (this.db.prepare(`SELECT t.id,t.title,t.artist,t.seconds,t.bytes,t.art,t.added,
+      EXISTS(SELECT 1 FROM favorite f WHERE f.track=t.id AND f.user=t.user) favorite FROM tracks t WHERE user=? ORDER BY added DESC,id`).all(user) as TrackRow[]).map(track);
+  }
+  delete(user:number,id:unknown){
+    const item=this.get(user,id);if(!item)return false;
+    this.db.prepare('DELETE FROM tracks WHERE user=? AND id=?').run(user,item.id);
+    rmSync(this.path(item.id,'mp3'),{force:true});rmSync(this.path(item.id,'jpg'),{force:true});
+    this.save(user,this.state(user));return true;
+  }
+  favorite(user:number,id:unknown,on:unknown){
+    const item=this.get(user,id);if(!item||typeof on!=='boolean')return false;
+    if(on)this.db.prepare('INSERT OR IGNORE INTO favorite VALUES(?,?)').run(user,item.id);
+    else this.db.prepare('DELETE FROM favorite WHERE user=? AND track=?').run(user,item.id);
+    return true;
+  }
+  recent(user:number){
+    return this.db.prepare('SELECT track FROM recent WHERE user=? ORDER BY played DESC,track LIMIT 50').all(user).map(r=>String(r.track));
+  }
+  heard(user:number,id:unknown){if(!this.get(user,id))return false;
+    this.db.prepare('INSERT INTO recent VALUES(?,?,?) ON CONFLICT(user,track) DO UPDATE SET played=excluded.played').run(user,id as string,this.now());
+    this.db.prepare('DELETE FROM recent WHERE user=? AND track NOT IN (SELECT track FROM recent WHERE user=? ORDER BY played DESC,track LIMIT 50)').run(user,user);return true;
+  }
+  clearRecent(user:number,id?:unknown){if(id===undefined)this.db.prepare('DELETE FROM recent WHERE user=?').run(user);
+    else if(validTrackId(id))this.db.prepare('DELETE FROM recent WHERE user=? AND track=?').run(user,id);}
+  playlists(user:number){
+    return this.db.prepare('SELECT id,name FROM playlists WHERE user=? ORDER BY added DESC,id').all(user).map(row=>({
+      id:String(row.id),name:String(row.name),tracks:this.db.prepare('SELECT track FROM items WHERE list=? ORDER BY ord,track').all(String(row.id)).map(x=>String(x.track)),
+    }));
+  }
+  private ownList(user:number,id:unknown){return validTrackId(id)&&!!this.db.prepare('SELECT 1 FROM playlists WHERE user=? AND id=?').get(user,id);}
+  playlist(user:number,data:Record<string,unknown>){
+    const {action,id}=data,name=text(data.name,50);
+    if(action==='create'){
+      const count=Number(this.db.prepare('SELECT count(*) n FROM playlists WHERE user=?').get(user)?.n);
+      if(count>=20||!name)throw new LabError('Choose a name; maximum 20 playlists.');
+      this.db.prepare('INSERT INTO playlists VALUES(?,?,?,?)').run(randomBytes(12).toString('hex'),user,name,this.now());return;
+    }
+    if(!this.ownList(user,id))throw new LabError('Playlist not found.');
+    const list=id as string;
+    if(action==='rename'&&name){this.db.prepare('UPDATE playlists SET name=? WHERE user=? AND id=?').run(name,user,list);return;}
+    if(action==='delete'){this.db.prepare('DELETE FROM playlists WHERE user=? AND id=?').run(user,list);return;}
+    const item=this.get(user,data.track);
+    if(!item)throw new LabError('Track not found in your library.');
+    if(action==='add'){
+      const order=Number(this.db.prepare('SELECT coalesce(max(ord)+1,0) n FROM items WHERE list=?').get(list)?.n);
+      if(Number(this.db.prepare('SELECT count(*) n FROM items WHERE list=?').get(list)?.n)>=100)throw new LabError('Playlist is full.');
+      this.db.prepare('INSERT OR IGNORE INTO items VALUES(?,?,?)').run(list,item.id,order);return;
+    }
+    if(action==='remove'){this.db.prepare('DELETE FROM items WHERE list=? AND track=?').run(list,item.id);return;}
+    throw new LabError('Invalid playlist action.');
+  }
+  private clean(user:number,raw:Record<string,unknown>):PlayerState{
+    const base=initialPlayer(),ids=new Set(this.list(user).map(t=>t.id));
+    const queue=Array.isArray(raw.queue)?[...new Set(raw.queue.filter((id):id is string=>typeof id==='string'&&ids.has(id)))].slice(0,100):[];
+    const current=typeof raw.current==='string'&&ids.has(raw.current)?raw.current:null;
+    if(current&&!queue.includes(current))queue.unshift(current);
+    const seconds=current?this.get(user,current)!.seconds:0;
+    const clamp=(value:unknown,min:number,max:number,fallback:number)=>typeof value==='number'&&Number.isFinite(value)?Math.min(max,Math.max(min,value)):fallback;
+    return {queue,current,position:clamp(raw.position,0,seconds,0),volume:clamp(raw.volume,0,1,base.volume),
+      repeat:raw.repeat==='all'||raw.repeat==='one'?raw.repeat:'off',shuffle:raw.shuffle===true,
+      speed:clamp(raw.speed,.75,1.5,1),autoplay:raw.autoplay===true,theme:raw.theme==='light'?'light':'dark'};
+  }
+  state(user:number):PlayerState{
+    const row=this.db.prepare('SELECT data FROM player WHERE user=?').get(user);
+    try{return row?this.clean(user,JSON.parse(String(row.data))):initialPlayer();}catch{return initialPlayer();}
+  }
+  save(user:number,data:Record<string,unknown>|PlayerState){const cleaned=this.clean(user,data);this.db.prepare('INSERT INTO player VALUES(?,?) ON CONFLICT(user) DO UPDATE SET data=excluded.data').run(user,JSON.stringify(cleaned));return cleaned;}
+  dashboard(user:number){return {tracks:this.list(user),playlists:this.playlists(user),recent:this.recent(user),player:this.state(user),
+    maxTracks:100,maxBytes:USER_LIMIT};}
+  close(){this.db.close();}
+}

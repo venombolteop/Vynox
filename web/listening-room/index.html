@@ -1,14 +1,50 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Vynox Listening Room</title><link rel="stylesheet" href="/style.css">
-<script src="https://telegram.org/js/telegram-web-app.js"></script><script src="/app.js" defer></script></head>
-<body><main><div class="label">◈ VYNOX / LISTENING ROOM</div>
-<div class="cover"><div class="ring">♫</div></div><h1 id="title">Listening Room</h1>
-<p id="status" role="status" aria-live="polite">Opening room…</p>
-<button id="enable">Enable audio</button><audio id="audio" preload="auto"></audio>
-<div class="timeline"><time id="position">0:00</time><input id="seek" type="range" min="0" max="1" value="0" step="0.1" disabled aria-label="Seek"><time id="duration">0:00</time></div>
-<div class="controls"><button id="play" disabled>▶ Play</button><button id="pause" disabled>⏸ Pause</button></div>
-<div class="section"><span>Live reactions</span><span id="guests">0 listeners</span></div>
-<div id="reactions" class="reactions"></div>
-<div class="emoji" id="emoji"><button>🔥</button><button>❤️</button><button>👏</button><button>🎶</button><button>😍</button><button>⚡</button></div>
-<div class="most"><span>MOST 🔥 MOMENT</span><strong id="most">No fire reactions yet</strong></div>
-<small>Host controls playback · audio stays in sync · rooms last one hour</small></main></body></html>
+<!doctype html>
+<html lang="en" data-theme="dark"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#080c17"><title>Vynox · Music Studio</title>
+<link rel="stylesheet" href="/style.css"><script src="https://telegram.org/js/telegram-web-app.js"></script><script src="/app.js" defer></script>
+</head>
+<body>
+<section id="gate" class="gate" role="status"><div class="gate-card"><div class="mark large">V</div><div class="eyebrow">VYNOX • PRIVATE PLAYER</div><h1 id="gateTitle">Connecting securely</h1><p id="gateText">Verifying your Telegram session…</p><div class="gate-orbit"><span></span><span></span><span></span></div></div></section>
+<div id="app" class="app" hidden>
+  <aside class="rail">
+    <div class="brand"><div class="mark">V</div><div><b>VYNOX</b><small>MUSIC STUDIO</small></div></div>
+    <div class="rail-label">WORKSPACE</div>
+    <nav id="railNav" aria-label="Main navigation">
+      <button data-page="home"><i data-icon="home"></i><span>Discover</span></button>
+      <button data-page="search"><i data-icon="search"></i><span>Search</span></button>
+      <button data-page="library"><i data-icon="library"></i><span>Library</span></button>
+      <button data-page="queue"><i data-icon="queue"></i><span>Queue</span></button>
+      <button data-page="rooms"><i data-icon="rooms"></i><span>Rooms</span></button>
+      <button data-page="settings"><i data-icon="settings"></i><span>Settings</span></button>
+    </nav>
+    <div class="rail-bottom"><span class="dot"></span> Authenticated<br><small>PRIVATE • AUTHORIZED AUDIO</small></div>
+  </aside>
+  <div class="workspace">
+    <header class="header"><div class="mobile-brand"><div class="mark">V</div><div><b>VYNOX</b><small>MUSIC STUDIO</small></div></div><div class="header-title" id="headerTitle">Discover</div>
+      <div class="header-actions"><span class="status-pill" id="connection"><span class="dot"></span><span>Connected</span></span>
+      <button class="icon-button" id="settingsButton" aria-label="Settings"><i data-icon="settings"></i></button>
+      <button class="upload-top" id="openUpload"><i data-icon="plus"></i><span>Upload</span></button></div>
+    </header>
+    <main id="view" class="view" aria-label="Music workspace"></main>
+  </div>
+  <aside class="queue-rail" id="queueRail"><div class="eyebrow">NOW IN YOUR SPACE</div><h2>Up next</h2><div id="railQueue"></div><button class="secondary" data-nav="queue">Manage queue</button></aside>
+  <section id="dock" class="dock" aria-label="Playback controls">
+    <button id="nowArtwork" class="art dock-art" aria-label="Open full player"><span>V</span></button>
+    <button class="dock-info" id="expandPlayer"><strong id="nowTitle">No track selected</strong><small id="nowArtist">Your music, your space</small></button>
+    <div class="dock-transport"><button id="prev" class="icon-button" aria-label="Previous"><i data-icon="prev"></i></button><button id="togglePlay" class="play-btn" aria-label="Play"><i data-icon="play"></i></button><button id="next" class="icon-button" aria-label="Next"><i data-icon="next"></i></button></div>
+    <div class="dock-seek"><span id="elapsed">0:00</span><input id="progress" aria-label="Seek" type="range" min="0" max="1" step=".1" value="0"><span id="length">0:00</span></div>
+    <div class="dock-volume"><i data-icon="volume"></i><input id="volume" aria-label="Volume" type="range" min="0" max="1" step=".01" value=".85"></div>
+  </section>
+  <nav class="bottom-nav" id="mobileNav" aria-label="Mobile navigation">
+    <button data-page="home"><i data-icon="home"></i><span>Home</span></button>
+    <button data-page="search"><i data-icon="search"></i><span>Search</span></button>
+    <button data-page="library"><i data-icon="library"></i><span>Library</span></button>
+    <button data-page="queue"><i data-icon="queue"></i><span>Queue</span></button>
+    <button data-page="rooms"><i data-icon="rooms"></i><span>Rooms</span></button>
+  </nav>
+  <audio id="audio" preload="metadata"></audio><audio id="roomAudio" preload="auto"></audio>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+  <div class="modal-backdrop" id="modal" hidden><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><div class="modal-heading"><h2 id="modalTitle"></h2><button id="closeModal" class="icon-button" aria-label="Close"><i data-icon="close"></i></button></div><div id="modalBody"></div></section></div>
+</div>
+</body></html>

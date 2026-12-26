@@ -12,11 +12,13 @@ import { logFailure } from '../../log.js';
 import { LabError, ffmpegBase, localMediaInput, runTool, type LabJobs } from './jobs.js';
 import { materialize, ownUpload } from './source.js';
 import type { LabDeps } from './install.js';
+import { PlayerLibrary } from './player-library.js';
+import { PlayerApi, playerJson } from './player-api.js';
 
 const tokenPattern = /^[a-f0-9]{32}$/;
 const emojiSet = new Set(['🔥','❤️','👏','🎶','😍','⚡']);
 const lifetime = 60 * 60_000;
-export type InitUser = { user: number; room: string };
+export type InitUser = { user: number; room?: string; name?: string };
 export function validateInitData(raw: string, token: string, now = Date.now()): InitUser | undefined {
   if (!raw || raw.length > 8192 || !token) return;
   const params = new URLSearchParams(raw);
@@ -32,89 +34,177 @@ export function validateInitData(raw: string, token: string, now = Date.now()): 
   if (!/^\d{1,13}$/.test(authDate)) return;
   const age = now - Number(authDate)*1000;
   if (age < -30_000 || age > lifetime) return;
-  const room = params.get('start_param') ?? '';
-  if (!tokenPattern.test(room)) return;
+  const launch = params.get('start_param') ?? '';
+  const room = tokenPattern.test(launch) ? launch : undefined;
   try {
-    const user = JSON.parse(params.get('user') ?? '{}') as {id?: unknown; is_bot?: boolean};
+    const user = JSON.parse(params.get('user') ?? '{}') as {id?: unknown; is_bot?: boolean; first_name?: unknown};
     if (!Number.isSafeInteger(user.id) || Number(user.id) <= 0 || user.is_bot) return;
-    return { user: Number(user.id), room };
+    const name=typeof user.first_name==='string'?user.first_name.replace(/[\u0000-\u001f\u007f]/g,' ').slice(0,32):'';
+    return { user: Number(user.id), ...(room?{room}:{}), ...(name?{name}:{} ) };
   }catch{return;}
 }
 
-type Reaction = { id: number; emoji: string; at: number };
-type Room = { token: string; chat: number; host: number; title: string; seconds: number; file: string; expires: number;
-  playing: boolean; position: number; changed: number; reactions: Reaction[]; serial: number;
-  fires: Map<number,Set<number>>; guests: Map<number,number>; reactionAt: Map<number,number>; controlAt: number };
+type Reaction = { id:number; emoji:string; at:number };
+type RoomTrack = {id:string;title:string;seconds:number;file:string;bytes:number};
+type ChatMessage = {id:number;name:string;host:boolean;text:string;at:number};
+type Room = {token:string;kind:'group'|'private';chat:number;host:number;title:string;seconds:number;file:string;current:RoomTrack;
+  queue:RoomTrack[];history:RoomTrack[];repeat:'off'|'one'|'all';expires:number;playing:boolean;position:number;changed:number;lastSeen:number;
+  reactions:Reaction[];serial:number;fires:Map<number,Set<number>>;guests:Map<number,number>;names:Map<number,string>;
+  reactionAt:Map<number,number>;controlAt:number;approved:Set<number>;requests:Map<number,string>;blocked:Set<number>;
+  messages:ChatMessage[];chatSerial:number;chatEnabled:boolean;slow:number;messageAt:Map<number,number>};
 export class ListeningRooms {
   private rooms = new Map<string,Room>();
-  private timer: NodeJS.Timeout;
-  constructor(private directory: string, private now = Date.now) {
-    mkdirSync(directory, {recursive:true,mode:0o700});
-    for(const name of readdirSync(directory)) if(/^room-[a-f0-9]{32}\.mp3$/.test(name))rmSync(join(directory,name),{force:true});
-    this.timer=setInterval(()=>this.expire(),30_000);this.timer.unref();
+  private timer:NodeJS.Timeout;
+  constructor(private directory:string,private now=Date.now){
+    mkdirSync(directory,{recursive:true,mode:0o700});
+    for(const name of readdirSync(directory))if(/^room-[a-f0-9]{32}(?:-[a-f0-9]{16})?\.mp3$/.test(name))rmSync(join(directory,name),{force:true});
+    this.timer=setInterval(()=>this.expire(),5000);this.timer.unref();
   }
-  private expire() { for(const r of this.rooms.values())if(r.expires<=this.now())this.remove(r); }
-  private remove(r:Room) { this.rooms.delete(r.token);rmSync(r.file,{force:true}); }
-  open(chat:number,host:number,title:string,seconds:number,source:string) {
-    this.expire();
-    if(!Number.isSafeInteger(chat)||chat>=0||!Number.isSafeInteger(host)||host<=0||!Number.isFinite(seconds)||seconds<1||seconds>300)
-      throw new LabError('Invalid room audio.');
-    if(this.rooms.size>=8||[...this.rooms.values()].some(r=>r.chat===chat))throw new LabError('This group already has a room, or all eight room slots are full.');
-    const token=randomBytes(16).toString('hex'), file=join(this.directory,'room-'+token+'.mp3');
-    if(statSync(source).size>8*1024*1024)throw new LabError('Room audio is too large.');
+  private expire(){for(const r of this.rooms.values()){
+    if(r.expires<=this.now()){this.remove(r);continue;}
+    for(const [id,last] of r.guests)if(this.now()-last>40_000){r.guests.delete(id);r.names.delete(id);}
+    if(r.playing&&!r.guests.size&&this.now()-r.lastSeen>40_000){r.position=this.rawPosition(r);r.changed=this.now();r.playing=false;}
+  }}
+  private tracks(r:Room){return [r.current,...r.queue,...r.history];}
+  private remove(r:Room){this.rooms.delete(r.token);for(const t of this.tracks(r))rmSync(t.file,{force:true});}
+  private copy(token:string,title:string,seconds:number,source:string):RoomTrack{
+    if(!Number.isFinite(seconds)||seconds<1||seconds>300.3)throw new LabError('Invalid room audio.');
+    const bytes=statSync(source).size;
+    const total=[...this.rooms.values()].reduce((n,r)=>n+this.tracks(r).reduce((a,t)=>a+t.bytes,0),0);
+    if(bytes<1||bytes>8*1024*1024||total+bytes>256*1024*1024)throw new LabError('Room audio storage limit reached.');
+    const id=randomBytes(8).toString('hex'),file=join(this.directory,'room-'+token+'-'+id+'.mp3');
     copyFileSync(source,file,constants.COPYFILE_EXCL);
-    const r:Room={token,chat,host,title:title.slice(0,120),seconds,file,expires:this.now()+lifetime,
-      playing:false,position:0,changed:this.now(),reactions:[],serial:0,fires:new Map(),guests:new Map(),reactionAt:new Map(),controlAt:-Infinity};
+    return {id,title:title.slice(0,120),seconds:Math.min(seconds,300),file,bytes};
+  }
+  private create(kind:'group'|'private',chat:number,host:number,title:string,seconds:number,source:string){
+    this.expire();
+    if(!Number.isSafeInteger(host)||host<=0)throw new LabError('Invalid host.');
+    if(this.rooms.size>=8||[...this.rooms.values()].some(r=>kind==='group'?r.kind==='group'&&r.chat===chat:r.kind==='private'&&r.host===host))
+      throw new LabError('A room already exists, or all eight rooms are full.');
+    const token=randomBytes(16).toString('hex'),current=this.copy(token,title,seconds,source);
+    const r:Room={token,kind,chat,host,title:current.title,seconds:current.seconds,file:current.file,current,queue:[],history:[],repeat:'off',
+      expires:this.now()+lifetime,playing:false,position:0,changed:this.now(),lastSeen:this.now(),reactions:[],serial:0,fires:new Map(),guests:new Map(),
+      names:new Map(),reactionAt:new Map(),controlAt:-Infinity,approved:new Set([host]),requests:new Map(),blocked:new Set(),
+      messages:[],chatSerial:0,chatEnabled:true,slow:2,messageAt:new Map()};
     this.rooms.set(token,r);return r;
   }
-  get(token:string) { this.expire();return this.rooms.get(token); }
-  find(chat:number) { this.expire();return [...this.rooms.values()].find(r=>r.chat===chat); }
-  occupied(){this.expire();return !!this.rooms.size;}
-  closeRoom(chat:number,actor:number) {const r=this.find(chat);if(!r||r.host!==actor)return false;this.remove(r);return true;}
-  position(r:Room) {return Math.min(r.seconds,Math.max(0,r.position+(r.playing?(this.now()-r.changed)/1000:0)));}
-  join(r:Room,user:number) {
-    for(const [id,time] of r.guests)if(this.now()-time>120_000)r.guests.delete(id);
-    if(!r.guests.has(user)&&r.guests.size>=64)return false;
-    r.guests.set(user,this.now());return true;
+  open(chat:number,host:number,title:string,seconds:number,source:string){
+    if(!Number.isSafeInteger(chat)||chat>=0)throw new LabError('Invalid group.');
+    return this.create('group',chat,host,title,seconds,source);
   }
-  control(r:Room,user:number,action:unknown,pos:unknown) {
+  openPrivate(host:number,title:string,seconds:number,source:string){return this.create('private',0,host,title,seconds,source);}
+  get(token:string){this.expire();return this.rooms.get(token);}
+  find(chat:number){this.expire();return [...this.rooms.values()].find(r=>r.kind==='group'&&r.chat===chat);}
+  ownPrivate(host:number){this.expire();return [...this.rooms.values()].find(r=>r.kind==='private'&&r.host===host);}
+  occupied(){this.expire();return !!this.rooms.size;}
+  closeRoom(chat:number,actor:number){const r=this.find(chat);return !!r&&this.closeToken(r,actor);}
+  closeToken(r:Room,actor:number){if(r.host!==actor)return false;this.remove(r);return true;}
+  rawPosition(r:Room){return Math.min(r.seconds,Math.max(0,r.position+(r.playing?(this.now()-r.changed)/1000:0)));}
+  private switch(r:Room,t:RoomTrack,playing:boolean){
+    r.current=t;r.file=t.file;r.title=t.title;r.seconds=t.seconds;r.position=0;r.changed=this.now();r.playing=playing;
+    r.fires.clear();r.reactions=[];
+  }
+  private advance(r:Room,automatic=false){
+    if(automatic&&r.repeat==='one'){r.position=0;r.changed=this.now();return true;}
+    const next=r.queue.shift();
+    if(!next){
+      if(r.repeat==='all'&&r.history.length){
+        r.queue.push(...r.history,r.current);r.history=[];this.switch(r,r.queue.shift()!,r.playing);return true;
+      }
+      if(automatic&&r.repeat==='all'){r.position=0;r.changed=this.now();return true;}
+      r.position=r.seconds;r.changed=this.now();r.playing=false;return false;
+    }
+    r.history.push(r.current);
+    if(r.history.length>12){const old=r.history.shift()!;rmSync(old.file,{force:true});}
+    this.switch(r,next,r.playing);return true;
+  }
+  position(r:Room){
+    if(r.playing&&this.rawPosition(r)>=r.seconds)this.advance(r,true);
+    return this.rawPosition(r);
+  }
+  enqueue(r:Room,actor:number,items:{title:string;seconds:number;source:string}[]){
+    if(r.host!==actor||!items.length||items.length+r.queue.length>12)throw new LabError('Only the host may queue up to 12 tracks.');
+    const made:RoomTrack[]=[];
+    try{
+      for(const item of items){const t=this.copy(r.token,item.title,item.seconds,item.source);r.queue.push(t);made.push(t);}
+    }catch(error){
+      for(const t of made){const at=r.queue.indexOf(t);if(at>=0)r.queue.splice(at,1);rmSync(t.file,{force:true});}throw error;
+    }
+  }
+  private label(user:number,name?:string){return name||'Listener '+String(user).slice(-4);}
+  request(r:Room,user:number,name?:string){
+    if(r.kind!=='private')return false;
+    if(r.approved.has(user))return true;
+    if(r.blocked.has(user)||r.requests.size>=64&&!r.requests.has(user))return false;
+    r.requests.set(user,this.label(user,name));return true;
+  }
+  approve(r:Room,actor:number,user:unknown,allow:unknown){
+    if(r.kind!=='private'||r.host!==actor||!Number.isSafeInteger(user)||Number(user)<=0||user===actor||typeof allow!=='boolean')return false;
+    const id=Number(user);
+    if(allow){if(!r.requests.has(id)||r.approved.size>=64)return false;r.approved.add(id);r.blocked.delete(id);}
+    else {if(!r.requests.has(id)&&!r.approved.has(id))return false;r.approved.delete(id);r.guests.delete(id);r.names.delete(id);if(r.blocked.size<256)r.blocked.add(id);}
+    r.requests.delete(id);return true;
+  }
+  permitted(r:Room,user:number){return r.kind==='group'||r.approved.has(user);}
+  join(r:Room,user:number,name?:string){
+    if(!this.permitted(r,user))return false;
+    for(const [id,time] of r.guests)if(this.now()-time>40_000){r.guests.delete(id);r.names.delete(id);}
+    if(!r.guests.has(user)&&r.guests.size>=64)return false;
+    r.guests.set(user,this.now());r.lastSeen=this.now();r.names.set(user,this.label(user,name));return true;
+  }
+  leave(r:Room,user:number){r.guests.delete(user);r.names.delete(user);}
+  control(r:Room,user:number,action:unknown,pos:unknown){
     if(r.host!==user)return false;
-    const now=this.now();
-    if(now-r.controlAt<500)return false;
+    const now=this.now();if(now-r.controlAt<500)return false;
     const position=this.position(r);
-    if(action==='play') {r.position=position>=r.seconds?0:position;r.playing=true;}
+    if(action==='play'){r.position=position>=r.seconds?0:position;r.playing=true;}
     else if(action==='pause'){r.position=position;r.playing=false;}
     else if(action==='seek'&&typeof pos==='number'&&Number.isFinite(pos)&&pos>=0&&pos<=r.seconds){r.position=pos;}
+    else if(action==='next'){this.advance(r);}
+    else if(action==='previous'){
+      if(r.history.length&&r.queue.length<12){r.queue.unshift(r.current);this.switch(r,r.history.pop()!,r.playing);}else r.position=0;
+    }else if(action==='repeat'&&(pos==='off'||pos==='one'||pos==='all'))r.repeat=pos;
+    else if(action==='remove'&&Number.isInteger(pos)&&Number(pos)>=0&&Number(pos)<r.queue.length){rmSync(r.queue.splice(Number(pos),1)[0]!.file,{force:true});}
+    else if(action==='up'&&Number.isInteger(pos)&&Number(pos)>0&&Number(pos)<r.queue.length){
+      const i=Number(pos);[r.queue[i-1],r.queue[i]]=[r.queue[i]!,r.queue[i-1]!];}
+    else if(action==='clear'){for(const t of r.queue)rmSync(t.file,{force:true});r.queue=[];}
+    else if(action==='chatEnabled'&&typeof pos==='boolean')r.chatEnabled=pos;
+    else if(action==='slow'&&Number.isInteger(pos)&&Number(pos)>=2&&Number(pos)<=60)r.slow=Number(pos);
     else return false;
+    if(!['next','previous'].includes(String(action))&&['repeat','remove','up','clear','chatEnabled','slow'].includes(String(action)))r.position=position;
     r.changed=now;r.controlAt=now;return true;
   }
-  react(r:Room,user:number,emoji:unknown) {
+  react(r:Room,user:number,emoji:unknown){
     if(typeof emoji!=='string'||!emojiSet.has(emoji)||!r.guests.has(user))return false;
-    const now=this.now(),prior=r.reactionAt.get(user)??-Infinity;
-    if(now-prior<2000||!r.playing||this.position(r)>=r.seconds)return false;
+    const now=this.now(),prior=r.reactionAt.get(user)??-Infinity,position=this.position(r);
+    if(now-prior<2000||!r.playing||position>=r.seconds)return false;
     if(!r.reactionAt.has(user)&&r.reactionAt.size>=256)return false;
-    r.reactionAt.set(user,now);
-    const position=this.position(r);
-    r.reactions.push({id:++r.serial,emoji,at:now});
+    r.reactionAt.set(user,now);r.reactions.push({id:++r.serial,emoji,at:now});
     if(r.reactions.length>100)r.reactions.shift();
-    if(emoji==='🔥'){
-      const bucket=Math.floor(position/5)*5;
-      const users=r.fires.get(bucket)??new Set<number>();
-      users.add(user);r.fires.set(bucket,users);
-    }
+    if(emoji==='🔥'){const bucket=Math.floor(position/5)*5,users=r.fires.get(bucket)??new Set<number>();users.add(user);r.fires.set(bucket,users);}
     return true;
   }
-  snapshot(r:Room,user:number) {
-    const position=this.position(r);
-    let most:{at:number;count:number}|null=null;
+  message(r:Room,user:number,value:unknown){
+    if(!r.chatEnabled||!r.guests.has(user)||typeof value!=='string'||value.length>500||!value.trim())return false;
+    const now=this.now(),prior=r.messageAt.get(user)??-Infinity;
+    if(now-prior<r.slow*1000||!r.messageAt.has(user)&&r.messageAt.size>=256)return false;
+    r.messageAt.set(user,now);r.messages.push({id:++r.chatSerial,name:r.names.get(user)??this.label(user),
+      host:user===r.host,text:value.trim().replace(/[\u0000-\u001f\u007f]/g,' '),at:now});
+    if(r.messages.length>80)r.messages.shift();return true;
+  }
+  snapshot(r:Room,user:number){
+    const position=this.position(r);let most:{at:number;count:number}|null=null;
     for(const [at,users] of r.fires)if(!most||users.size>most.count||users.size===most.count&&at<most.at)most={at,count:users.size};
-    return {title:r.title,duration:r.seconds,position,playing:r.playing&&position<r.seconds,host:r.host===user,
-      guests:r.guests.size,serverTime:this.now(),reactions:r.reactions.filter(x=>this.now()-x.at<10_000),most};
+    return {token:r.token,kind:r.kind,track:r.current.id,title:r.title,duration:r.seconds,position,playing:r.playing&&position<r.seconds,
+      host:r.host===user,guests:r.guests.size,serverTime:this.now(),reactions:r.reactions.filter(x=>this.now()-x.at<10_000),most,
+      queue:r.queue.map(t=>({id:t.id,title:t.title,duration:t.seconds})),repeat:r.repeat,chatEnabled:r.chatEnabled,slow:r.slow,
+      messages:r.messages,members:[...r.guests.keys()].map(id=>({id,name:r.names.get(id),host:r.host===id})),
+      requests:r.host===user?[...r.requests].map(([id,name])=>({id,name})):[],expires:r.expires};
   }
   close(){clearInterval(this.timer);for(const r of this.rooms.values())this.remove(r);}
 }
 type ServerOptions = { rooms: ListeningRooms; botToken:string; origin:string; member:(chat:number,user:number)=>Promise<boolean>;
-  now?:()=>number; assets?:string };
+  now?:()=>number; assets?:string; player?:PlayerApi; shareBase?:string; updating?:()=>Promise<boolean> };
 const json = (res:ServerResponse,code:number,data:unknown) => {
   res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data));
 };
@@ -127,7 +217,7 @@ async function body(req:IncomingMessage) {
   return data as Record<string,unknown>;
 }
 export function makeRoomServer(options:ServerOptions) {
-  const {rooms,botToken,origin,member}=options,now=options.now??Date.now;
+  const {rooms,botToken,origin,member,player}=options,now=options.now??Date.now;
   const assets=options.assets??resolve(import.meta.dirname,'../../../web/listening-room');
   const files=new Map([
     ['/',{type:'text/html; charset=utf-8',data:readFileSync(join(assets,'index.html'))}],
@@ -138,45 +228,86 @@ export function makeRoomServer(options:ServerOptions) {
   const memberships=new Map<string,{expires:number;check:Promise<boolean>}>();
   let concurrent=0;
   const request=async(req:IncomingMessage,res:ServerResponse)=>{
-    res.setHeader('Cache-Control','no-store');
-    res.setHeader('X-Content-Type-Options','nosniff');
+    res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('Referrer-Policy','no-referrer');
-    res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self' https://telegram.org; style-src 'self'; connect-src 'self'; media-src blob:; img-src 'self' data:; base-uri 'none'; form-action 'none'");
-    const path=new URL(req.url??'/',origin).pathname, staticFile=files.get(path);
+    res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self' https://telegram.org; style-src 'self'; connect-src 'self'; media-src 'self' blob:; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'");
+    const url=new URL(req.url??'/',origin),path=url.pathname,staticFile=files.get(path);
     if(req.method==='GET'&&staticFile){res.writeHead(200,{'Content-Type':staticFile.type});res.end(staticFile.data);return;}
-    if(!['/api/state','/api/media','/api/control','/api/react'].includes(path)){json(res,404,{error:'Not found'});return;}
+    if(!path.startsWith('/api/')){json(res,404,{error:'Not found'});return;}
     if(req.headers.origin&&req.headers.origin!==origin){json(res,403,{error:'Invalid origin'});return;}
+    if(path==='/api/player/media'&&player&&(req.method==='GET'||req.method==='HEAD')){await player.media(req,res,url);return;}
     const raw=req.headers.authorization;
     const auth=typeof raw==='string'&&raw.startsWith('TMA ')?validateInitData(raw.slice(4),botToken,now()):undefined;
-    if(!auth){json(res,401,{error:'Open this room through Telegram.'});return;}
+    if(!auth){json(res,401,{error:'Access denied — open in Telegram.'});return;}
     const time=now();
     if(rate.size>=4096&&!rate.has(auth.user)){for(const [id,item] of rate)if(time-item.start>=60_000)rate.delete(id);}
     let bucket=rate.get(auth.user);
     if(!bucket&&rate.size>=4096){json(res,429,{error:'Too many clients'});return;}
     if(!bucket||time-bucket.start>=60_000){bucket={start:time,count:0};rate.set(auth.user,bucket);}
     if(++bucket.count>180){json(res,429,{error:'Slow down'});return;}
-    const room=rooms.get(auth.room);
-    if(!room){json(res,404,{error:'Room expired or closed'});return;}
-    const memberKey=room.token+':'+auth.user;
-    let membership=memberships.get(memberKey);
-    if(!membership||membership.expires<=time){
-      for(const [id,item] of memberships)if(item.expires<=time)memberships.delete(id);
-      if(memberships.size>=1024){json(res,429,{error:'Too many members'});return;}
-      membership={expires:time+15_000,check:bounded(Promise.resolve().then(()=>member(room.chat,auth.user)),5000).catch(()=>false)};
-      memberships.set(memberKey,membership);
+    if(path.startsWith('/api/player/')&&player){await player.handle(req,res,url,auth.user);return;}
+    if(path==='/api/room/list'&&req.method==='GET'){
+      const r=rooms.ownPrivate(auth.user);json(res,200,{own:r?{token:r.token,title:r.title,expires:r.expires}:null,
+        launch:auth.room??null,shareBase:options.shareBase??null});return;
     }
-    if(!await membership.check||rooms.get(auth.room)!==room){json(res,403,{error:'Verified group membership is required.'});return;}
-    if(!rooms.join(room,auth.user)){json(res,429,{error:'Room is full'});return;}
+    if(path==='/api/room/create'&&req.method==='POST'&&player){
+      if(!player.active(auth.user,req.headers['x-vynox-session'])){json(res,409,{error:'Reopen in Telegram.'});return;}
+      const data=await body(req).catch(()=>undefined);
+      const item=player.library.get(auth.user,data?.id),source=player.library.media(auth.user,data?.id);
+      if(!item||!source||data?.rights!==true){json(res,400,{error:'Choose your own track and confirm sharing rights.'});return;}
+      if(await options.updating?.()){json(res,503,{error:'Bot updating.'});return;}
+      try{const r=rooms.openPrivate(auth.user,item.title,item.seconds,source);json(res,201,rooms.snapshot(r,auth.user));}
+      catch(e){json(res,400,{error:e instanceof LabError?e.message:'Could not create room.'});}return;
+    }
+    const token=url.searchParams.get('room')??auth.room??'';
+    if(!tokenPattern.test(token)){json(res,404,{error:'Choose or create a Listening Room.'});return;}
+    const room=rooms.get(token);
+    if(!room){json(res,404,{error:'Room expired or closed'});return;}
+    if(room.kind==='group'){
+      const memberKey=room.token+':'+auth.user;
+      let membership=memberships.get(memberKey);
+      if(!membership||membership.expires<=time){
+        for(const [id,item] of memberships)if(item.expires<=time)memberships.delete(id);
+        if(memberships.size>=1024){json(res,429,{error:'Too many members'});return;}
+        membership={expires:time+15_000,check:bounded(Promise.resolve().then(()=>member(room.chat,auth.user)),5000).catch(()=>false)};
+        memberships.set(memberKey,membership);
+      }
+      if(!await membership.check||rooms.get(token)!==room){json(res,403,{error:'Verified group membership is required.'});return;}
+    }else if(!rooms.permitted(room,auth.user)){
+      if(path==='/api/room/request'&&req.method==='POST'&&rooms.request(room,auth.user,auth.name)){
+        json(res,202,{pending:true,message:'Request sent to host.'});return;
+      }
+      json(res,403,{error:room.blocked.has(auth.user)?'Host denied access.':'Host approval required.',
+        needsApproval:!room.blocked.has(auth.user),pending:room.requests.has(auth.user)});return;
+    }
+    if(!rooms.join(room,auth.user,auth.name)){json(res,429,{error:'Room is full'});return;}
     if(req.method==='GET'&&path==='/api/state'){json(res,200,rooms.snapshot(room,auth.user));return;}
     if(req.method==='GET'&&path==='/api/media'){
+      rooms.position(room);
+      const version=url.searchParams.get('track');if(version&&version!==room.current.id){json(res,409,{error:'Track changed.'});return;}
       res.writeHead(200,{'Content-Type':'audio/mpeg','Content-Length':statSync(room.file).size});
       await pipeline(createReadStream(room.file),res).catch(()=>{});return;
     }
-    if(req.method==='POST'&&(path==='/api/control'||path==='/api/react')){
+    if(req.method==='POST'&&['/api/control','/api/react','/api/room/chat','/api/room/approve','/api/room/queue','/api/room/close','/api/room/leave'].includes(path)){
       const data=await body(req).catch(()=>undefined);
       if(!data){json(res,400,{error:'Invalid JSON'});return;}
-      if(rooms.get(auth.room)!==room){json(res,404,{error:'Room closed'});return;}
-      const accepted=path==='/api/control'?rooms.control(room,auth.user,data.action,data.position):rooms.react(room,auth.user,data.emoji);
+      if(rooms.get(token)!==room){json(res,404,{error:'Room closed'});return;}
+      let accepted=false;
+      if(path==='/api/control')accepted=rooms.control(room,auth.user,data.action,data.position);
+      if(path==='/api/react')accepted=rooms.react(room,auth.user,data.emoji);
+      if(path==='/api/room/chat')accepted=rooms.message(room,auth.user,data.text);
+      if(path==='/api/room/approve')accepted=rooms.approve(room,auth.user,data.user,data.allow);
+      if(path==='/api/room/leave'){rooms.leave(room,auth.user);json(res,200,{left:true});return;}
+      if(path==='/api/room/close'){
+        if(rooms.closeToken(room,auth.user)){json(res,200,{closed:true});return;}
+      }
+      if(path==='/api/room/queue'&&player&&player.active(auth.user,req.headers['x-vynox-session'])&&room.host===auth.user&&data.rights===true&&Array.isArray(data.ids)&&data.ids.length<=12){
+        const entries=data.ids.map(id=>({item:player.library.get(auth.user,id),source:player.library.media(auth.user,id)}));
+        if(entries.every(e=>e.item&&e.source)){
+          try{rooms.enqueue(room,auth.user,entries.map(e=>({title:e.item!.title,seconds:e.item!.seconds,source:e.source!})));accepted=true;}
+          catch(e){json(res,400,{error:e instanceof LabError?e.message:'Could not queue tracks.'});return;}
+        }
+      }
       if(!accepted){json(res,403,{error:'Action not allowed or rate limited.'});return;}
       json(res,200,rooms.snapshot(room,auth.user));return;
     }
@@ -187,8 +318,8 @@ export function makeRoomServer(options:ServerOptions) {
     concurrent++;
     void request(req,res).catch(()=>{if(!res.headersSent)json(res,500,{error:'Room unavailable'});else res.destroy();}).finally(()=>concurrent--);
   });
-  server.headersTimeout=10000;server.requestTimeout=15000;server.keepAliveTimeout=5000;
-  server.maxHeadersCount=32;server.setTimeout(20000,socket=>socket.destroy());
+  server.headersTimeout=10000;server.requestTimeout=125000;server.keepAliveTimeout=5000;
+  server.maxHeadersCount=32;server.setTimeout(125000,socket=>socket.destroy());
   return server;
 }
 
@@ -213,7 +344,10 @@ export function installListeningRoom(deps:LabDeps,jobs:LabJobs){
     return {occupied:()=>false,close:async()=>{}};
   }
   const rooms=new ListeningRooms(join(stateDir,'listening-room'));
-  const server=makeRoomServer({rooms,botToken,origin:cfg.origin,member:async(chat,user)=>{
+  const library=new PlayerLibrary(join(stateDir,'web-library'),join(stateDir,'web-library.sqlite'));
+  const player=new PlayerApi(library,join(stateDir,'web-uploads'),jobs,ffmpeg);
+  const shareBase='https://t.me/'+botHandles[0]+(cfg.app?'/'+cfg.app:'');
+  const server=makeRoomServer({rooms,botToken,origin:cfg.origin,player,shareBase,updating,member:async(chat,user)=>{
     const m=await tg.getChatMember({chatId:chat,userId:user}).catch(()=>null);return isVerifiedGroupMember(m);
   }});
   let available=false;
@@ -250,5 +384,5 @@ export function installListeningRoom(deps:LabDeps,jobs:LabJobs){
     if(!(error instanceof LabError))logFailure('lab','Listening Room request failed',error,m.chat.id);
     await say(m,error instanceof LabError?error.message:'Listening Room creation failed.').catch(()=>{});
   });},5);
-  return {occupied:()=>rooms.occupied(),close:async()=>{available=false;server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));rooms.close();}};
+  return {occupied:()=>rooms.occupied(),close:async()=>{available=false;server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));rooms.close();player.close();}};
 }
