@@ -55,7 +55,7 @@ test('registered remix command generates scoped inline menu, rejects foreign cal
   const user = {id: 9,type:'user'};
   const original = { id:11,chat,sender:user,canBeForwarded:true,media:{type:'audio',fileSize:1000,duration:5,raw:{id:123n},title:'Test'} };
   const tg = { getMessages: async()=>[original], sendText:async (_,text,opts)=>{menu={text,opts};return {id:99}} };
-  const dispatcher = { onNewMessage(fn){receive=fn},onCallbackQuery(f,fn){filter=f;callback=fn} };
+  const dispatcher = { onNewMessage(fn,group){if(group===1)receive=fn},onCallbackQuery(f,fn){filter=f;callback=fn} };
   const lab = installLab({tg,dispatcher,stateDir:dir,ffmpeg:'/usr/bin/ffmpeg',botHandles:['bot'],shutdown:new AbortController(),updating:async()=>false});
   receive({id:12,chat,sender:user,text:'/remix@bot own',replyToMessage:{origin:'same_chat',id:11,raw:{}}});
   await new Promise(resolve=>setTimeout(resolve,10));

@@ -330,3 +330,7 @@ One CPU media job runs at a time, with up to eight waiting and one active reques
 ## 🎬 Visualizer Clip
 
 Reply to your authorized audio with `/visualizer own` or `/visualizer own Happy birthday`. A 720×1280, 15-second MP4 includes the embedded album art (or a local abstract graphic), an animated waveform, title, optional dedication and bot username. Uses the first 15 seconds, padding short clips with silence; FFmpeg needs libx264 and AAC. Jobs share the same bounded queue.
+
+## 🎲 Beat Drop
+
+In a DM, reply to your own authorized audio with `/beatdropadd own <title>` to build your private quiz library (40 entries). In a group, `/beatdrop` selects one of your library tracks; or reply to your own audio with `/beatdrop own` for a quick round. A three-second voice clip does not contain title tags; first correct title reply or `/guess <title>` in 30 seconds wins. The host cannot guess their own round. `/beatboard` shows per-group wins, current and best streaks; scores persist in SQLite. `/beatdropclear` in DM clears your saved references. Source audio remains in Telegram and is revalidated before use. Existing Voice Chat playback is untouched.

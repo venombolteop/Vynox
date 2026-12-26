@@ -8,6 +8,7 @@ import { commandContext } from '../../config/scope.js';
 import { logFailure } from '../../log.js';
 import { LabError, LabJobs, RemixCache } from './jobs.js';
 import { effects, isEffect, renderRemix } from './remix.js';
+import { installBeatDrop } from './beatdrop.js';
 import { makeVisualizer, clipWidth, clipHeight, clipSeconds } from './visualizer.js';
 import { materialize, ownUpload, type Uploaded } from './source.js';
 
@@ -113,6 +114,9 @@ export function installLab(deps: LabDeps) {
       await result.catch(async error => { await report(error, q.chat.id); await progress(publicError(error)); });
     })().catch(error => logFailure('lab', 'Lab callback failed', error, q.chat.id));
   }, 1);
-  shutdown.signal.addEventListener('abort', () => { sessions.clear(); void jobs.close(); }, { once: true });
-  return { jobs, occupied: () => jobs.occupied(), close: () => jobs.close() };
+  const beatdrop = installBeatDrop(deps, jobs);
+  let closing: Promise<void> | undefined;
+  const close = () => closing ??= jobs.close().then(() => beatdrop.close());
+  shutdown.signal.addEventListener('abort', () => { sessions.clear(); void close(); }, { once: true });
+  return { jobs, occupied: () => jobs.occupied(), close };
 }
