@@ -16,6 +16,7 @@
  let session='',dashboard={tracks:[],playlists:[],recent:[]},player={queue:[],current:null,position:0,volume:.85,repeat:'off',shuffle:false,speed:1,autoplay:false,theme:'dark',mode:'audio'};
  let page='home',libraryTab='tracks',selectedPlaylist=null,searchQuery='',saveTimer,saveChain=Promise.resolve(),toastTimer,modalCleanup;
  let gameData=null,gameChallenge=null,gameTimer=null,gameBusy=false,gameAnswers=[],searchSerial=0;
+ let privateAccess=null,privateAccessSerial=0;
  let loadedTrack=null,fullDragging=false,dragging=false,lastHeard=null,sleepUntil=0,sleepTimer,uploadJob=null,uploadPoll=null;
  let roomToken=null,roomState=null,roomError=null,roomInfo={own:null,shareBase:null},roomPoll=null,roomBusy=false,roomEnabled=false,roomLoaded=null,roomLoading=false,roomBlob=null,roomReactionId=0,roomDrag=false,roomSample=0,roomChatSerial=-1,roomQueueSignature='',roomMemberSignature='';
  const personalAudio=$('audio'),personalVideo=$('personalVideo'),roomAudio=$('roomAudio'),view=$('view');let audio=personalAudio;
@@ -200,7 +201,7 @@
  function playlistPicker(t){const body=el('div','stack');if(!dashboard.playlists.length){body.append(empty('No playlists','Create a playlist first.',click('Create playlist',()=>playlistDialog(),'primary','plus')));}
   for(const p of dashboard.playlists)body.append(click(p.name,async()=>{apply(await json('/api/player/playlist',{action:'add',id:p.id,track:t.id}));closeModal();render();toast('Added to '+p.name)},'secondary full','library'));modal('Add to playlist',body)}
  function show(pageName){if($('modalBody').querySelector('.provider-embed'))closeModal();if(pageName==='games'&&page!=='games'&&!gameChallenge)gameData=null;page=pageName;selectedPlaylist=null;for(const button of document.querySelectorAll('[data-page]'))button.classList.toggle('active',button.dataset.page===page);
-  $('headerTitle').textContent=({home:'Discover',search:'Search',library:'Your library',queue:'Queue',rooms:'Listening Rooms',games:'Arcade',settings:'Settings'})[page]||'Music Studio';render();window.scrollTo(0,0)}
+  $('headerTitle').textContent=({home:'Discover',search:'Search',library:'Your library',queue:'Queue',rooms:'Listening Rooms',games:'Arcade',settings:'Settings'})[page]||'Music Studio';render();window.scrollTo(0,0);if(page==='settings')void refreshPrivateAccess()}
  function heading(title,description){return add(el('div'),el('h1','view-title',title),el('p','subheading',description))}
  function renderHome(){
   const hero=el('section','hero'),intro=add(el('div'),el('div','eyebrow','YOUR AUDIO • YOUR WORLD'),el('h1','',dashboard.tracks.length?'Make it sound good.':'Your sound starts here.'),
@@ -283,6 +284,116 @@
    }
   }catch(e){if(card.isConnected)card.replaceChildren(el('p','notice',e.message));}
  }
+ async function refreshPrivateAccess(){
+  const serial=++privateAccessSerial;
+  try{const data=await json('/api/private-player/access');if(serial!==privateAccessSerial)return;privateAccess=typeof data.enabled==='boolean'?{enabled:data.enabled}:null;}
+  catch{if(serial!==privateAccessSerial)return;privateAccess=null;}
+  if(page==='settings'&&session)render();
+ }
+ async function changePrivateAccess(enabled){
+  ++privateAccessSerial;
+  await json('/api/private-player/access',enabled?{enabled:true,confirmed:true}:{enabled:false});
+  privateAccess={enabled};if(page==='settings')render();
+ }
+ function privateAccessDialog(){
+  if(!privateAccess)return;
+  if(privateAccess.enabled){void openPrivateLibrary();return}
+  const agreement=document.createElement('input');agreement.type='checkbox';
+  const status=el('p','notice','This area stays separate from Discover, search, rooms, normal queue, playback history and recommendations. Files are stored on the bot server.');
+  const panel=add(el('div','stack private-area'),el('div','eyebrow','PRIVATE • OPT-IN'),el('h2','','Enable private viewing'),
+   status,add(el('label','check'),agreement,el('span','','I confirm I am 18 or older and will upload only videos I own or have legal permission to upload, store and view. This is my own age declaration, not identity or age verification.')));
+  const enable=click('Enable private library',async()=>{
+   if(!agreement.checked)return toast('Confirm before enabling access.');
+   enable.disabled=true;try{await changePrivateAccess(true);if(panel.isConnected)await openPrivateLibrary();}
+   catch(e){if(panel.isConnected){status.textContent=e.message;enable.disabled=false}}
+  },'primary full','check');panel.append(enable,click('Cancel',closeModal,'secondary full'));modal('Private library access',panel);
+ }
+ function revokePrivateAccess(){
+  if(!privateAccess?.enabled)return;
+  const panel=add(el('div','stack private-area'),el('p','subheading','Disable access for your account and revoke your private playback sessions. Stored videos are not deleted; you can re-enable access later. To remove a video, delete it from the private library first.'));
+  const status=el('p','notice','This action does not remove stored files.');
+  panel.append(status,click('Disable access',async()=>{try{await changePrivateAccess(false);if(panel.isConnected){closeModal();toast('Private library access disabled.')}}catch(e){if(panel.isConnected)status.textContent=e.message}},'primary full'),click('Keep enabled',closeModal,'secondary full'));
+  modal('Disable private library?',panel);
+ }
+ async function openPrivateLibrary(){
+  if(!privateAccess?.enabled)return;
+  if(roomToken)leaveRoom(false);audio.pause();roomAudio.pause();
+  const panel=el('div','stack private-area'),notice=el('p','notice','Opening your private session…');
+  panel.append(el('div','eyebrow','PRIVATE • SEPARATE STORAGE'),notice);
+  let alive=true,sid='',timer=null,playing=null,privateVideo=null,uploadBusy=false,confirmId=null,tracks=[];
+  let oldMediaMetadata=null;
+  const handlers=()=>{if('mediaSession' in navigator){try{
+    navigator.mediaSession.setActionHandler('play',togglePersonal);navigator.mediaSession.setActionHandler('pause',()=>audio.pause());navigator.mediaSession.setActionHandler('nexttrack',()=>nextPersonal());navigator.mediaSession.setActionHandler('previoustrack',previousPersonal);navigator.mediaSession.metadata=oldMediaMetadata;
+   }catch{}}};
+  const stopVideo=()=>{if(!privateVideo)return;privateVideo.pause();try{if(document.fullscreenElement===privateVideo)void document.exitFullscreen()?.catch(()=>{});else if(privateVideo.webkitDisplayingFullscreen)privateVideo.webkitExitFullscreen?.();}catch{};privateVideo.removeAttribute('src');privateVideo.load();playing=null;};
+  const onHidden=()=>{if(document.hidden&&privateVideo)privateVideo.pause();};
+  const cleanup=()=>{alive=false;sid='';clearTimeout(timer);timer=null;stopVideo();tracks=[];document.removeEventListener('visibilitychange',onHidden);handlers()};
+  modal('Private videos',panel,cleanup);
+  document.addEventListener('visibilitychange',onHidden);
+  if('mediaSession' in navigator){try{oldMediaMetadata=navigator.mediaSession.metadata;navigator.mediaSession.metadata=null;
+   for(const action of ['play','pause','nexttrack','previoustrack','seekto','seekforward','seekbackward','stop']){try{navigator.mediaSession.setActionHandler(action,null)}catch{}}
+  }catch{}}
+  const request=async(path,opts={})=>api('/api/private-player/'+path,{...opts,headers:{...(opts.headers||{}),...(sid?{'x-vynox-private-session':sid}:{})}});
+  const dataFor=async(path,body)=> (await request(path,body===undefined?{}:{body})).json();
+  const showError=e=>{if(alive){notice.textContent=e.message||'Private library unavailable. Reopen to retry.';if([401,403,404,409].includes(e.status)){stopVideo();sid='';tracks=[];clearTimeout(timer);panel.replaceChildren(notice,click('Close',closeModal,'secondary full'));}}};
+  try{
+   const boot=await dataFor('bootstrap');if(!alive)return;
+   if(typeof boot.session!=='string'||!boot.session)throw new Error('Private session unavailable.');
+   sid=boot.session;
+   tracks=(Array.isArray(boot.tracks)?boot.tracks:[]).filter(t=>t.kind==='video');
+   notice.textContent='Only videos you upload here are shown. No external source or public sharing.';
+   const title=el('h2','private-video-title','Select a video'),playerHost=el('div','private-video-host');playerHost.hidden=true;
+   privateVideo=document.createElement('video');privateVideo.controls=true;privateVideo.playsInline=true;privateVideo.preload='metadata';privateVideo.disablePictureInPicture=true;privateVideo.setAttribute('aria-label','Private video playback');playerHost.append(privateVideo);
+   privateVideo.addEventListener('error',()=>{if(alive&&playing)notice.textContent='Could not load this private video. Reopen and try again.'});
+   const loop=click('Loop: off',()=>{privateVideo.loop=!privateVideo.loop;loop.textContent='Loop: '+(privateVideo.loop?'on':'off');loop.setAttribute('aria-pressed',String(privateVideo.loop));},'chip');loop.setAttribute('aria-pressed','false');
+   const closeVideo=click('Stop video',()=>{stopVideo();playerHost.hidden=true;playbackActions.hidden=true;title.textContent='Select a video';},'secondary','close');
+   const fullScreen=click('Fullscreen',async()=>{try{if(privateVideo.requestFullscreen)await privateVideo.requestFullscreen();else if(privateVideo.webkitEnterFullscreen)privateVideo.webkitEnterFullscreen();else toast('Use the fullscreen button in the video controls.')}catch{toast('Use the fullscreen button in the video controls.')}},'secondary','expand');
+   const playbackActions=add(el('div','button-row private-video-actions'),loop,fullScreen,closeVideo);playbackActions.hidden=true;
+   const file=input('Choose video','file');file.accept='video/*,.mp4,.webm,.mov,.mkv';
+   const fileTitle=input('Optional title');fileTitle.maxLength=120;
+   file.onchange=()=>{const f=file.files?.[0];if(f)fileTitle.value=f.name.replace(/\.[^.]+$/,'').slice(0,120)};
+   const rights=document.createElement('input');rights.type='checkbox';
+   const uploadStatus=el('p','notice','Videos up to 32 MiB and 5 minutes. Video processing happens locally on the bot server.');
+   const listArea=el('div','stack private-track-list');
+   const refresh=async()=>{const latest=await dataFor('library');if(!alive)return;tracks=(Array.isArray(latest.tracks)?latest.tracks:[]).filter(t=>t.kind==='video');renderPrivateList();};
+   const resetPlayer=()=>{stopVideo();playerHost.hidden=true;playbackActions.hidden=true;title.textContent='Select a video';};
+   function renderPrivateList(){
+    if(!alive)return;listArea.replaceChildren();
+    listArea.append(line('Stored videos · '+tracks.length,click('Refresh',async()=>{try{await refresh()}catch(e){showError(e)}},'secondary')));
+    if(!tracks.length){listArea.append(empty('No videos yet','Upload a video from your device to begin.',null,'play'));return}
+    for(const track of tracks){
+     const meta=add(el('div','track-meta'),el('strong','',track.title),el('small','',time(track.seconds)+' · '+bytes(track.bytes)));
+     const watch=click('Watch',()=>{if(!alive||!sid)return;stopVideo();playing=track.id;title.textContent=track.title;playerHost.hidden=false;playbackActions.hidden=false;
+      privateVideo.src='/api/private-player/media?id='+encodeURIComponent(track.id)+'&kind=video';privateVideo.load();privateVideo.play().catch(()=>{if(alive)notice.textContent='Tap Play in the video to begin.'});playerHost.scrollIntoView({block:'nearest',behavior:'smooth'});
+     },'secondary','play');
+     const remove=click('Delete',()=>{confirmId=track.id;renderPrivateList()},'secondary danger','trash');
+     const card=add(el('div','private-video-row'),meta,add(el('div','button-row'),watch,remove));
+     if(confirmId===track.id){card.append(add(el('div','stack private-delete-confirm'),el('p','subheading','Permanently remove this video from private storage?'),add(el('div','button-row'),click('Yes, delete',async()=>{try{if(playing===track.id)resetPlayer();await dataFor('delete',{id:track.id});if(!alive)return;confirmId=null;await refresh();notice.textContent='Video deleted.';}catch(e){showError(e)}},'secondary danger'),click('Cancel',()=>{confirmId=null;renderPrivateList()},'secondary'))));}
+     listArea.append(card);
+    }
+   }
+   const submit=click('Upload private video',async()=>{
+    const f=file.files?.[0];if(!f||!rights.checked){uploadStatus.textContent='Choose a video and confirm your right to store it.';return}
+    if(f.size>32*1024*1024){uploadStatus.textContent='Video is larger than 32 MiB.';return}
+    if(f.type&&!f.type.startsWith('video/')&&f.type!=='application/octet-stream'){uploadStatus.textContent='Choose a video file.';return}
+    if(uploadBusy||!sid)return;uploadBusy=true;submit.disabled=true;uploadStatus.textContent='Uploading to separate private storage…';
+    try{
+     const response=await request('upload',{raw:f,headers:{'content-type':f.type||'application/octet-stream','x-vynox-rights':'own','x-vynox-title':encodeURIComponent(fileTitle.value)}});
+     let job=await response.json();
+     async function poll(){
+      if(!alive)return;
+      uploadStatus.textContent=job.message||'Processing video…';
+      if(job.status==='ready'||job.status==='failed'){uploadBusy=false;submit.disabled=false;if(job.status==='ready'){file.value='';fileTitle.value='';rights.checked=false;await refresh();}return;}
+      timer=setTimeout(async()=>{try{job=await dataFor('job?id='+encodeURIComponent(job.id));await poll()}catch(e){if(alive){uploadBusy=false;submit.disabled=false;uploadStatus.textContent=e.message;showError(e)}}},1200)
+     }
+     await poll();
+    }catch(e){if(alive){uploadBusy=false;submit.disabled=false;uploadStatus.textContent=e.message;showError(e)}}
+   },'primary full','upload');
+   panel.append(title,playerHost,playbackActions,add(el('section','card stack private-upload'),el('h2','','Upload from this device'),formField('Video file',file),formField('Title',fileTitle),
+    add(el('label','check'),rights,el('span','','I own this video or have permission to upload, process and store it privately.')),uploadStatus,submit),listArea,click('Close private library',closeModal,'secondary full','close'));
+   renderPrivateList();
+  }catch(e){showError(e)}
+ }
  function renderSettings(){
   view.append(heading('Settings','Tune the player to your device.'),line('Playback'),add(el('div','card'),
    setting('Volume','Local output',(()=>{const i=document.createElement('input');i.type='range';i.min=0;i.max=1;i.step=.01;i.value=player.volume;i.setAttribute('aria-label','Playback volume');i.oninput=()=>setVolume(i.value);return i})()),
@@ -293,6 +404,9 @@
    setting('Theme','Applies across your session',choose([['dark','Midnight'],['light','Daylight']],player.theme,v=>{player.theme=v;setTheme();scheduleSave();render()})),
    setting('Fullscreen','Where Telegram supports it',click('Expand',()=>{try{if(webapp?.requestFullscreen)webapp.requestFullscreen();else if(document.documentElement.requestFullscreen)void document.documentElement.requestFullscreen();else toast('Fullscreen unavailable')}catch{toast('Fullscreen unavailable')}},'secondary','expand'))),
    line('Account & privacy'),add(el('div','card'),el('strong','','Telegram-verified session'),el('p','subheading','Your private library and player state are stored on this bot’s server. New sessions replace prior player sessions. Shared rooms require group membership or host approval. Uploaded audio is not sent to external music providers.'),click('Import media',uploadDialog,'secondary','upload'),click('Provider status',providerStatus,'secondary','search')));
+  if(privateAccess)view.append(line('Private viewing'),add(el('section','card stack private-settings'),el('strong','','Private video library'),el('p','subheading','Personal opt-in uploads and playback; never mixed with ordinary media.'),
+   click(privateAccess.enabled?'Open private library':'Enable private library',privateAccessDialog,'primary full','play'),
+   ...(privateAccess.enabled?[click('Disable private access',revokePrivateAccess,'secondary danger')]:[])));
  }
  async function fetchRoomInfo(){roomInfo=await json('/api/room/list');if(page==='rooms'&&!roomToken)render();}
  function createRoomDialog(trackId){if(!dashboard.tracks.some(t=>t.audio!==false)){toast('Upload media first');uploadDialog();return}
@@ -453,7 +567,7 @@
  media.addEventListener('pause',()=>{if(audio===media){updateDock();scheduleSave()}});media.addEventListener('ended',()=>{if(audio===media)nextPersonal(true)});media.addEventListener('timeupdate',()=>{if(audio===media)nowProgress()});media.addEventListener('error',()=>{if(audio===media&&audio.getAttribute('src'))toast('Could not load media. Try opening the app again.')});}
  if('mediaSession' in navigator){try{navigator.mediaSession.setActionHandler('play',togglePersonal);navigator.mediaSession.setActionHandler('pause',()=>audio.pause());navigator.mediaSession.setActionHandler('nexttrack',()=>nextPersonal());navigator.mediaSession.setActionHandler('previoustrack',previousPersonal)}catch{}}
  document.addEventListener('visibilitychange',()=>{if(document.hidden){scheduleSave(0)}else if(roomToken)void pollRoom()});
- window.addEventListener('pagehide',()=>{clearInterval(roomPoll);if(roomBlob)URL.revokeObjectURL(roomBlob)});
+ window.addEventListener('pagehide',()=>{closeModal();clearInterval(roomPoll);if(roomBlob)URL.revokeObjectURL(roomBlob)});
  async function start(){
   if(!initData){gate('Access denied — open in Telegram','Launch the Vynox Mini App from the Telegram bot. This private player is not accessible in a regular browser.',true);return}
   try{webapp.ready();try{webapp.expand()}catch{};const data=await json('/api/player/bootstrap');session=data.session;dashboard=data;player=data.player;setTheme();audio.volume=roomAudio.volume=player.volume;$('volume').value=player.volume;

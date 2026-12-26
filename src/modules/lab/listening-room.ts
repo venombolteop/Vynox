@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { createReadStream, mkdirSync, copyFileSync, readdirSync, rmSync, statSync, readFileSync, constants } from 'node:fs';
+import { createReadStream, mkdirSync, chmodSync, lstatSync, copyFileSync, readdirSync, rmSync, statSync, readFileSync, constants } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { join, resolve } from 'node:path';
 import { BotKeyboard, type Message } from '@mtcute/node';
@@ -16,6 +16,7 @@ import { PlayerLibrary } from './player-library.js';
 import { PlayerApi, playerJson } from './player-api.js';
 import { PlayerDiscovery } from './player-discovery.js';
 import { PlayerGames } from './player-games.js';
+import { PrivateSources } from './private-sources.js';
 
 const tokenPattern = /^[a-f0-9]{32}$/;
 const emojiSet = new Set(['🔥','❤️','👏','🎶','😍','⚡']);
@@ -206,7 +207,7 @@ export class ListeningRooms {
   close(){clearInterval(this.timer);for(const r of this.rooms.values())this.remove(r);}
 }
 type ServerOptions = { rooms: ListeningRooms; botToken:string; origin:string; member:(chat:number,user:number)=>Promise<boolean>;
-  now?:()=>number; assets?:string; player?:PlayerApi; discovery?:PlayerDiscovery; shareBase?:string; updating?:()=>Promise<boolean> };
+  now?:()=>number; assets?:string; player?:PlayerApi; privatePlayer?:PlayerApi; privateSources?:PrivateSources; discovery?:PlayerDiscovery; shareBase?:string; updating?:()=>Promise<boolean> };
 const json = (res:ServerResponse,code:number,data:unknown) => {
   res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data));
 };
@@ -219,7 +220,8 @@ async function body(req:IncomingMessage) {
   return data as Record<string,unknown>;
 }
 export function makeRoomServer(options:ServerOptions) {
-  const {rooms,botToken,origin,member,player}=options,now=options.now??Date.now;
+  const {rooms,botToken,origin,member,player,privatePlayer}=options,now=options.now??Date.now;
+  const privateSources=options.privateSources??new PrivateSources();
   const discovery=options.discovery??new PlayerDiscovery({now}),games=player?new PlayerGames(player.library.db,now):undefined;
   const assets=options.assets??resolve(import.meta.dirname,'../../../web/listening-room');
   const files=new Map([
@@ -239,6 +241,11 @@ export function makeRoomServer(options:ServerOptions) {
     if(!path.startsWith('/api/')){json(res,404,{error:'Not found'});return;}
     if(req.headers.origin&&req.headers.origin!==origin){json(res,403,{error:'Invalid origin'});return;}
     if(path==='/api/player/media'&&player&&(req.method==='GET'||req.method==='HEAD')){await player.media(req,res,url);return;}
+    if(path==='/api/private-player/media'){
+      if(!privateSources.available||!privatePlayer||!player){json(res,404,{error:'Not found'});return;}
+      if(req.method!=='GET'&&req.method!=='HEAD'){json(res,405,{error:'Method not allowed.'});return;}
+      await privatePlayer.media(req,res,url,user=>privateSources.consented(user,(uid,main)=>player.active(uid,main)));return;
+    }
     const raw=req.headers.authorization;
     const auth=typeof raw==='string'&&raw.startsWith('TMA ')?validateInitData(raw.slice(4),botToken,now()):undefined;
     if(!auth){json(res,401,{error:'Access denied — open in Telegram.'});return;}
@@ -248,6 +255,32 @@ export function makeRoomServer(options:ServerOptions) {
     if(!bucket&&rate.size>=4096){json(res,429,{error:'Too many clients'});return;}
     if(!bucket||time-bucket.start>=60_000){bucket={start:time,count:0};rate.set(auth.user,bucket);}
     if(++bucket.count>180){json(res,429,{error:'Slow down'});return;}
+    if(path.startsWith('/api/private-player/')){
+      if(!privateSources.available||!privatePlayer||!player){json(res,404,{error:'Not found'});return;}
+      const main=req.headers['x-vynox-session'];
+      if(typeof main!=='string'||!player.active(auth.user,main)){json(res,409,{error:'Reopen in Telegram.'});return;}
+      const enabled=privateSources.status(auth.user,main).optedIn;
+      if(path==='/api/private-player/access'){
+        if(req.method==='GET'){json(res,200,{enabled});return;}
+        if(req.method!=='POST'){json(res,405,{error:'Method not allowed.'});return;}
+        try{
+          const data=await body(req).catch(()=>{throw new LabError('Invalid request.');});
+          if(data.enabled===true){
+            if(data.confirmed!==true)throw new LabError('Explicit confirmation is required.');
+            if(!enabled)privatePlayer.revoke(auth.user);
+            privateSources.optIn(auth.user,main,data.confirmed);
+            json(res,200,{enabled:true});return;
+          }
+          if(data.enabled===false){privateSources.optOut(auth.user,main);privatePlayer.revoke(auth.user);
+            res.setHeader('Set-Cookie','vynox_private_music=; Path=/api/private-player/media; Max-Age=0; Secure; HttpOnly; SameSite=Strict');
+            json(res,200,{enabled:false});return;}
+          throw new LabError('Invalid preference.');
+        }catch(e){json(res,e instanceof LabError?400:500,{error:e instanceof LabError?e.message:'Unable to change preference.'});return;}
+      }
+      if(!enabled){json(res,403,{error:'Enable private video access in Settings first.'});return;}
+      if(!['/api/private-player/bootstrap','/api/private-player/library','/api/private-player/job','/api/private-player/upload','/api/private-player/delete'].includes(path)){json(res,404,{error:'Not found'});return;}
+      await privatePlayer.handle(req,res,url,auth.user);return;
+    }
     if(player&&(path==='/api/player/search'||path==='/api/player/providers'||path==='/api/player/games'||path.startsWith('/api/player/games/'))){
       if(!player.active(auth.user,req.headers['x-vynox-session'])){json(res,409,{error:'Reopen in Telegram.'});return;}
       try{
@@ -364,8 +397,17 @@ export function installListeningRoom(deps:LabDeps,jobs:LabJobs){
   const rooms=new ListeningRooms(join(stateDir,'listening-room'));
   const library=new PlayerLibrary(join(stateDir,'web-library'),join(stateDir,'web-library.sqlite'));
   const player=new PlayerApi(library,join(stateDir,'web-uploads'),jobs,ffmpeg);
+  const privateSources=new PrivateSources();
+  let privatePlayer:PlayerApi|undefined;
+  if(privateSources.available)try{
+    const privateRoot=join(stateDir,'web-private');
+    mkdirSync(privateRoot,{recursive:true,mode:0o700});
+    if(!lstatSync(privateRoot).isDirectory())throw new LabError('Invalid private storage directory.');
+    chmodSync(privateRoot,0o700);
+    privatePlayer=new PlayerApi(new PlayerLibrary(join(privateRoot,'library'),join(privateRoot,'library.sqlite')),join(privateRoot,'uploads'),jobs,ffmpeg,Date.now,'restricted-video');
+  }catch(error){logFailure('lab','Optional private video storage unavailable',error);}
   const shareBase='https://t.me/'+botHandles[0]+(cfg.app?'/'+cfg.app:'');
-  const server=makeRoomServer({rooms,botToken,origin:cfg.origin,player,shareBase,updating,member:async(chat,user)=>{
+  const server=makeRoomServer({rooms,botToken,origin:cfg.origin,player,privatePlayer,privateSources,shareBase,updating,member:async(chat,user)=>{
     const m=await tg.getChatMember({chatId:chat,userId:user}).catch(()=>null);return isVerifiedGroupMember(m);
   }});
   let available=false;
@@ -402,5 +444,5 @@ export function installListeningRoom(deps:LabDeps,jobs:LabJobs){
     if(!(error instanceof LabError))logFailure('lab','Listening Room request failed',error,m.chat.id);
     await say(m,error instanceof LabError?error.message:'Listening Room creation failed.').catch(()=>{});
   });},5);
-  return {occupied:()=>rooms.occupied(),close:async()=>{available=false;server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));rooms.close();player.close();}};
+  return {occupied:()=>rooms.occupied(),close:async()=>{available=false;server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));rooms.close();player.close();privatePlayer?.close();}};
 }

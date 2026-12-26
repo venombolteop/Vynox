@@ -64,6 +64,8 @@ class Element {
   querySelectorAll(selector){let result=[];for(const child of this.children){if(child.matches(selector))result.push(child);result.push(...child.querySelectorAll(selector))}return result}
   querySelector(selector){return this.querySelectorAll(selector)[0]??null}
   addEventListener(name,fn,options){const arr=this.events.get(name)||[];arr.push({fn,once:!!options?.once});this.events.set(name,arr)}
+  removeEventListener(name,fn){this.events.set(name,(this.events.get(name)||[]).filter(item=>item.fn!==fn))}
+  scrollIntoView(){}
   dispatch(name,extra={}){const event={target:this,...extra};this['on'+name]?.(event);for(const item of [...(this.events.get(name)||[])]){if(item.once)this.events.set(name,(this.events.get(name)||[]).filter(x=>x!==item));item.fn(event)}}
   click(){if(!this.disabled)this.dispatch('click')}
   load(){this.currentTime=0;this.readyState=this.src?1:0;if(this.src)this.dispatch('loadedmetadata')}
@@ -78,6 +80,7 @@ class MockDocument {
   getElementById(id){return this.root.querySelector('#'+id)}
   querySelectorAll(s){return this.root.querySelectorAll(s)}
   addEventListener(...args){this.root.addEventListener(...args)}
+  removeEventListener(...args){this.root.removeEventListener(...args)}
 }
 const turn=()=>new Promise(resolve=>setImmediate(resolve));
 const syntheticTracks=[
@@ -89,7 +92,9 @@ const externalResults=[
   {id:'TESTabc1234',title:'Approved fixture',channel:'Fixture',url:'https://www.youtube.com/watch?v=TESTabc1234',embedAllowed:true},
   {id:'TESTdef5678',title:'Unapproved fixture',channel:'Fixture',url:'https://www.youtube.com/watch?v=TESTdef5678',embedAllowed:false}
 ];
-function createApp(initData=''){
+const privateFixture={id:'fixture-private-shapes',title:'Fixture private shapes',kind:'video',audio:false,seconds:60,bytes:40};
+function createApp(initData='',options={}){
+  let privateEnabled=!!options.privateEnabled,privateSession=null,privateSerial=0;
   const doc=new MockDocument(),requests=[],opened=[],timers=new Map(),intervals=new Map();let tick=0,nextTimer=1,ready=false;
   let state={current:null,queue:[],position:0,volume:.85,repeat:'off',shuffle:false,speed:1,autoplay:false,theme:'dark',mode:'audio'};
   const snapshot=()=>({session:'fixture-session',tracks:syntheticTracks,playlists:[],recent:[],player:state});
@@ -107,6 +112,22 @@ function createApp(initData=''){
     if(parsed.pathname==='/api/player/search')return response({local:[],youtube:{source:'youtube-data-api',status:'ok',results:externalResults},links:[]});
     if(parsed.pathname==='/api/player/heard'||parsed.pathname==='/api/player/library')return response(snapshot());
     if(parsed.pathname==='/api/player/state'){state=body;return response({player:state})}
+    if(parsed.pathname.startsWith('/api/private-player/')){
+      if(!options.privateFeature)return response({error:'Not found'},404);
+      if(parsed.pathname==='/api/private-player/access'){
+        if(opts.method==='GET')return response({enabled:privateEnabled});
+        if(body.enabled===true&&body.confirmed!==true)return response({error:'Confirm first'},400);
+        privateEnabled=body.enabled===true;if(!privateEnabled)privateSession=null;
+        return response({enabled:privateEnabled});
+      }
+      if(!privateEnabled)return response({error:'Consent required'},403);
+      if(parsed.pathname==='/api/private-player/bootstrap'){
+        privateSession='private-fixture-session-'+(++privateSerial);
+        return response({session:privateSession,tracks:[privateFixture]});
+      }
+      assert.equal(opts.headers['x-vynox-private-session'],privateSession);
+      if(parsed.pathname==='/api/private-player/library')return response({tracks:[privateFixture]});
+    }
     throw new Error('Unexpected mock request: '+path);
   };
   const delay=(map,fn,ms)=>{const id=nextTimer++;map.set(id,{fn,at:tick+Number(ms||0)});return id};
@@ -202,4 +223,83 @@ test('local track choice uses correct private audio/video source, preserves seek
   await app.click(app.byLabel('Play Fixture Noise'));
   assert.equal(audio.src,'/api/player/media?id=fixture-audio');assert.equal(audio.paused,false);
   await app.advance(450);assert.equal(app.state.mode,'audio');
+});
+
+test('private viewing entry is absent by default and when globally disabled (404), with normal player access preserved',async()=>{
+  const app=createApp(signed());await turn();
+  assert.equal(app.requests.some(r=>r.path.startsWith('/api/private-player/')),false);
+  assert.equal(app.doc.root.querySelector('.private-settings'),null);
+  await app.navigate('settings');
+  assert.deepEqual(app.requests.filter(r=>r.path.startsWith('/api/private-player/')).map(r=>r.path),['/api/private-player/access']);
+  assert.equal(app.doc.root.querySelector('.private-settings'),null);
+  assert.equal(app.named('Enable private library'),undefined);assert.equal(app.id('app').hidden,false);
+  assert.equal(app.byLabel('Private video playback'),null);
+  assert.ok(!app.id('view').textContent.includes(privateFixture.title));
+  assert.ok(app.doc.sources.every(x=>!x.src.startsWith('/api/private-player/')));
+  await app.navigate('library');assert.ok(app.byLabel('Play Fixture Noise'));
+});
+
+test('private video is explicitly opted in, uses modal-only native playback, private session header and complete cleanup with opt-out',async()=>{
+  const app=createApp(signed(),{privateFeature:true});await turn();
+  await app.navigate('library');await app.click(app.byLabel('Play Fixture Noise'));
+  assert.equal(app.id('audio').paused,false);
+  const countPrivate=()=>app.requests.filter(r=>r.path.startsWith('/api/private-player/'));
+  assert.deepEqual(countPrivate(),[]);
+  await app.navigate('settings');
+  const settings=app.doc.root.querySelector('.private-settings');assert.ok(settings);
+  assert.equal(countPrivate().length,1);assert.equal(countPrivate()[0].method,'GET');
+  assert.equal(app.id('view').textContent.includes(privateFixture.title),false);
+  await app.click(app.named('Enable private library',settings));
+  const modal=app.id('modalBody');
+  assert.match(modal.textContent,/I confirm I am 18 or older/);
+  assert.equal(modal.textContent.includes(privateFixture.title),false);
+  await app.click(app.named('Enable private library',modal)); // unchecked consent
+  assert.equal(countPrivate().length,1);assert.equal(app.byLabel('Private video playback'),null);
+  const agreement=modal.querySelectorAll('input').find(e=>e.type==='checkbox');
+  assert.ok(agreement);agreement.checked=true;
+  await app.click(app.named('Enable private library',modal));
+  assert.deepEqual(countPrivate().map(r=>r.path),['/api/private-player/access','/api/private-player/access','/api/private-player/bootstrap']);
+  assert.deepEqual(countPrivate()[1].body,{enabled:true,confirmed:true});assert.equal(countPrivate()[1].method,'POST');
+  assert.equal(countPrivate()[1].headers['x-vynox-session'],'fixture-session');
+  assert.equal(app.id('audio').paused,true);
+  assert.equal(app.id('modal').hidden,false);
+  assert.ok(modal.textContent.includes(privateFixture.title));
+  assert.equal(app.id('view').textContent.includes(privateFixture.title),false);
+  const video=app.byLabel('Private video playback');
+  assert.ok(video?.isConnected);assert.equal(video.controls,true);assert.equal(video.playsInline,true);
+  assert.equal(video.parentNode.hidden,true);assert.equal(video.src,'');
+  assert.notEqual(video,app.id('personalVideo'));
+  await app.click(app.named('Refresh',modal));
+  const refresh=countPrivate().at(-1);assert.equal(refresh.path,'/api/private-player/library');
+  assert.equal(refresh.headers['x-vynox-private-session'],'private-fixture-session-1');
+  assert.equal(refresh.headers['x-vynox-session'],'fixture-session');
+  await app.click(app.named('Watch',modal));
+  assert.equal(video.src,'/api/private-player/media?id='+privateFixture.id+'&kind=video');
+  assert.equal(video.parentNode.hidden,false);assert.equal(video.paused,false);
+  assert.equal(app.id('nowTitle').textContent,'Fixture Noise');
+  await app.click(app.named('Loop: off',modal));assert.equal(video.loop,true);
+  assert.ok(app.named('Loop: on',modal));
+  await app.click(app.named('Stop video',modal));assert.equal(video.paused,true);assert.equal(video.src,'');assert.equal(video.parentNode.hidden,true);
+  await app.click(app.named('Watch',modal));assert.equal(video.paused,false);
+  await app.click(app.id('closeModal'));
+  assert.equal(app.id('modal').hidden,true);assert.equal(video.paused,true);
+  assert.equal(video.src,'');assert.equal(video.isConnected,false);
+  assert.equal(app.byLabel('Private video playback'),null);
+  await app.navigate('library');assert.ok(!app.id('view').textContent.includes(privateFixture.title));
+  await app.navigate('settings');assert.ok(app.named('Open private library'));
+  await app.click(app.named('Open private library'));
+  const second=app.byLabel('Private video playback');
+  assert.ok(second?.isConnected);assert.notEqual(second,video);
+  await app.click(app.named('Refresh',modal));
+  assert.equal(countPrivate().at(-1).headers['x-vynox-private-session'],'private-fixture-session-2');
+  await app.click(app.named('Close private library',modal));
+  await app.click(app.named('Disable private access'));
+  assert.match(modal.textContent,/Stored videos are not deleted/);
+  await app.click(app.named('Disable access',modal));
+  assert.deepEqual(countPrivate().at(-1).body,{enabled:false});
+  assert.equal(app.id('modal').hidden,true);assert.equal(app.byLabel('Private video playback'),null);
+  assert.ok(app.named('Enable private library'));assert.equal(app.named('Open private library'),undefined);
+  assert.equal(app.named('Disable private access'),undefined);
+  assert.ok(app.requests.every(r=>r.path.startsWith('/api/')));
+  assert.ok(app.requests.filter(r=>r.path==='/api/player/heard').every(r=>r.body.id!==privateFixture.id));
 });

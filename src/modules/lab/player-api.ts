@@ -51,10 +51,14 @@ export class PlayerApi{
  private receiving=new Set<number>();
  private mediaRate=new Map<number,{since:number;count:number}>();
  private stopped=false;
- constructor(readonly library:PlayerLibrary,private temp:string,private jobs:LabJobs,private ffmpeg:string,private now=Date.now){
+ constructor(readonly library:PlayerLibrary,private temp:string,private jobs:LabJobs,private ffmpeg:string,private now=Date.now,private scope:'normal'|'restricted-video'='normal'){
   mkdirSync(temp,{recursive:true,mode:0o700});
   for(const f of readdirSync(temp))if(/^upload-[a-zA-Z0-9]{6}$/.test(f))rmSync(join(temp,f),{recursive:true,force:true});
  }
+ get prefix(){return this.scope==='restricted-video'?'/api/private-player':'/api/player';}
+ private get sessionHeader(){return this.scope==='restricted-video'?'x-vynox-private-session':'x-vynox-session';}
+ private get cookieName(){return this.scope==='restricted-video'?'vynox_private_music':'vynox_music';}
+ revoke(user:number){const s=this.sessions.get(user);if(s){this.sessions.delete(user);this.tokens.delete(s.id);}this.mediaRate.delete(user);}
  private prune(){
   const now=this.now();
   for(const [uid,s] of this.sessions)if(s.expires<=now){this.sessions.delete(uid);this.tokens.delete(s.id);this.mediaRate.delete(uid);}
@@ -71,19 +75,20 @@ export class PlayerApi{
  }
  active(user:number,value:unknown){const s=this.sessions.get(user);return !!s&&s.id===value&&s.expires>this.now();}
  private cookie(req:IncomingMessage){
-  const value=String(req.headers.cookie??'').split(';').map(p=>p.trim()).filter(p=>p.startsWith('vynox_music='));
+  const value=String(req.headers.cookie??'').split(';').map(p=>p.trim()).filter(p=>p.startsWith(this.cookieName+'='));
   if(value.length!==1)return;
-  const id=value[0]!.slice('vynox_music='.length),s=sessionPattern.test(id)?this.tokens.get(id):undefined;
+  const id=value[0]!.slice(this.cookieName.length+1),s=sessionPattern.test(id)?this.tokens.get(id):undefined;
   if(!s||s.expires<=this.now()||this.sessions.get(s.user)!==s)return;
   return s;
  }
- async media(req:IncomingMessage,res:ServerResponse,url:URL){
+ async media(req:IncomingMessage,res:ServerResponse,url:URL,allow?:(user:number)=>boolean){
   const session=this.cookie(req);
-  if(!session){playerJson(res,401,{error:'Open in Telegram.'});return;}
+  if(!session||allow&&!allow(session.user)){playerJson(res,401,{error:'Open in Telegram.'});return;}
   const now=this.now();let usage=this.mediaRate.get(session.user);
   if(!usage||now-usage.since>=60_000){usage={since:now,count:0};this.mediaRate.set(session.user,usage);}
   if(++usage.count>180){playerJson(res,429,{error:'Slow down.'});return;}
   const id=url.searchParams.get('id'),requested=url.searchParams.get('kind'),kind=requested==='art'?'jpg':requested==='video'?'mp4':'mp3';
+  if(this.scope==='restricted-video'&&kind!=='mp4'){playerJson(res,404,{error:'Media not found.'});return;}
   if(!validTrackId(id)){playerJson(res,404,{error:'Media not found.'});return;}
   const file=this.library.media(session.user,id,kind);
   if(!file){playerJson(res,404,{error:'Media not found.'});return;}
@@ -108,7 +113,7 @@ export class PlayerApi{
   this.prune();
   if(this.stopped||req.headers['x-vynox-rights']!=='own')throw new LabError('Confirm your rights to process and store this media.');
   const mime=String(req.headers['content-type']??'').split(';')[0]!;
-  if(!mime.startsWith('audio/')&&!mime.startsWith('video/')&&mime!=='application/octet-stream')throw new LabError('Choose an audio or video file.');
+  if((this.scope==='restricted-video'||!mime.startsWith('audio/'))&&!mime.startsWith('video/')&&mime!=='application/octet-stream')throw new LabError('Choose an audio or video file.');
   const length=Number(req.headers['content-length']??0);
   if(!Number.isFinite(length)||length<0||length>MAX_UPLOAD)throw new LabError('Media exceeds 32 MiB.');
   if(this.receiving.has(user)||this.receiving.size>=3||[...this.uploads.values()].some(j=>j.user===user&&['queued','processing'].includes(j.status))||
@@ -137,8 +142,9 @@ export class PlayerApi{
    void this.jobs.submit(user,180_000,progress,async task=>{
     await task.progress('Checking media…');
     const meta=await probe(this.ffmpeg,source,task.signal);
+    if(this.scope==='restricted-video'&&!meta.video)throw new LabError('Choose a video file.');
     let output:string|undefined,video:string|undefined,cover:string|undefined;
-    if(meta.audio){
+    if(meta.audio&&this.scope==='normal'){
       output=join(task.directory,'audio.mp3');
       await task.progress('Preparing private audio copy…');
       await runTool(this.ffmpeg,[...ffmpegBase,...localMediaInput,source,'-map','0:'+meta.audio.index,'-vn','-sn','-dn','-t','300',
@@ -153,7 +159,7 @@ export class PlayerApi{
        '-c:v','libx264','-threads','2','-preset','veryfast','-pix_fmt','yuv420p','-b:v','650k','-maxrate','850k','-bufsize','1700k',
        ...(meta.audio?['-c:a','aac','-b:a','96k','-ac','2']:[]),'-movflags','+faststart',video],task.signal);
     }
-    if(meta.cover){
+    if(meta.cover&&this.scope==='normal'){
       const image=join(task.directory,'cover.jpg');
       try{await runTool(this.ffmpeg,[...ffmpegBase,...localMediaInput,video??source,
        '-map',video?'0:v:0':'0:'+meta.cover.index,'-frames:v','1',
@@ -171,30 +177,30 @@ export class PlayerApi{
  }
  async handle(req:IncomingMessage,res:ServerResponse,url:URL,user:number){
   try{
-   if(url.pathname==='/api/player/bootstrap'&&req.method==='GET'){
-    const session=this.bootstrap(user,req.headers['x-vynox-session']);
-    res.setHeader('Set-Cookie','vynox_music='+session.id+'; Path=/api/player/media; Max-Age=3600; Secure; HttpOnly; SameSite=Strict');
+   if(url.pathname===this.prefix+'/bootstrap'&&req.method==='GET'){
+    const session=this.bootstrap(user,req.headers[this.sessionHeader]);
+    res.setHeader('Set-Cookie',this.cookieName+'='+session.id+'; Path='+this.prefix+'/media; Max-Age=3600; Secure; HttpOnly; SameSite=Strict');
     playerJson(res,200,{session:session.id,...this.library.dashboard(user)});return;
    }
-   if(!this.active(user,req.headers['x-vynox-session'])){playerJson(res,409,{error:'This player session is no longer active. Reopen in Telegram.'});return;}
-   if(url.pathname==='/api/player/library'&&req.method==='GET'){playerJson(res,200,this.library.dashboard(user));return;}
-   if(url.pathname==='/api/player/job'&&req.method==='GET'){
+   if(!this.active(user,req.headers[this.sessionHeader])){playerJson(res,409,{error:'This player session is no longer active. Reopen in Telegram.'});return;}
+   if(url.pathname===this.prefix+'/library'&&req.method==='GET'){playerJson(res,200,this.library.dashboard(user));return;}
+   if(url.pathname===this.prefix+'/job'&&req.method==='GET'){
     const job=this.uploads.get(url.searchParams.get('id')??'');
     if(!job||job.user!==user){playerJson(res,404,{error:'Upload not found.'});return;}
     playerJson(res,200,{id:job.id,status:job.status,message:job.message,track:job.track});return;
    }
    if(req.method!=='POST'){playerJson(res,405,{error:'Method not allowed.'});return;}
-   if(url.pathname==='/api/player/upload'){
+   if(url.pathname===this.prefix+'/upload'){
     const job=await this.upload(req,user);playerJson(res,202,{id:job.id,status:job.status,message:job.message,track:job.track});return;
    }
    const data=await readPlayerBody(req).catch(()=>{throw new LabError('Invalid request.');});
-   switch(url.pathname){
-    case '/api/player/state':playerJson(res,200,{player:this.library.save(user,data)});return;
-    case '/api/player/favorite':if(!this.library.favorite(user,data.id,data.on))throw new LabError('Track not found.');break;
-    case '/api/player/delete':if(!this.library.delete(user,data.id))throw new LabError('Track not found.');break;
-    case '/api/player/playlist':this.library.playlist(user,data);break;
-    case '/api/player/heard':if(!this.library.heard(user,data.id))throw new LabError('Track not found.');break;
-    case '/api/player/history':this.library.clearRecent(user,data.id);break;
+   switch(url.pathname.slice(this.prefix.length)){
+    case '/state':playerJson(res,200,{player:this.library.save(user,data)});return;
+    case '/favorite':if(!this.library.favorite(user,data.id,data.on))throw new LabError('Track not found.');break;
+    case '/delete':if(!this.library.delete(user,data.id))throw new LabError('Track not found.');break;
+    case '/playlist':this.library.playlist(user,data);break;
+    case '/heard':if(!this.library.heard(user,data.id))throw new LabError('Track not found.');break;
+    case '/history':this.library.clearRecent(user,data.id);break;
     default:playerJson(res,404,{error:'Not found.'});return;
    }
    playerJson(res,200,this.library.dashboard(user));

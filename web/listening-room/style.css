@@ -369,3 +369,30 @@ button.discovery-result:hover,button.discovery-result:focus-visible {
 @media(max-width:360px) {
   .discovery-result:has(.discovery-thumb) > .discovery-action { grid-column:1 / -1; min-height:34px; }
 }
+
+/* Per-user private video workspace. No media artwork, shared player,
+   external catalog or normal queue components are reused. */
+.private-area { min-width:0; gap:12px; }
+.private-area > * { min-width:0; max-width:100%; }
+.private-area > .eyebrow { color:var(--accent); letter-spacing:1.6px; }
+.private-settings { border-color:var(--line); }
+.private-video-title { font-size:20px; line-height:1.4; overflow-wrap:anywhere; }
+.private-video-host {
+  background:#080b14; border:1px solid var(--line); border-radius:15px;
+  width:100%; min-width:0; max-height:48dvh; aspect-ratio:16/9; overflow:hidden;
+}
+.private-video-host video { display:block; width:100%; height:100%; max-height:48dvh; object-fit:contain; }
+.private-video-actions { display:flex; flex-wrap:wrap; gap:7px; }
+.private-video-actions > button { flex:1 1 108px; }
+.private-upload { padding:14px; }
+.private-upload h2 { font-size:18px; }
+.private-track-list { gap:8px; }
+.private-video-row {
+  background:var(--card); border:1px solid var(--line); border-radius:13px;
+  padding:12px; min-width:0; display:grid; gap:9px;
+}
+.private-video-row .track-meta strong,.private-video-row .track-meta small { white-space:normal; overflow-wrap:anywhere; }
+.private-video-row .button-row > button { flex:1 1 96px; }
+.private-delete-confirm { background:var(--surface); border:1px solid var(--line); padding:10px; border-radius:11px; }
+.private-delete-confirm p { margin:0; }
+@media(max-width:360px) { .private-video-row { padding:10px; } .private-upload { padding:11px; } }
