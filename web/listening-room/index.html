@@ -26,7 +26,8 @@
     <header class="header"><div class="mobile-brand"><div class="mark">V</div><div><b>VYNOX</b><small>MUSIC STUDIO</small></div></div><div class="header-title" id="headerTitle">Discover</div>
       <div class="header-actions"><span class="status-pill" id="connection"><span class="dot"></span><span>Connected</span></span>
       <button class="icon-button" id="settingsButton" aria-label="Settings"><i data-icon="settings"></i></button>
-      <button class="upload-top" id="openUpload" aria-label="Import private media"><i data-icon="plus"></i><span>Upload</span></button></div>
+      <button class="header-chip" id="headerExplore" aria-label="Search music"><i data-icon="search"></i><span>Explore</span></button>
+      <button class="profile-trigger" id="profileButton" aria-label="Open your profile"><span class="profile-avatar-mini"><span id="profileInitials">V</span></span></button></div>
     </header>
     <main id="view" class="view" aria-label="Music workspace"></main>
   </div>
@@ -47,7 +48,7 @@
     <button data-page="rooms" aria-label="Listening Rooms"><i data-icon="rooms"></i><span>Rooms</span></button>
     <button data-page="games" aria-label="Arcade"><i data-icon="games"></i><span>Arcade</span></button>
   </nav>
-  <audio id="audio" preload="metadata"></audio><div id="mediaParking" aria-hidden="true"><video id="personalVideo" preload="metadata" playsinline></video></div><audio id="roomAudio" preload="auto"></audio>
+  <audio id="audio" preload="auto" playsinline webkit-playsinline></audio><div id="mediaParking" aria-hidden="true"><video id="personalVideo" preload="auto" playsinline webkit-playsinline></video></div><audio id="roomAudio" preload="auto" playsinline webkit-playsinline></audio>
   <div id="toast" role="status" aria-live="polite" hidden></div>
   <div class="modal-backdrop" id="modal" hidden><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><div class="modal-heading"><h2 id="modalTitle"></h2><button id="closeModal" class="icon-button" aria-label="Close"><i data-icon="close"></i></button></div><div id="modalBody"></div></section></div>
 </div>

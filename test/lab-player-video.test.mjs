@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -30,11 +30,11 @@ test('upgrades old library rows in place, preserving audio data and preferences'
   assert.equal(reopened.get(10,id).title,'Existing media');reopened.close();
  }finally{await rm(dir,{recursive:true,force:true});}
 });
-test('local video upload, silent video, authenticated range streams, audio fallback and storage cleanup',async()=>{
+test('read-only local video, silent video, authenticated range streams, audio fallback and storage cleanup',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'vynox-player-video-'));
  const jobs=new LabJobs(join(dir,'work'),1,8,0),db=join(dir,'library.db'),media=join(dir,'media');
  const library=new PlayerLibrary(media,db);
- const player=new PlayerApi(library,join(dir,'uploads'),jobs,'/usr/bin/ffmpeg');
+ const player=new PlayerApi(library);
  const rooms=new ListeningRooms(join(dir,'rooms'));
  const server=makeRoomServer({rooms,player,botToken:token,origin:'https://music.example.com',member:async()=>false});
  try{
@@ -43,20 +43,23 @@ test('local video upload, silent video, authenticated range streams, audio fallb
   const auth=(u,s)=>({authorization:'TMA '+signed(u),...(s?{'x-vynox-session':s}:{})});
   async function boot(u){const res=await fetch(base+'/api/player/bootstrap',{headers:auth(u)});assert.equal(res.status,200);return {session:(await res.json()).session,cookie:res.headers.get('set-cookie').split(';')[0]};}
   const own=await boot(10),other=await boot(11);
-  async function post(path,data){return fetch(base+path,{method:'POST',headers:{...auth(10,own.session),'content-type':'application/json'},body:JSON.stringify(data)});}
-  async function upload(path,rights=true,title){
-   const r=await fetch(base+'/api/player/upload',{method:'POST',headers:{...auth(10,own.session),'content-type':'video/mp4',...(rights?{'x-vynox-rights':'own'}:{}),...(title?{'x-vynox-title':encodeURIComponent(title)}:{})},body:await readFile(path)});
-   if(!rights){assert.equal(r.status,400);return;}
-   assert.equal(r.status,202);let job=await r.json();
-   for(let i=0;i<200&&!['ready','failed'].includes(job.status);i++){await new Promise(r=>setTimeout(r,100));job=await(await fetch(base+'/api/player/job?id='+job.id,{headers:auth(10,own.session)})).json();}
-   assert.equal(job.status,'ready',job.message);return job.track;
-  }
-  // Non-musical synthetic video color and low-amplitude noise.
-  const av=join(dir,'av.mp4'),silent=join(dir,'silent.mp4');
-  await runTool('/usr/bin/ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=s=160x90:r=15:d=2','-f','lavfi','-i','anoisesrc=d=2:a=.01','-t','2','-c:v','libx264','-pix_fmt','yuv420p','-threads','2','-c:a','aac','-y',av],AbortSignal.timeout(20000));
-  await runTool('/usr/bin/ffmpeg',['-v','error','-f','lavfi','-i','color=blue:s=160x90:r=10:d=2','-c:v','libx264','-pix_fmt','yuv420p','-threads','2','-an','-y',silent],AbortSignal.timeout(20000));
-  await upload(av,false);
-  const first=await upload(av,true,'../Clip देव "\r\nX-Evil: yes 🎬'),second=await upload(silent);
+   async function post(path,data){return fetch(base+path,{method:'POST',headers:{...auth(10,own.session),'content-type':'application/json'},body:JSON.stringify(data)});}
+   async function seed(source,title){
+    const work=join(dir,'seed-'+createHash('sha256').update(title).digest('hex').slice(0,8));
+    const audio=join(work,'audio.mp3'),video=join(work,'video.mp4'),cover=join(work,'cover.jpg');
+    const {mkdir}=await import('node:fs/promises');await mkdir(work,{recursive:true});
+    const probe=JSON.parse(await runTool('/usr/bin/ffprobe',['-v','error','-show_entries','stream=codec_type,index','-of','json',source],AbortSignal.timeout(10000)));
+    const hasAudio=probe.streams.some(s=>s.codec_type==='audio');
+    if(hasAudio)await runTool('/usr/bin/ffmpeg',['-v','error','-i',source,'-vn','-sn','-dn','-t','300','-map_metadata','-1','-map_chapters','-1','-c:a','libmp3lame','-b:a','128k','-y',audio],AbortSignal.timeout(20000));
+    await runTool('/usr/bin/ffmpeg',['-v','error','-filter_threads','2','-i',source,'-map','0:v:0',...(hasAudio?['-map','0:a:0']:['-an']),'-sn','-dn','-t','300','-map_metadata','-1','-map_chapters','-1','-vf','scale=w=min(1280\\,iw):h=min(720\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,fps=30','-c:v','libx264','-threads','2','-preset','veryfast','-pix_fmt','yuv420p','-b:v','650k','-maxrate','850k','-bufsize','1700k',...(hasAudio?['-c:a','aac','-b:a','96k','-ac','2']:[]),'-movflags','+faststart','-y',video],AbortSignal.timeout(20000));
+    await runTool('/usr/bin/ffmpeg',['-v','error','-i',video,'-frames:v','1','-vf','scale=320:320:force_original_aspect_ratio=decrease','-q:v','5','-y',cover],AbortSignal.timeout(10000));
+    return library.add(10,{title,artist:'',seconds:2,sha:createHash('sha256').update(await readFile(source)).digest('hex')},hasAudio?audio:undefined,cover,video);
+   }
+   const av=join(dir,'av.mp4'),silent=join(dir,'silent.mp4');
+   await runTool('/usr/bin/ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=s=160x90:r=15:d=2','-f','lavfi','-i','anoisesrc=d=2:a=.01','-t','2','-c:v','libx264','-pix_fmt','yuv420p','-threads','2','-c:a','aac','-y',av],AbortSignal.timeout(20000));
+   await runTool('/usr/bin/ffmpeg',['-v','error','-f','lavfi','-i','color=blue:s=160x90:r=10:d=2','-c:v','libx264','-pix_fmt','yuv420p','-threads','2','-an','-y',silent],AbortSignal.timeout(20000));
+   assert.equal((await fetch(base+'/api/player/upload',{method:'POST',headers:{...auth(10,own.session),'content-type':'video/mp4','x-vynox-rights':'own'},body:await readFile(av)})).status,404);
+   const first=await seed(av,'../Clip देव "\r\nX-Evil: yes 🎬'),second=await seed(silent,'Silent clip');
   assert.equal(first.kind,'video');assert.equal(first.audio,true);assert.equal(first.art,true);
   assert.equal(second.kind,'video');assert.equal(second.audio,false);assert.equal(second.art,true);
   // Persist chosen mode but reject impossible modes and cross-user IDs.

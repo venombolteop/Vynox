@@ -189,7 +189,7 @@ function createApp(initData='',options={}){
     tick=end;await turn();
   }
   const win={Telegram:initData?{WebApp:{initData,ready(){ready=true},expand(){},openLink(url){opened.push(url)}}}:undefined,scrollTo(){},addEventListener(){},open(url){opened.push(url)}};
-  runInNewContext(script,{window:win,document:doc,location:{origin:'https://fixture.invalid'},navigator:{},URL:MockURL,Blob,AbortController,performance:{now:()=>tick},fetch,
+   runInNewContext(script,{window:win,document:doc,location:{origin:'https://fixture.invalid'},navigator:{},URL:MockURL,URLSearchParams,Blob,AbortController,performance:{now:()=>tick},fetch,
     setTimeout:(fn,ms)=>delay(timers,fn,ms),clearTimeout:id=>timers.delete(id),setInterval:(fn,ms)=>delay(intervals,fn,ms),clearInterval:id=>intervals.delete(id)},
     {filename:'web/listening-room/app.js'});
   const id=id=>doc.getElementById(id);
@@ -231,7 +231,9 @@ test('API search plays YouTube audio and video through same-origin signed stream
   assert.equal(app.id('personalVideo').src,'/api/stream/t/'+'b'.repeat(32));
   assert.equal(app.id('personalVideo').parentNode.className,'video-host');
   assert.equal(app.id('personalVideo').paused,false);
-  assert.ok(app.id('modalBody').textContent.includes('Quality'));
+  assert.match(app.id('modalBody').textContent,/VIDEO QUALITY/);
+  await app.click(app.named('360p',app.id('modalBody')));
+  assert.deepEqual(app.requests.at(-1).body,{id:'api-aaa111',mode:'video',height:360});
   assert.ok(app.requests.every(r=>r.path.startsWith('/api/')));
 });
 
@@ -415,4 +417,25 @@ test('arcade renders all five games and submits trivia, rhythm and scramble roun
   const guess=app.doc.root.querySelector('.arcade-challenge').querySelectorAll('input')[0];guess.value='melody';
   await app.click(app.named('Submit word'));
   assert.equal(app.requests.at(-1).path,'/api/player/games/finish');assert.equal(app.requests.at(-1).body.answer,'melody');
+});
+
+test('upload and import controls are removed; animated profile and spinning vinyl are available',async()=>{
+ const app=createApp(signed());await turn();
+ assert.equal(app.id('openUpload'),null);
+ assert.equal(app.named('Upload media'),undefined);
+ assert.equal(app.named('Import media'),undefined);
+ assert.doesNotMatch(html,/openUpload|Import private media/);
+ assert.doesNotMatch(script,/uploadDialog|pollUpload|\/api\/player\/upload|\/api\/private-player\/upload/);
+ assert.equal(app.id('profileInitials').textContent,'FI');
+ await app.click(app.byLabel('Open your profile'));
+ assert.match(app.id('modalBody').textContent,/Fixture/);
+ assert.ok(app.id('modalBody').querySelector('.profile-avatar'));
+ assert.ok(app.id('modalBody').querySelector('.profile-eq'));
+ assert.ok(app.id('modalBody').querySelector('.profile-stats'));
+ await app.click(app.id('closeModal'));
+ await app.navigate('library');
+ await app.click(app.byLabel('Play Fixture Noise'));await app.click(app.choice('Audio'));
+ await app.click(app.id('expandPlayer'));
+ const vinyl=app.id('modalBody').querySelector('.vinyl-wrap');
+ assert.ok(vinyl);assert.ok(vinyl.querySelector('.art'));assert.ok(vinyl.querySelector('.vinyl-arm'));
 });

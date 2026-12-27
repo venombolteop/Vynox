@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -19,8 +19,8 @@ function sign(user){
 test('private video opt-in is per signed active session; uploaded video is siloed, seekable, revocable and never in normal search',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'vynox-private-video-'));
  const jobs=new LabJobs(join(dir,'work'),1,8,0);
- const normal=new PlayerApi(new PlayerLibrary(join(dir,'pub'),join(dir,'pub.sqlite')),join(dir,'uploads'),jobs,'/usr/bin/ffmpeg');
- const privatePlayer=new PlayerApi(new PlayerLibrary(join(dir,'private'),join(dir,'private.sqlite')),join(dir,'private-uploads'),jobs,'/usr/bin/ffmpeg',Date.now,'restricted-video');
+  const normal=new PlayerApi(new PlayerLibrary(join(dir,'pub'),join(dir,'pub.sqlite')));
+  const privatePlayer=new PlayerApi(new PlayerLibrary(join(dir,'private'),join(dir,'private.sqlite')),Date.now,'restricted-video');
  const rooms=new ListeningRooms(join(dir,'rooms'));
  const privateSources=new PrivateSources({VM_LISTEN_PRIVATE_ENABLED:'1'});
  const server=makeRoomServer({rooms,player:normal,privatePlayer,privateSources,botToken:token,origin:'https://fixture.example.com',member:async()=>false});
@@ -46,11 +46,11 @@ test('private video opt-in is per signed active session; uploaded video is siloe
   assert.equal((await get(p+'/library',10,a.session,a.session)).status,409);
   const path=join(dir,'fixture.mp4');
   await runTool('/usr/bin/ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=s=160x90:r=10:d=2','-an','-c:v','libx264','-pix_fmt','yuv420p','-threads','2','-y',path],AbortSignal.timeout(20000));
-  const video=await readFile(path);
-  let r=await fetch(base+p+'/upload',{method:'POST',headers:{...headers(10,a.session,sid),'content-type':'video/mp4'},body:video});assert.equal(r.status,400);
-  r=await fetch(base+p+'/upload',{method:'POST',headers:{...headers(10,a.session,sid),'content-type':'video/mp4','x-vynox-rights':'own','x-vynox-title':'Neutral%20fixture'},body:video});
-  assert.equal(r.status,202);let job=await r.json();for(let i=0;i<100&&!['ready','failed'].includes(job.status);i++){await new Promise(r=>setTimeout(r,100));job=await(await get(p+'/job?id='+job.id,10,a.session,sid)).json()}
-  assert.equal(job.status,'ready',job.message);const id=job.track.id;assert.equal(job.track.kind,'video');assert.equal(job.track.art,false);
+   const video=await readFile(path);
+   assert.equal((await fetch(base+p+'/upload',{method:'POST',headers:{...headers(10,a.session,sid),'content-type':'video/mp4'},body:video})).status,404);
+   assert.equal((await get(p+'/job?id=deadbeef',10,a.session,sid)).status,404);
+   const track=privatePlayer.library.add(10,{title:'Neutral fixture',artist:'',seconds:2,sha:createHash('sha256').update(video).digest('hex')},undefined,undefined,path);
+   const id=track.id;assert.equal(track.kind,'video');assert.equal(track.art,false);
   const media=p+'/media?id='+id+'&kind=video';
   assert.equal((await fetch(base+media)).status,401);
   assert.equal((await fetch(base+media,{headers:{cookie:a.cookie}})).status,401);
@@ -89,7 +89,7 @@ test('private video opt-in is per signed active session; uploaded video is siloe
 });
 test('private section can be globally disabled',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'vynox-private-off-')),jobs=new LabJobs(join(dir,'work'),1,8,0);
- const normal=new PlayerApi(new PlayerLibrary(join(dir,'pub'),join(dir,'pub.sqlite')),join(dir,'uploads'),jobs,'/usr/bin/ffmpeg');
+  const normal=new PlayerApi(new PlayerLibrary(join(dir,'pub'),join(dir,'pub.sqlite')));
  const rooms=new ListeningRooms(join(dir,'rooms')),server=makeRoomServer({rooms,player:normal,privateSources:new PrivateSources({VM_LISTEN_PRIVATE_ENABLED:'0'}),botToken:token,origin:'https://fixture.example.com',member:async()=>false});
  try{await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port;const auth={authorization:'TMA '+sign(10)};
   const boot=await fetch(base+'/api/player/bootstrap',{headers:auth}),main=(await boot.json()).session;

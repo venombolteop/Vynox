@@ -13,7 +13,7 @@ test('V3 discovery and arcade routes require signed active session, enforce priv
  const dir=await mkdtemp(join(tmpdir(),'vynox-v3-http-'));
  const token='42:fixture-not-public',lib=new PlayerLibrary(join(dir,'media'),join(dir,'db')),jobs=new LabJobs(join(dir,'work'),1,8,0);
  let now=Date.now(),calls=0;
- const player=new PlayerApi(lib,join(dir,'uploads'),jobs,'/usr/bin/ffmpeg',()=>now);
+ const player=new PlayerApi(lib,()=>now);
  const rooms=new ListeningRooms(join(dir,'rooms'),()=>now);
  const server=makeRoomServer({rooms,player,botToken:token,origin:'https://music.example.com',member:async()=>false,now:()=>now,
   discovery:{framePolicy(){return "https://www.youtube-nocookie.com/embed/MockVideo01"},async status(){return {media:{configured:true,readiness:'ready',capabilities:['youtube-metadata-search']}}},async search(user,q,tracks){calls++;assert.equal(user,10);assert.deepEqual(tracks,[]);return {query:q,local:[],youtube:{status:'disabled',results:[]}}}}});

@@ -6,7 +6,6 @@ import { LabError } from './jobs.js';
 
 const trackId = /^[a-f0-9]{24}$/;
 export const validTrackId = (id: unknown): id is string => typeof id === 'string' && trackId.test(id);
-export const MAX_UPLOAD = 32 * 1024 * 1024;
 const USER_LIMIT = 256 * 1024 * 1024, GLOBAL_LIMIT = 2 * 1024 * 1024 * 1024;
 export type Track = { id:string; title:string; artist:string; seconds:number; bytes:number; art:boolean; added:number; favorite:boolean; kind:'audio'|'video'; audio:boolean };
 export type PlayerState = { queue:string[]; current:string|null; position:number; volume:number; repeat:'off'|'all'|'one';

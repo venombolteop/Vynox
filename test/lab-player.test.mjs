@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,12 +21,12 @@ test('valid direct Telegram launch requires no room token; unsigned, expired and
  assert.equal(validateInitData(signed(10,null,Date.now()-3601000),token),undefined);
  const p=new URLSearchParams(raw);p.set('user','{"id":11}');assert.equal(validateInitData(p.toString(),token),undefined);
 });
-test('real upload, private media range, queue, playlist/favorite/history ownership, private room approvals and restart persistence',async()=>{
+test('read-only library media range, queue, playlist/favorite/history ownership, private room approvals and restart persistence',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'vynox-player-test-'));
  const path=join(dir,'noise.wav');
  const jobs=new LabJobs(join(dir,'work'),1,8,0);
  const db=join(dir,'library.db'),media=join(dir,'media'),library=new PlayerLibrary(media,db);
- const player=new PlayerApi(library,join(dir,'uploads'),jobs,'/usr/bin/ffmpeg');
+ const player=new PlayerApi(library);
  const rooms=new ListeningRooms(join(dir,'rooms'));
  const server=makeRoomServer({rooms,player,botToken:token,origin:'https://music.example.com',member:async()=>false,shareBase:'https://t.me/fixture'});
  let base;
@@ -42,16 +42,12 @@ test('real upload, private media range, queue, playlist/favorite/history ownersh
   assert.match(boot.headers.get('set-cookie'),/Secure; HttpOnly; SameSite=Strict/);
   let u=await boot.json(),sid=u.session;assert.deepEqual(u.tracks,[]);
   let guest=await(await get('/api/player/bootstrap',11)).json(),gsid=guest.session;
-  await runTool('/usr/bin/ffmpeg',['-v','error','-f','lavfi','-i','anoisesrc=d=2:a=.03','-y',path],AbortSignal.timeout(20000));
-  const wav=await readFile(path);
-  let response=await fetch(base+'/api/player/upload',{method:'POST',headers:{...headers(10,sid),'content-type':'audio/wav'},body:wav});
-  assert.equal(response.status,400);
-  response=await fetch(base+'/api/player/upload',{method:'POST',headers:{...headers(10,sid),'content-type':'audio/wav','x-vynox-rights':'own','x-vynox-title':'Noise%20fixture'},body:wav});
-  assert.equal(response.status,202);let job=await response.json();
-  assert.equal((await get('/api/player/job?id='+job.id,11,gsid)).status,404);
-  for(let i=0;i<60&&!['ready','failed'].includes(job.status);i++){await new Promise(r=>setTimeout(r,200));job=await(await get('/api/player/job?id='+job.id,10,sid)).json()}
-  assert.equal(job.status,'ready',job.message);const id=job.track.id;
-  assert.equal(job.track.title,'Noise fixture');
+   await runTool('/usr/bin/ffmpeg',['-v','error','-f','lavfi','-i','anoisesrc=d=2:a=.03','-y',path],AbortSignal.timeout(20000));
+   const wav=await readFile(path);
+   assert.equal((await fetch(base+'/api/player/upload',{method:'POST',headers:{...headers(10,sid),'content-type':'audio/wav'},body:wav})).status,404);
+   assert.equal((await get('/api/player/job?id=deadbeef',10,sid)).status,404);
+   const track=library.add(10,{title:'Noise fixture',artist:'Fixture',seconds:2,sha:createHash('sha256').update(wav).digest('hex')},path);
+   const id=track.id;assert.equal(track.title,'Noise fixture');
   assert.equal((await fetch(base+'/api/player/media?id='+id)).status,401);
   const ranged=await fetch(base+'/api/player/media?id='+id,{headers:{cookie,range:'bytes=0-99'}});
   assert.equal(ranged.status,206);assert.equal((await ranged.arrayBuffer()).byteLength,100);assert.match(ranged.headers.get('content-range'),/^bytes 0-99\//);
@@ -63,7 +59,7 @@ test('real upload, private media range, queue, playlist/favorite/history ownersh
   u=await(await post('/api/player/playlist',10,sid,{action:'rename',id:list,name:'Renamed'})).json();assert.equal(u.playlists[0].name,'Renamed');
   assert.equal((await post('/api/player/heard',10,sid,{id})).status,200);
   let state=await(await post('/api/player/state',10,sid,{queue:[id,'foreign'],current:id,position:999,volume:.4,repeat:'all',shuffle:true,theme:'light'})).json();
-  assert.deepEqual(state.player.queue,[id]);assert.equal(state.player.position,job.track.seconds);assert.equal(state.player.theme,'light');
+   assert.deepEqual(state.player.queue,[id]);assert.equal(state.player.position,track.seconds);assert.equal(state.player.theme,'light');
   const r=await(await post('/api/room/create',10,sid,{id,rights:true})).json();assert.ok(r.token);
   assert.equal((await get('/api/state?room='+r.token,11,gsid)).status,403);
   assert.equal((await get('/api/media?room='+r.token,11,gsid)).status,403);

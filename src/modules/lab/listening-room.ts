@@ -238,7 +238,7 @@ export function makeRoomServer(options:ServerOptions) {
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('Referrer-Policy','no-referrer');
     res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self' https://telegram.org; style-src 'self'; connect-src 'self'; media-src 'self' blob:; img-src 'self' data: blob:; frame-src "+discovery.framePolicy()+"; base-uri 'none'; form-action 'none'");
-    const url=new URL(req.url??'/',origin),path=url.pathname,staticFile=files.get(path);
+    const url=new URL(req.url??'/',origin),path=url.pathname,staticFile=files.get(path),secureCookie=origin.startsWith('https:')?'; Secure':'';
     const readCookie=(name:string)=>String(req.headers.cookie??'').split(';').map(p=>p.trim()).filter(p=>p.startsWith(name+'=')).map(p=>p.slice(name.length+1))[0];
     if(req.method==='GET'&&staticFile){res.writeHead(200,{'Content-Type':staticFile.type});res.end(staticFile.data);return;}
     if(!path.startsWith('/api/')){json(res,404,{error:'Not found'});return;}
@@ -286,7 +286,7 @@ export function makeRoomServer(options:ServerOptions) {
         }catch(e){json(res,e instanceof LabError?400:500,{error:e instanceof LabError?e.message:'Unable to change preference.'});return;}
       }
       if(!enabled){json(res,403,{error:'Enable private video access in Settings first.'});return;}
-      if(!['/api/private-player/bootstrap','/api/private-player/library','/api/private-player/job','/api/private-player/upload','/api/private-player/delete'].includes(path)){json(res,404,{error:'Not found'});return;}
+      if(!['/api/private-player/bootstrap','/api/private-player/library','/api/private-player/delete'].includes(path)){json(res,404,{error:'Not found'});return;}
       await privatePlayer.handle(req,res,url,auth.user);return;
     }
     if(apiPlayer&&(path.startsWith('/api/player/api-')||path==='/api/player/adult/access')){
@@ -298,7 +298,7 @@ export function makeRoomServer(options:ServerOptions) {
           if(req.method!=='POST'){json(res,405,{error:'Method not allowed.'});return;}
           const data=await body(req).catch(()=>{throw new LabError('Invalid request.');});
           const status=apiPlayer.setAdultConsent(auth.user,main,data.enabled,data.confirmed);
-          if(status.consent)res.setHeader('Set-Cookie','vynox_api_media='+main+'; Path=/api/stream/t; Max-Age=3600; Secure; HttpOnly; SameSite=Strict');
+          if(status.consent)res.setHeader('Set-Cookie','vynox_api_media='+main+'; Path=/api/stream/t; Max-Age=3600; HttpOnly; SameSite=Strict'+secureCookie);
           json(res,200,status);return;
         }
         if(path==='/api/player/api-search'&&req.method==='GET'){json(res,200,await apiPlayer.search(auth.user,main,url.searchParams.get('section'),url.searchParams.get('q')));return;}
@@ -312,7 +312,7 @@ export function makeRoomServer(options:ServerOptions) {
     }
     if(path==='/api/player/bootstrap'&&req.method==='GET'&&player){
       const session=player.bootstrap(auth.user,req.headers['x-vynox-session']);
-      res.setHeader('Set-Cookie','vynox_api_media='+session.id+'; Path=/api/stream/t; Max-Age=3600; Secure; HttpOnly; SameSite=Strict');
+      res.setHeader('Set-Cookie','vynox_api_media='+session.id+'; Path=/api/stream/t; Max-Age=3600; HttpOnly; SameSite=Strict'+secureCookie);
     }
     if(player&&(path==='/api/player/search'||path==='/api/player/providers'||path==='/api/player/games'||path.startsWith('/api/player/games/'))){
       if(!player.active(auth.user,req.headers['x-vynox-session'])){json(res,409,{error:'Reopen in Telegram.'});return;}
@@ -429,7 +429,7 @@ export function installListeningRoom(deps:LabDeps,jobs:LabJobs){
   }
   const rooms=new ListeningRooms(join(stateDir,'listening-room'));
   const library=new PlayerLibrary(join(stateDir,'web-library'),join(stateDir,'web-library.sqlite'));
-  const player=new PlayerApi(library,join(stateDir,'web-uploads'),jobs,ffmpeg);
+  const player=new PlayerApi(library);
   const privateSources=new PrivateSources();
   let privatePlayer:PlayerApi|undefined;
   if(privateSources.available)try{
@@ -437,7 +437,7 @@ export function installListeningRoom(deps:LabDeps,jobs:LabJobs){
     mkdirSync(privateRoot,{recursive:true,mode:0o700});
     if(!lstatSync(privateRoot).isDirectory())throw new LabError('Invalid private storage directory.');
     chmodSync(privateRoot,0o700);
-    privatePlayer=new PlayerApi(new PlayerLibrary(join(privateRoot,'library'),join(privateRoot,'library.sqlite')),join(privateRoot,'uploads'),jobs,ffmpeg,Date.now,'restricted-video');
+    privatePlayer=new PlayerApi(new PlayerLibrary(join(privateRoot,'library'),join(privateRoot,'library.sqlite')),Date.now,'restricted-video');
   }catch(error){logFailure('lab','Optional private video storage unavailable',error);}
   const shareBase='https://t.me/'+botHandles[0]+(cfg.app?'/'+cfg.app:'');
   const apiPlayer=new ApiPlayer({now:Date.now});

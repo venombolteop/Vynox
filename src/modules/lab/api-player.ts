@@ -17,7 +17,7 @@ const sessionPattern = /^[a-f0-9]{48}$/;
 const streamPattern = /^[a-f0-9]{32}$/;
 const maxResponse = 256 * 1024;
 const resultTtl = 30 * 60_000;
-const tokenTtl = 10 * 60_000;
+const tokenTtl = 60 * 60_000;
 const minute = 60_000;
 const adultHosts = new Set([
   'www.pornhub.org', 'www.pornhub.com', 'www.pornhub.net',
@@ -130,7 +130,7 @@ export class ApiPlayer {
     const now = this.now();
     for (const [id, item] of this.queries) if (item.expires <= now) this.queries.delete(id);
     for (const [id, item] of this.results) if (item.expires <= now) this.results.delete(id);
-    for (const [id, token] of this.tokens) if (token.expires <= now) this.tokens.delete(id);
+    for (const [id, token] of this.tokens) if (token.expires + 60 * 60_000 <= now) this.tokens.delete(id);
     for (const [key, expires] of this.consent) if (expires <= now) this.consent.delete(key);
     for (const [id, entry] of this.quota) if (now - entry.start >= minute) this.quota.delete(id);
     this.globalCalls = this.globalCalls.filter(t => t > now - minute);
@@ -272,7 +272,8 @@ export class ApiPlayer {
   private tokenFor(raw: unknown, session: unknown, active: (user: number, session: string) => boolean) {
     if (typeof raw !== 'string' || !streamPattern.test(raw) || typeof session !== 'string' || !sessionPattern.test(session)) return;
     const token = this.tokens.get(raw);
-    if (!token || token.expires <= this.now() || token.session !== session || !active(token.user, session)) return;
+    if (!token || token.session !== session || !active(token.user, session)) return;
+    if (token.expires <= this.now()) token.expires = this.now() + tokenTtl;
     return token;
   }
   async stream(req: IncomingMessage, res: ServerResponse, raw: unknown, session: unknown, active: (user: number, session: string) => boolean) {
@@ -285,7 +286,7 @@ export class ApiPlayer {
     const range = typeof req.headers.range === 'string' && /^bytes=\d*-\d*$/.test(req.headers.range) ? req.headers.range : undefined;
     const controller = new AbortController();
     res.on('close', () => controller.abort());
-    const timer = setTimeout(() => controller.abort(), 60_000);
+    const timer = setTimeout(() => controller.abort(), 45_000);
     try {
       const upstream = await this.fetcher(token.url, {
         method: req.method === 'HEAD' ? 'HEAD' : 'GET', redirect: 'error', cache: 'no-store',
@@ -310,7 +311,6 @@ export class ApiPlayer {
       if (req.method === 'HEAD' || !upstream.body) { await upstream.body?.cancel().catch(() => {}); res.end(); return; }
       await pipeline(Readable.fromWeb(upstream.body as never), res).catch(() => {});
     } catch {
-      clearTimeout(timer);
       clearTimeout(timer);
       if (!res.headersSent) { res.writeHead(502, { 'Cache-Control': 'private, no-store' }); res.end(); }
       else res.destroy();

@@ -66,7 +66,7 @@ test('API player serves signed YouTube/adult streams, enforces 18+ consent, Rang
   const token = '42:fixture-api', now = Date.now();
   const lib = new PlayerLibrary(join(dir, 'media'), join(dir, 'db'));
   const jobs = new LabJobs(join(dir, 'work'), 1, 8, 0);
-  const player = new PlayerApi(lib, join(dir, 'uploads'), jobs, '/usr/bin/ffmpeg', () => now);
+  const player = new PlayerApi(lib, () => now);
   const rooms = new ListeningRooms(join(dir, 'rooms'), () => now);
   const apiPlayer = new ApiPlayer({ base, key, adultEnabled: true, fetcher: (input, init) => {
     const url = String(input).replace('https://img.example.com/', base + '/img?name=');
