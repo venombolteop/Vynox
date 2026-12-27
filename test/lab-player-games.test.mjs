@@ -85,3 +85,50 @@ test('mutation limiter rejects excessive rounds and recovers after a minute',()=
     assert.ok(svc.start(10,'math').id);
   }finally{db.close()}
 });
+
+test('trivia, rhythm and scramble rounds validate answers, hide secrets and persist across a CHECK-migration restart',()=>{
+  const answers=new Map([
+    ['How many semitones are in an octave?','12'],['Which instrument has 88 keys?','Piano'],
+    ['What does BPM measure?','Tempo'],['Which note is the tonic of C major?','C'],
+    ['How many strings does a standard guitar have?','6'],['What is a group of four musicians called?','Quartet'],
+    ['Which composer wrote the Ninth Symphony?','Beethoven'],['What is the rapid alternation of two notes called?','Tremolo'],
+    ['Which clef is used for bass instruments?','Bass clef'],['What does "forte" mean in music?','Loud'],
+    ['What does "piano" mean as a dynamic marking?','Soft'],['How many lines are on a standard musical staff?','5'],
+    ['Which instrument is played with a bow?','Violin'],['What is the main melody of a song often called?','Lead vocal'],
+    ['Which genre originated in New Orleans?','Jazz'],['What is a repeated section of a song called?','Chorus'],
+    ['Which device mixes and shapes audio signals?','Mixer'],['What is the interval between two notes sounding together?','Harmony'],
+    ['How many beats are in common 4/4 time per bar?','4'],['Which software term means recording audio in layers?','Multitracking'],
+  ]);
+  const db=new DatabaseSync(':memory:');
+  db.exec(`CREATE TABLE game_scores(user INTEGER NOT NULL, game TEXT NOT NULL CHECK(game IN ('pattern','math')),
+    best INTEGER NOT NULL, played INTEGER NOT NULL, PRIMARY KEY(user,game)) STRICT;`);
+  try {
+    let now=1000;const svc=new PlayerGames(db,()=>now);
+    const trivia=svc.start(30,'trivia');
+    assert.equal(trivia.answer,undefined);assert.equal(trivia.options.length,4);
+    assert.throws(()=>svc.finish(30,trivia.id,99),/Choose one/);
+    svc.finish(30,trivia.id,0);
+    const trivia2=svc.start(30,'trivia');
+    const triviaIndex=trivia2.options.indexOf(answers.get(trivia2.prompt));
+    assert.ok(triviaIndex>=0);
+    assert.equal(svc.finish(30,trivia2.id,triviaIndex).correct,true);
+    const rhythm=svc.start(30,'rhythm');
+    assert.equal(rhythm.taps,4);assert.ok(rhythm.intervalMs>=450);
+    assert.throws(()=>svc.finish(30,rhythm.id,[0]),/Tap the beat/);
+    const rhythm2=svc.start(30,'rhythm');
+    const offsets=[0,rhythm2.intervalMs,rhythm2.intervalMs*2,rhythm2.intervalMs*3].map(x=>x+500);
+    const rhythmResult=svc.finish(30,rhythm2.id,offsets);
+    assert.equal(rhythmResult.correct,true);assert.ok(rhythmResult.score>=100);
+    const scramble=svc.start(30,'scramble');
+    assert.equal(scramble.answer,undefined);assert.ok(scramble.scrambled.length>=3);
+    assert.throws(()=>svc.finish(30,scramble.id,123),/unscrambled word/);
+    assert.equal(svc.finish(30,scramble.id,'NOT_A_WORD').correct,false);
+    const restarted=new PlayerGames(db,()=>now);
+    const board=restarted.dashboard(30);
+    assert.equal(board.scores.length,5);
+    assert.ok(board.scores.find(s=>s.game==='trivia').played>=2);
+    assert.ok(board.scores.find(s=>s.game==='rhythm').best>=100);
+    assert.equal(board.scores.find(s=>s.game==='scramble').played,1);
+    assert.ok(Array.isArray(board.leaderboard.scramble));
+  } finally {db.close()}
+});

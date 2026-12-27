@@ -93,8 +93,16 @@ const externalResults=[
   {id:'TESTdef5678',title:'Unapproved fixture',channel:'Fixture',url:'https://www.youtube.com/watch?v=TESTdef5678',embedAllowed:false}
 ];
 const privateFixture={id:'fixture-private-shapes',title:'Fixture private shapes',kind:'video',audio:false,seconds:60,bytes:40};
+const apiResults=[
+  {id:'api-aaa111',title:'API Track One',channel:'Fixture Channel',site:'YouTube',url:'https://www.youtube.com/watch?v=TESTabc1234',videoId:'TESTabc1234',seconds:120,section:'youtube',modes:['audio','video']},
+  {id:'api-bbb222',title:'API Track Two',channel:'Fixture Channel',site:'YouTube',url:'https://www.youtube.com/watch?v=TESTdef5678',videoId:'TESTdef5678',seconds:90,section:'youtube',modes:['audio','video']},
+];
+const adultResults=[
+  {id:'ad-ccc333',title:'Adult Fixture',channel:'Fixture Tube',site:'Fixture Tube',url:'https://www.xvideos.com/video123',seconds:180,section:'adult',modes:['video']},
+];
 function createApp(initData='',options={}){
   let privateEnabled=!!options.privateEnabled,privateSession=null,privateSerial=0;
+  let adultEnabled=options.adultEnabled!==false,adultConsent=!!options.adultConsent;
   const doc=new MockDocument(),requests=[],opened=[],timers=new Map(),intervals=new Map(),blobs=[],revoked=[];let tick=0,nextTimer=1,ready=false;
   class MockURL extends URL {
     static createObjectURL(blob){const value='blob:fixture.invalid/'+(blobs.length+1);blobs.push({blob,value});return value}
@@ -123,6 +131,34 @@ function createApp(initData='',options={}){
     assert.equal(opts.headers['x-vynox-session'],'fixture-session');
     if(parsed.pathname==='/api/room/list')return response({own:null,shareBase:null});
     if(parsed.pathname==='/api/player/search')return response({local:[],youtube:{source:'youtube-data-api',status:'ok',results:externalResults},links:[]});
+    if(parsed.pathname==='/api/player/adult/access'){
+      if(opts.method==='GET')return response({enabled:adultEnabled,consent:adultConsent});
+      if(body.enabled===true&&body.confirmed!==true)return response({error:'Confirm first'},400);
+      adultConsent=body.enabled===true;return response({enabled:adultEnabled,consent:adultConsent});
+    }
+    if(parsed.pathname==='/api/player/api-search'){
+      const section=parsed.searchParams.get('section');
+      if(section==='adult')return response(adultConsent?{query:parsed.searchParams.get('q'),section,status:'ok',results:adultResults}:{query:'',section,status:'confirm_required',results:[]});
+      return response({query:parsed.searchParams.get('q'),section:'youtube',status:'ok',results:apiResults});
+    }
+    if(parsed.pathname==='/api/player/api-link'){
+      const item=[...apiResults,...adultResults].find(x=>x.id===body.id);
+      if(!item)return response({error:'Search again'},404);
+      if(item.section==='adult'&&body.mode!=='video')return response({error:'Adult videos are video-only with audio.'},400);
+      return response({id:item.id,title:item.title,mode:body.mode,stream:'/api/stream/t/'+(body.mode==='video'?'b'.repeat(32):'a'.repeat(32)),seconds:item.seconds,quality:body.mode==='video'?'360p':undefined,section:item.section});
+    }
+    if(parsed.pathname==='/api/player/api-lyrics')return response({lines:[{time:0,text:'Line one'},{time:10,text:'Line two'}]});
+    if(parsed.pathname.startsWith('/api/player/games')){
+      const board={alias:null,enabled:false,scores:['pattern','math','trivia','rhythm','scramble'].map(game=>({game,best:0,played:0})),
+        leaderboard:{pattern:[],math:[],trivia:[],rhythm:[],scramble:[]}};
+      if(parsed.pathname==='/api/player/games')return response(board);
+      if(parsed.pathname==='/api/player/games/start'){
+        if(body.game==='trivia')return response({id:'trivia-round',game:'trivia',prompt:'How many semitones are in an octave?',options:['8','12','10','16'],revealUntil:0,expires:Date.now()+30000});
+        if(body.game==='rhythm')return response({id:'rhythm-round',game:'rhythm',prompt:'Tap the beat',intervalMs:550,taps:4,revealUntil:0,expires:Date.now()+30000});
+        if(body.game==='scramble')return response({id:'scramble-round',game:'scramble',prompt:'Unscramble',scrambled:'ELODYM',hint:'6 letters',revealUntil:0,expires:Date.now()+30000});
+      }
+      if(parsed.pathname==='/api/player/games/finish')return response({correct:true,score:120,...board});
+    }
     if(parsed.pathname==='/api/player/heard'||parsed.pathname==='/api/player/library')return response(snapshot());
     if(parsed.pathname==='/api/player/state'){state=body;return response({player:state})}
     if(parsed.pathname.startsWith('/api/private-player/')){
@@ -176,27 +212,52 @@ test('actual Mini App script denies absent and forged initData, accepts syntheti
   assert.equal(app.requests[0].path,'/api/player/bootstrap');assert.equal(app.id('headerTitle').textContent,'Discover');
 });
 
-test('metadata rows open unapproved results externally and only approved synthetic video creates iframe; closing removes it',async()=>{
+test('API search plays YouTube audio and video through same-origin signed streams without an iframe',async()=>{
   const app=createApp(signed());await turn();await app.navigate('search');
   const search=app.byLabel('Search tracks');search.value='synthetic';search.dispatch('input');
   await app.advance(600);
-  assert.ok(app.requests.some(r=>r.path==='/api/player/search?q=synthetic'));
-  await app.click(app.byLabel('Open YouTube · Unapproved fixture'));
-  assert.deepEqual(app.opened,['https://www.youtube.com/watch?v=TESTdef5678']);
+  assert.ok(app.requests.some(r=>r.path==='/api/player/api-search?section=youtube&q=synthetic'));
+  assert.ok(app.doc.root.querySelector('.api-result'));
+  await app.click(app.named('Audio',app.doc.root.querySelector('.api-result-actions')));
+  assert.equal(app.requests.at(-1).path,'/api/player/api-link');
+  assert.deepEqual(app.requests.at(-1).body,{id:'api-aaa111',mode:'audio'});
+  assert.equal(app.id('audio').src,'/api/stream/t/'+'a'.repeat(32));
+  assert.equal(app.id('audio').paused,false);
   assert.equal(app.doc.root.querySelector('iframe'),null);
-  assert.equal(app.id('modal').hidden,true);
-  await app.click(app.byLabel('Watch here · Approved fixture'));
-  const iframe=app.doc.root.querySelector('iframe');
-  assert.ok(iframe?.isConnected);
-  assert.match(iframe.src,/^https:\/\/www\.youtube-nocookie\.com\/embed\/TESTabc1234\?/);
-  assert.equal(iframe.parentNode.className,'provider-embed');
-  assert.equal(app.id('modal').hidden,false);
-  assert.equal(app.doc.sources.filter(x=>x.tag==='IFRAME').length,1);
-  await app.click(app.id('closeModal'));
-  assert.equal(app.doc.root.querySelector('iframe'),null);
-  assert.equal(iframe.isConnected,false);assert.equal(app.id('modal').hidden,true);
+  assert.equal(app.id('nowTitle').textContent,'API Track One');
+  const videoAction=[...app.doc.root.querySelector('.api-result-actions').querySelectorAll('button')].find(b=>b.textContent==='Video');
+  await app.click(videoAction);
+  assert.deepEqual(app.requests.at(-1).body,{id:'api-aaa111',mode:'video'});
+  assert.equal(app.id('personalVideo').src,'/api/stream/t/'+'b'.repeat(32));
+  assert.equal(app.id('personalVideo').parentNode.className,'video-host');
+  assert.equal(app.id('personalVideo').paused,false);
+  assert.ok(app.id('modalBody').textContent.includes('Quality'));
   assert.ok(app.requests.every(r=>r.path.startsWith('/api/')));
-  assert.equal(app.doc.sources.filter(x=>x.tag==='IFRAME').length,1);
+});
+
+test('18+ section requires explicit confirmation, searches adult API and plays video with audio only',async()=>{
+  const app=createApp(signed());await turn();await app.navigate('adult');
+  assert.match(app.id('view').textContent,/I confirm I am 18 or older/);
+  assert.equal(app.byLabel('Search 18+ videos'),null);
+  await app.advance(600);
+  assert.ok(!app.requests.some(r=>r.path.startsWith('/api/player/api-search?section=adult')));
+  const gate=app.id('view').querySelectorAll('input').find(e=>e.type==='checkbox');gate.checked=true;
+  await app.click(app.named('Enter 18+ section'));
+  assert.deepEqual(app.requests.at(-1).body,{enabled:true,confirmed:true});
+  const adultSearch=app.id('view').querySelector('[aria-label="Search 18+ videos"]');
+  adultSearch.value='adult terms';adultSearch.dispatch('input');
+  await app.advance(600);
+  assert.ok(app.requests.some(r=>r.path==='/api/player/api-search?section=adult&q=adult%20terms'));
+  assert.match(app.id('view').textContent,/Adult Fixture/);
+  const result=app.id('view').querySelector('.api-result');
+  assert.equal([...result.querySelectorAll('button')].some(b=>b.textContent==='Audio'),false);
+  await app.click(app.named('Watch',result));
+  assert.deepEqual(app.requests.at(-1).body,{id:'ad-ccc333',mode:'video'});
+  assert.equal(app.id('personalVideo').src,'/api/stream/t/'+'b'.repeat(32));
+  assert.equal(app.id('personalVideo').paused,false);
+  assert.equal(app.id('audio').paused,true);
+  await app.click(app.named('Leave 18+'));
+  assert.deepEqual(app.requests.at(-1).body,{enabled:false});
 });
 
 test('local track choice uses correct private audio/video source, preserves seek when switching, and disables audio on silent video',async()=>{
@@ -334,4 +395,24 @@ test('local authorized video can buffer to a bounded Blob and save links stay pr
   await app.click(app.byLabel('Play Fixture Noise'));await app.click(app.choice('Audio'));
   assert.ok(app.revoked.includes(app.blobs[0].value));
   assert.equal(app.id('audio').src,'/api/player/media?id=fixture-audio');
+});
+
+test('arcade renders all five games and submits trivia, rhythm and scramble rounds',async()=>{
+  const app=createApp(signed());await turn();await app.navigate('games');
+  for(const title of ['Pattern Memory','Quick Calculate','Music Trivia','Beat Tap','Word Scramble'])assert.ok(app.doc.root.textContent.includes(title));
+  const cards=app.doc.root.querySelectorAll('.arcade-card');assert.equal(cards.length,5);
+  const play=(title)=>{const card=cards.find(c=>c.querySelector('h2')?.textContent===title);assert.ok(card);return card.querySelectorAll('button').find(b=>b.textContent==='Play now')};
+  await app.click(play('Music Trivia'));
+  assert.equal(app.requests.at(-1).body.game,'trivia');
+  await app.click(app.named('12'));
+  assert.equal(app.requests.at(-1).path,'/api/player/games/finish');assert.equal(app.requests.at(-1).body.answer,1);
+  await app.click(play('Beat Tap'));
+  assert.equal(app.requests.at(-1).body.game,'rhythm');
+  for(let i=0;i<4;i++){const button=app.named('Tap the beat');assert.ok(button);button.click();await app.advance(550)}
+  assert.equal(app.requests.at(-1).path,'/api/player/games/finish');assert.equal(app.requests.at(-1).body.answer.length,4);
+  await app.click(play('Word Scramble'));
+  assert.equal(app.requests.at(-1).body.game,'scramble');
+  const guess=app.doc.root.querySelector('.arcade-challenge').querySelectorAll('input')[0];guess.value='melody';
+  await app.click(app.named('Submit word'));
+  assert.equal(app.requests.at(-1).path,'/api/player/games/finish');assert.equal(app.requests.at(-1).body.answer,'melody');
 });

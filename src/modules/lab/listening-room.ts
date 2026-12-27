@@ -17,6 +17,7 @@ import { PlayerApi, playerJson } from './player-api.js';
 import { PlayerDiscovery } from './player-discovery.js';
 import { PlayerGames } from './player-games.js';
 import { PrivateSources } from './private-sources.js';
+import { ApiPlayer } from './api-player.js';
 
 const tokenPattern = /^[a-f0-9]{32}$/;
 const emojiSet = new Set(['🔥','❤️','👏','🎶','😍','⚡']);
@@ -207,7 +208,7 @@ export class ListeningRooms {
   close(){clearInterval(this.timer);for(const r of this.rooms.values())this.remove(r);}
 }
 type ServerOptions = { rooms: ListeningRooms; botToken:string; origin:string; member:(chat:number,user:number)=>Promise<boolean>;
-  now?:()=>number; assets?:string; player?:PlayerApi; privatePlayer?:PlayerApi; privateSources?:PrivateSources; discovery?:PlayerDiscovery; shareBase?:string; updating?:()=>Promise<boolean> };
+  now?:()=>number; assets?:string; player?:PlayerApi; privatePlayer?:PlayerApi; privateSources?:PrivateSources; discovery?:PlayerDiscovery; apiPlayer?:ApiPlayer; shareBase?:string; updating?:()=>Promise<boolean> };
 const json = (res:ServerResponse,code:number,data:unknown) => {
   res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data));
 };
@@ -223,6 +224,7 @@ export function makeRoomServer(options:ServerOptions) {
   const {rooms,botToken,origin,member,player,privatePlayer}=options,now=options.now??Date.now;
   const privateSources=options.privateSources??new PrivateSources();
   const discovery=options.discovery??new PlayerDiscovery({now}),games=player?new PlayerGames(player.library.db,now):undefined;
+  const apiPlayer=options.apiPlayer??new ApiPlayer({now});
   const assets=options.assets??resolve(import.meta.dirname,'../../../web/listening-room');
   const files=new Map([
     ['/',{type:'text/html; charset=utf-8',data:readFileSync(join(assets,'index.html'))}],
@@ -237,10 +239,16 @@ export function makeRoomServer(options:ServerOptions) {
     res.setHeader('Referrer-Policy','no-referrer');
     res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self' https://telegram.org; style-src 'self'; connect-src 'self'; media-src 'self' blob:; img-src 'self' data: blob:; frame-src "+discovery.framePolicy()+"; base-uri 'none'; form-action 'none'");
     const url=new URL(req.url??'/',origin),path=url.pathname,staticFile=files.get(path);
+    const readCookie=(name:string)=>String(req.headers.cookie??'').split(';').map(p=>p.trim()).filter(p=>p.startsWith(name+'=')).map(p=>p.slice(name.length+1))[0];
     if(req.method==='GET'&&staticFile){res.writeHead(200,{'Content-Type':staticFile.type});res.end(staticFile.data);return;}
     if(!path.startsWith('/api/')){json(res,404,{error:'Not found'});return;}
     if(req.headers.origin&&req.headers.origin!==origin){json(res,403,{error:'Invalid origin'});return;}
     if(path==='/api/player/media'&&player&&(req.method==='GET'||req.method==='HEAD')){await player.media(req,res,url);return;}
+    if(apiPlayer&&path.startsWith('/api/stream/')&&(req.method==='GET'||req.method==='HEAD')){
+      if(path.startsWith('/api/stream/t/')&&player){await apiPlayer.stream(req,res,path.slice('/api/stream/t/'.length),readCookie('vynox_api_media'),(u,s)=>player.active(u,s));return;}
+      if(path.startsWith('/api/stream/thumb/')&&req.method==='GET'){await apiPlayer.thumb(res,path.slice('/api/stream/thumb/'.length));return;}
+      json(res,404,{error:'Not found'});return;
+    }
     if(path==='/api/private-player/media'){
       if(!privateSources.available||!privatePlayer||!player){json(res,404,{error:'Not found'});return;}
       if(req.method!=='GET'&&req.method!=='HEAD'){json(res,405,{error:'Method not allowed.'});return;}
@@ -280,6 +288,31 @@ export function makeRoomServer(options:ServerOptions) {
       if(!enabled){json(res,403,{error:'Enable private video access in Settings first.'});return;}
       if(!['/api/private-player/bootstrap','/api/private-player/library','/api/private-player/job','/api/private-player/upload','/api/private-player/delete'].includes(path)){json(res,404,{error:'Not found'});return;}
       await privatePlayer.handle(req,res,url,auth.user);return;
+    }
+    if(apiPlayer&&(path.startsWith('/api/player/api-')||path==='/api/player/adult/access')){
+      const main=typeof req.headers['x-vynox-session']==='string'?req.headers['x-vynox-session']:'';
+      if(!player||!player.active(auth.user,main)){json(res,409,{error:'Reopen in Telegram.'});return;}
+      try{
+        if(path==='/api/player/adult/access'){
+          if(req.method==='GET'){json(res,200,apiPlayer.adultStatus(auth.user,main));return;}
+          if(req.method!=='POST'){json(res,405,{error:'Method not allowed.'});return;}
+          const data=await body(req).catch(()=>{throw new LabError('Invalid request.');});
+          const status=apiPlayer.setAdultConsent(auth.user,main,data.enabled,data.confirmed);
+          if(status.consent)res.setHeader('Set-Cookie','vynox_api_media='+main+'; Path=/api/stream/t; Max-Age=3600; Secure; HttpOnly; SameSite=Strict');
+          json(res,200,status);return;
+        }
+        if(path==='/api/player/api-search'&&req.method==='GET'){json(res,200,await apiPlayer.search(auth.user,main,url.searchParams.get('section'),url.searchParams.get('q')));return;}
+        if(path==='/api/player/api-link'&&req.method==='POST'){
+          const data=await body(req).catch(()=>{throw new LabError('Invalid request.');});
+          json(res,200,await apiPlayer.link(auth.user,main,data.id,data.mode,data.height));return;
+        }
+        if(path==='/api/player/api-lyrics'&&req.method==='GET'){json(res,200,await apiPlayer.lyrics(auth.user,main,url.searchParams.get('title'),url.searchParams.get('artist'),Number(url.searchParams.get('duration'))));return;}
+        json(res,405,{error:'Method not allowed.'});
+      }catch(e){json(res,e instanceof LabError?400:500,{error:e instanceof LabError?e.message:'Media API unavailable.'});}return;
+    }
+    if(path==='/api/player/bootstrap'&&req.method==='GET'&&player){
+      const session=player.bootstrap(auth.user,req.headers['x-vynox-session']);
+      res.setHeader('Set-Cookie','vynox_api_media='+session.id+'; Path=/api/stream/t; Max-Age=3600; Secure; HttpOnly; SameSite=Strict');
     }
     if(player&&(path==='/api/player/search'||path==='/api/player/providers'||path==='/api/player/games'||path.startsWith('/api/player/games/'))){
       if(!player.active(auth.user,req.headers['x-vynox-session'])){json(res,409,{error:'Reopen in Telegram.'});return;}
@@ -407,7 +440,8 @@ export function installListeningRoom(deps:LabDeps,jobs:LabJobs){
     privatePlayer=new PlayerApi(new PlayerLibrary(join(privateRoot,'library'),join(privateRoot,'library.sqlite')),join(privateRoot,'uploads'),jobs,ffmpeg,Date.now,'restricted-video');
   }catch(error){logFailure('lab','Optional private video storage unavailable',error);}
   const shareBase='https://t.me/'+botHandles[0]+(cfg.app?'/'+cfg.app:'');
-  const server=makeRoomServer({rooms,botToken,origin:cfg.origin,player,privatePlayer,privateSources,shareBase,updating,member:async(chat,user)=>{
+  const apiPlayer=new ApiPlayer({now:Date.now});
+  const server=makeRoomServer({rooms,botToken,origin:cfg.origin,player,privatePlayer,privateSources,apiPlayer,shareBase,updating,member:async(chat,user)=>{
     const m=await tg.getChatMember({chatId:chat,userId:user}).catch(()=>null);return isVerifiedGroupMember(m);
   }});
   let available=false;
@@ -444,5 +478,5 @@ export function installListeningRoom(deps:LabDeps,jobs:LabJobs){
     if(!(error instanceof LabError))logFailure('lab','Listening Room request failed',error,m.chat.id);
     await say(m,error instanceof LabError?error.message:'Listening Room creation failed.').catch(()=>{});
   });},5);
-  return {occupied:()=>rooms.occupied(),close:async()=>{available=false;server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));rooms.close();player.close();privatePlayer?.close();}};
+  return {occupied:()=>rooms.occupied(),close:async()=>{available=false;server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));rooms.close();player.close();privatePlayer?.close();apiPlayer.close();}};
 }

@@ -1,0 +1,355 @@
+import { createHmac, randomBytes } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { LabError } from './jobs.js';
+
+export type ApiSection = 'youtube' | 'adult';
+export type ApiMode = 'audio' | 'video';
+export type ApiResult = {
+  id: string; title: string; channel: string; site: string; url: string;
+  seconds?: number; thumbnail?: string; section: ApiSection; modes: ApiMode[]; videoId?: string;
+};
+type StreamToken = { url: string; user: number; session: string; adult: boolean; mode: ApiMode; expires: number };
+type CacheItem<T> = { value: T; expires: number };
+const videoId = /^[A-Za-z0-9_-]{11}$/;
+const sessionPattern = /^[a-f0-9]{48}$/;
+const streamPattern = /^[a-f0-9]{32}$/;
+const maxResponse = 256 * 1024;
+const resultTtl = 30 * 60_000;
+const tokenTtl = 10 * 60_000;
+const minute = 60_000;
+const adultHosts = new Set([
+  'www.pornhub.org', 'www.pornhub.com', 'www.pornhub.net',
+  'www.xvideos.com', 'www.xnxx.com', 'xhamster.com', 'www.xhamster.com',
+  'www.redtube.com', 'www.youporn.com', 'www.eporner.com',
+]);
+const heights = new Set([360, 480, 720]);
+const queryText = (value: unknown) => {
+  if (typeof value !== 'string' || value.length > 120) throw new LabError('Enter a search of 1–120 characters.');
+  const query = value.normalize('NFC').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/gu, ' ').trim();
+  if (!query) throw new LabError('Enter a search of 1–120 characters.');
+  return query;
+};
+const cleanText = (value: unknown, max: number) => typeof value === 'string'
+  ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/gu, ' ').trim().slice(0, max) : '';
+const secondsOf = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 86400
+  ? Math.floor(value) : undefined;
+async function readJson(res: Response) {
+  const length = Number(res.headers.get('content-length') ?? 0);
+  if (!Number.isFinite(length) || length < 0 || length > maxResponse || !res.body) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error('Invalid response');
+  }
+  const reader = res.body.getReader();
+  let size = 0;
+  const chunks: Buffer[] = [];
+  try {
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      size += next.value.byteLength;
+      if (size > maxResponse) throw new Error('Response too large');
+      chunks.push(Buffer.from(next.value));
+    }
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+function originOf(value: string) {
+  try {
+    const url = new URL(value);
+    if (url.username || url.password || url.pathname !== '/' || url.search || url.hash ||
+      !(url.protocol === 'https:' || url.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(url.hostname))) return;
+    return url;
+  } catch { return; }
+}
+function httpsImage(value: unknown) {
+  try {
+    const url = new URL(String(value));
+    return url.protocol === 'https:' && !url.username && !url.password && url.href.length <= 2000 ? url.href : undefined;
+  } catch { return; }
+}
+
+export class ApiPlayer {
+  private readonly base?: URL;
+  private readonly mediaKey: string;
+  private readonly secret: Buffer;
+  private readonly adultGlobal: boolean;
+  private readonly fetcher: typeof fetch;
+  private readonly now: () => number;
+  private readonly queries = new Map<string, CacheItem<ApiResult[]>>();
+  private readonly results = new Map<string, CacheItem<ApiResult>>();
+  private readonly images = new Map<string, string>();
+  private readonly tokens = new Map<string, StreamToken>();
+  private readonly consent = new Map<string, number>();
+  private readonly quota = new Map<number, { start: number; count: number }>();
+  private globalCalls: number[] = [];
+
+  constructor(options: { base?: string; key?: string; adultEnabled?: boolean; fetcher?: typeof fetch; now?: () => number } = {}) {
+    const raw = (options.base ?? process.env.VM_MEDIA_URL ?? '').trim();
+    this.base = raw ? originOf(raw) : undefined;
+    this.mediaKey = (options.key ?? process.env.VM_MEDIA_KEY ?? '').trim();
+    this.secret = randomBytes(32);
+    const flag = options.adultEnabled ?? process.env.VM_LISTEN_ADULT_ENABLED ?? '1';
+    this.adultGlobal = !['0', 'false', 'off', 'no'].includes(String(flag).trim().toLowerCase());
+    this.fetcher = options.fetcher ?? fetch;
+    this.now = options.now ?? Date.now;
+  }
+  get configured() { return !!this.base; }
+  get adultEnabled() { return this.configured && this.adultGlobal; }
+  private consentKey(user: number, session: string) { return user + ':' + session; }
+  hasConsent(user: number, session: string) {
+    const expires = this.consent.get(this.consentKey(user, session));
+    return typeof expires === 'number' && expires > this.now();
+  }
+  adultStatus(user: number, session: string) {
+    return { enabled: this.adultEnabled, consent: this.hasConsent(user, session) };
+  }
+  setAdultConsent(user: number, session: string, enabled: unknown, confirmed: unknown) {
+    if (!Number.isSafeInteger(user) || user < 1 || typeof session !== 'string' || !sessionPattern.test(session)) {
+      throw new LabError('Reopen in Telegram.');
+    }
+    if (enabled === false) {
+      this.consent.delete(this.consentKey(user, session));
+      for (const [id, token] of this.tokens) if (token.adult && token.user === user && token.session === session) this.tokens.delete(id);
+      return this.adultStatus(user, session);
+    }
+    if (enabled !== true || confirmed !== true) throw new LabError('Confirm that you are 18 or older.');
+    if (!this.adultEnabled) throw new LabError('Adult section is disabled on this server.');
+    this.consent.set(this.consentKey(user, session), this.now() + 60 * 60_000);
+    return this.adultStatus(user, session);
+  }
+  private requireAdult(user: number, session: string) {
+    if (!this.adultEnabled) throw new LabError('Adult section is disabled on this server.');
+    if (!this.hasConsent(user, session)) throw new LabError('Confirm 18+ access before viewing adult videos.');
+  }
+  private prune() {
+    const now = this.now();
+    for (const [id, item] of this.queries) if (item.expires <= now) this.queries.delete(id);
+    for (const [id, item] of this.results) if (item.expires <= now) this.results.delete(id);
+    for (const [id, token] of this.tokens) if (token.expires <= now) this.tokens.delete(id);
+    for (const [key, expires] of this.consent) if (expires <= now) this.consent.delete(key);
+    for (const [id, entry] of this.quota) if (now - entry.start >= minute) this.quota.delete(id);
+    this.globalCalls = this.globalCalls.filter(t => t > now - minute);
+  }
+  private permit(user: number) {
+    this.prune();
+    if (this.globalCalls.length >= 240) throw new LabError('Media API is busy. Try again shortly.');
+    let entry = this.quota.get(user);
+    if (!entry) {
+      if (this.quota.size >= 2048) throw new LabError('Media API is busy. Try again shortly.');
+      entry = { start: this.now(), count: 0 };
+      this.quota.set(user, entry);
+    }
+    if (++entry.count > 20) throw new LabError('Slow down and try again shortly.');
+    this.globalCalls.push(this.now());
+  }
+  private async api(path: string, body: Record<string, unknown>, timeout = 20_000) {
+    if (!this.base) throw new LabError('Media API is not configured.');
+    const res = await this.fetcher(new URL(path, this.base), {
+      method: 'POST', redirect: 'error', cache: 'no-store',
+      signal: AbortSignal.timeout(timeout),
+      headers: { 'content-type': 'application/json', accept: 'application/json', ...(this.mediaKey ? { 'x-api-key': this.mediaKey } : {}) },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const failure = await readJson(res).catch(() => null) as { detail?: unknown; error?: unknown } | null;
+      const detail = typeof failure?.detail === 'string' ? cleanText(failure.detail, 160)
+        : typeof failure?.error === 'string' ? cleanText(failure.error, 160) : '';
+      throw new LabError(res.status === 429 ? 'Media API is rate limited.' : detail || 'Media API is unavailable right now.');
+    }
+    return readJson(res);
+  }
+  private resultId(section: ApiSection, url: string) {
+    return createHmac('sha256', this.secret).update(section + '\n' + url).digest('hex').slice(0, 24);
+  }
+  private normalize(section: ApiSection, raw: unknown): ApiResult[] {
+    const items = (raw as Record<string, unknown>)?.results;
+    if (!Array.isArray(items)) throw new Error('Invalid metadata');
+    const out: ApiResult[] = [], seen = new Set<string>();
+    for (const item of items.slice(0, 24)) {
+      if (!item || typeof item !== 'object') continue;
+      const row = item as Record<string, unknown>;
+      let url: string, title: string, channel = '', site = '', ytId: string | undefined;
+      if (section === 'youtube') {
+        const vid = typeof row.id === 'string' ? row.id : '';
+        if (!videoId.test(vid) || row.available === false || row.is_live === true) continue;
+        ytId = vid;
+        url = 'https://www.youtube.com/watch?v=' + vid;
+        title = cleanText(row.title, 160);
+        channel = cleanText(row.channel ?? row.uploader, 100);
+        site = 'YouTube';
+      } else {
+        const rawUrl = typeof row.url === 'string' ? row.url : '';
+        try {
+          const parsed = new URL(rawUrl);
+          if (parsed.protocol !== 'https:' || parsed.username || parsed.password || !adultHosts.has(parsed.hostname)) continue;
+          url = parsed.href;
+        } catch { continue; }
+        title = cleanText(row.title, 120) || 'Video';
+        site = cleanText(row.site, 40) || 'Video';
+        channel = site;
+      }
+      if (!title || seen.has(url)) continue;
+      seen.add(url);
+      const key = this.resultId(section, url);
+      const thumb = httpsImage(row.thumbnail);
+      const seconds = secondsOf(row.duration);
+      if (thumb) this.images.set(key, thumb);
+      out.push({
+        id: key, title, channel, site, url, section,
+        ...(seconds ? { seconds } : {}),
+        ...(ytId ? { videoId: ytId } : {}),
+        ...(thumb ? { thumbnail: '/api/stream/thumb/' + key } : {}),
+        modes: section === 'adult' ? ['video'] : ['audio', 'video'],
+      });
+      if (out.length >= 12) break;
+    }
+    return out;
+  }
+  async search(user: number, session: string, section: unknown, value: unknown) {
+    if (!Number.isSafeInteger(user) || user < 1) throw new LabError('Invalid user.');
+    if (section !== 'youtube' && section !== 'adult') throw new LabError('Unknown section.');
+    if (section === 'adult') {
+      if (!this.adultEnabled) return { query: '', section, status: 'disabled', results: [] as ApiResult[] };
+      if (!this.hasConsent(user, session)) return { query: '', section, status: 'confirm_required', results: [] as ApiResult[] };
+    }
+    if (!this.configured) return { query: '', section, status: 'disabled', results: [] as ApiResult[] };
+    const query = queryText(value);
+    this.permit(user);
+    const cacheKey = section + '\n' + query.toLocaleLowerCase('en');
+    const hit = this.queries.get(cacheKey);
+    if (hit && hit.expires > this.now()) return { query, section, status: 'ok', results: hit.value };
+    try {
+      const raw = await this.api(section === 'adult' ? '/v1/xsearch' : '/v1/search', { q: query, limit: 12 }, section === 'adult' ? 35_000 : 20_000);
+      const results = this.normalize(section, raw);
+      for (const item of results) this.results.set(item.id, { value: item, expires: this.now() + resultTtl });
+      this.queries.set(cacheKey, { value: results, expires: this.now() + 5 * minute });
+      return { query, section, status: 'ok', results };
+    } catch (error) {
+      return { query, section, status: 'unavailable', results: [], error: error instanceof Error ? error.message : 'Unavailable' };
+    }
+  }
+  private getResult(id: unknown) {
+    if (typeof id !== 'string' || !/^[a-f0-9]{24}$/.test(id)) return;
+    const item = this.results.get(id);
+    return item && item.expires > this.now() ? item.value : undefined;
+  }
+  async link(user: number, session: string, id: unknown, requested: unknown, rawHeight: unknown) {
+    if (!Number.isSafeInteger(user) || user < 1) throw new LabError('Invalid user.');
+    if (requested !== 'audio' && requested !== 'video') throw new LabError('Choose audio or video.');
+    const item = this.getResult(id);
+    if (!item) throw new LabError('Search again and choose a result.');
+    let mode: ApiMode = requested;
+    if (item.section === 'adult') {
+      this.requireAdult(user, session);
+      if (mode !== 'video') throw new LabError('Adult videos are video-only with audio.');
+    }
+    const height = typeof rawHeight === 'number' && heights.has(rawHeight) ? rawHeight : undefined;
+    const payload: Record<string, unknown> = { url: item.url, type: mode };
+    if (mode === 'video' && height) payload.height = height;
+    const raw = await this.api('/v1/link', payload, 45_000) as Record<string, unknown>;
+    const stream = typeof raw.stream_url === 'string' ? raw.stream_url : '';
+    let upstream: URL;
+    try { upstream = new URL(stream); } catch { throw new LabError('Stream unavailable.'); }
+    if (!this.base || upstream.origin !== this.base.origin) throw new LabError('Stream origin is not allowed.');
+    this.prune();
+    if (this.tokens.size >= 512) {
+      const oldest = this.tokens.keys().next().value;
+      if (oldest !== undefined) this.tokens.delete(oldest);
+    }
+    const token = randomBytes(16).toString('hex');
+    this.tokens.set(token, { url: upstream.href, user, session, adult: item.section === 'adult', mode, expires: this.now() + tokenTtl });
+    return {
+      id: item.id, title: cleanText(raw.title, 160) || item.title, mode,
+      stream: '/api/stream/t/' + token, seconds: secondsOf(raw.duration) ?? item.seconds,
+      quality: cleanText(raw.quality, 20), thumbnail: item.thumbnail, section: item.section,
+    };
+  }
+  private tokenFor(raw: unknown, session: unknown, active: (user: number, session: string) => boolean) {
+    if (typeof raw !== 'string' || !streamPattern.test(raw) || typeof session !== 'string' || !sessionPattern.test(session)) return;
+    const token = this.tokens.get(raw);
+    if (!token || token.expires <= this.now() || token.session !== session || !active(token.user, session)) return;
+    return token;
+  }
+  async stream(req: IncomingMessage, res: ServerResponse, raw: unknown, session: unknown, active: (user: number, session: string) => boolean) {
+    const token = this.tokenFor(raw, session, active);
+    if (!token) { res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify({ error: 'Playback session expired. Tap play again.' })); return; }
+    if (token.adult && !this.hasConsent(token.user, token.session)) {
+      res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ error: '18+ access is required.' })); return;
+    }
+    const range = typeof req.headers.range === 'string' && /^bytes=\d*-\d*$/.test(req.headers.range) ? req.headers.range : undefined;
+    const controller = new AbortController();
+    res.on('close', () => controller.abort());
+    const timer = setTimeout(() => controller.abort(), 60_000);
+    try {
+      const upstream = await this.fetcher(token.url, {
+        method: req.method === 'HEAD' ? 'HEAD' : 'GET', redirect: 'error', cache: 'no-store',
+        signal: controller.signal,
+        headers: { ...(this.mediaKey ? { 'x-api-key': this.mediaKey } : {}), ...(range ? { Range: range } : {}) },
+      });
+      clearTimeout(timer);
+      if (!upstream.ok || (req.method !== 'HEAD' && !upstream.body)) {
+        await upstream.body?.cancel().catch(() => {});
+        res.writeHead(upstream.status === 416 ? 416 : 502, { 'Cache-Control': 'private, no-store' });
+        res.end(); return;
+      }
+      const type = upstream.headers.get('content-type') ?? (token.mode === 'video' ? 'video/mp4' : 'audio/mpeg');
+      const headers: Record<string, string> = {
+        'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-store',
+      };
+      const length = upstream.headers.get('content-length');
+      if (length) headers['Content-Length'] = length;
+      const rangeValue = upstream.headers.get('content-range');
+      if (rangeValue) headers['Content-Range'] = rangeValue;
+      res.writeHead(upstream.status, headers);
+      if (req.method === 'HEAD' || !upstream.body) { await upstream.body?.cancel().catch(() => {}); res.end(); return; }
+      await pipeline(Readable.fromWeb(upstream.body as never), res).catch(() => {});
+    } catch {
+      clearTimeout(timer);
+      clearTimeout(timer);
+      if (!res.headersSent) { res.writeHead(502, { 'Cache-Control': 'private, no-store' }); res.end(); }
+      else res.destroy();
+    }
+  }
+  async thumb(res: ServerResponse, id: unknown) {
+    const item = this.getResult(id);
+    let url: URL;
+    try {
+      const image = item && this.images.get(item.id);
+      if (!image) throw new Error('No image');
+      url = new URL(image);
+    } catch {
+      res.writeHead(404, { 'Cache-Control': 'no-store' }); res.end(); return;
+    }
+    try {
+      const upstream = await this.fetcher(url, { method: 'GET', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(6000) });
+      const type = upstream.headers.get('content-type') ?? '';
+      if (!upstream.ok || !upstream.body || !/^image\/(?:jpeg|png|webp|gif)$/.test(type)) {
+        await upstream.body?.cancel().catch(() => {});
+        res.writeHead(404, { 'Cache-Control': 'no-store' }); res.end(); return;
+      }
+      const length = Number(upstream.headers.get('content-length') ?? 0);
+      if (length > 512 * 1024) { await upstream.body.cancel().catch(() => {}); res.writeHead(404); res.end(); return; }
+      res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'private, max-age=1800' });
+      await pipeline(Readable.fromWeb(upstream.body as never), res).catch(() => {});
+    } catch { if (!res.headersSent) { res.writeHead(404); res.end(); } }
+  }
+  async lyrics(user: number, session: string, title: unknown, artist: unknown, duration: unknown) {
+    if (!Number.isSafeInteger(user) || user < 1) throw new LabError('Invalid user.');
+    if (!this.configured) throw new LabError('Lyrics are unavailable.');
+    this.permit(user);
+    const cleanTitle = cleanText(title, 160);
+    if (!cleanTitle) throw new LabError('Enter a song title.');
+    const body: Record<string, unknown> = { title: cleanTitle };
+    const cleanArtist = cleanText(artist, 100);
+    if (cleanArtist) body.artist = cleanArtist;
+    if (typeof duration === 'number' && Number.isFinite(duration) && duration > 0 && duration <= 86400) body.duration = Math.floor(duration);
+    return this.api('/v1/lyrics', body, 25_000);
+  }
+  close() { this.queries.clear(); this.results.clear(); this.images.clear(); this.tokens.clear(); this.consent.clear(); this.quota.clear(); }
+}
