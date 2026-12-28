@@ -262,7 +262,7 @@ export function makeRoomServer(options:ServerOptions) {
     let bucket=rate.get(auth.user);
     if(!bucket&&rate.size>=4096){json(res,429,{error:'Too many clients'});return;}
     if(!bucket||time-bucket.start>=60_000){bucket={start:time,count:0};rate.set(auth.user,bucket);}
-    if(++bucket.count>180){json(res,429,{error:'Slow down'});return;}
+    if(++bucket.count>180){res.setHeader('Retry-After','60');json(res,429,{error:'Slow down'});return;}
     if(path.startsWith('/api/private-player/')){
       if(!privateSources.available||!privatePlayer||!player){json(res,404,{error:'Not found'});return;}
       const main=req.headers['x-vynox-session'];
@@ -280,7 +280,7 @@ export function makeRoomServer(options:ServerOptions) {
             json(res,200,{enabled:true});return;
           }
           if(data.enabled===false){privateSources.optOut(auth.user,main);privatePlayer.revoke(auth.user);
-            res.setHeader('Set-Cookie','vynox_private_music=; Path=/api/private-player/media; Max-Age=0; Secure; HttpOnly; SameSite=Strict');
+            res.setHeader('Set-Cookie','vynox_private_music=; Path=/api/private-player/media; Max-Age=0; HttpOnly; SameSite=Strict'+secureCookie);
             json(res,200,{enabled:false});return;}
           throw new LabError('Invalid preference.');
         }catch(e){json(res,e instanceof LabError?400:500,{error:e instanceof LabError?e.message:'Unable to change preference.'});return;}

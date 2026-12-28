@@ -115,7 +115,7 @@ export class PlayerApi{
     case '/favorite':if(!this.library.favorite(user,data.id,data.on))throw new LabError('Track not found.');break;
     case '/delete':if(!this.library.delete(user,data.id))throw new LabError('Track not found.');break;
     case '/playlist':this.library.playlist(user,data);break;
-    case '/heard':if(!this.library.heard(user,data.id))throw new LabError('Track not found.');break;
+    case '/heard':if(!this.library.remember(user,data.track??data.id))throw new LabError('Track not found.');break;
     case '/history':this.library.clearRecent(user,data.id);break;
     default:playerJson(res,404,{error:'Not found.'});return;
    }

@@ -58,6 +58,12 @@ test('read-only library media range, queue, playlist/favorite/history ownership,
   u=await(await post('/api/player/playlist',10,sid,{action:'add',id:list,track:id})).json();assert.deepEqual(u.playlists[0].tracks,[id]);
   u=await(await post('/api/player/playlist',10,sid,{action:'rename',id:list,name:'Renamed'})).json();assert.equal(u.playlists[0].name,'Renamed');
   assert.equal((await post('/api/player/heard',10,sid,{id})).status,200);
+  const remote={id:'ext:'+'a'.repeat(24),title:'API song',artist:'API artist',kind:'audio',audio:true,
+   thumb:'/api/stream/thumb/'+'a'.repeat(24),seconds:42,section:'youtube',resultId:'a'.repeat(24),url:'https://example.invalid/watch',modes:['audio']};
+  assert.equal((await post('/api/player/heard',10,sid,{track:remote})).status,200);
+  assert.equal((await(await get('/api/player/library',10,sid)).json()).history.some(t=>t.id===remote.id),true);
+  assert.equal((await post('/api/player/history',10,sid,{id:remote.id})).status,200);
+  assert.equal((await(await get('/api/player/library',10,sid)).json()).history.some(t=>t.id===remote.id),false);
   let state=await(await post('/api/player/state',10,sid,{queue:[id,'foreign'],current:id,position:999,volume:.4,repeat:'all',shuffle:true,theme:'light'})).json();
    assert.deepEqual(state.player.queue,[id]);assert.equal(state.player.position,track.seconds);assert.equal(state.player.theme,'light');
   const r=await(await post('/api/room/create',10,sid,{id,rights:true})).json();assert.ok(r.token);
@@ -84,6 +90,29 @@ test('read-only library media range, queue, playlist/favorite/history ownership,
   assert.deepEqual(reopened.recent(10),[id]);assert.equal(reopened.state(10).repeat,'all');assert.equal(reopened.list(11).length,0);
   assert.equal(reopened.delete(11,id),false);assert.equal(reopened.delete(10,id),true);assert.deepEqual(reopened.playlists(10)[0].tracks,[]);assert.equal(reopened.list(10).length,0);reopened.close();
  }finally{
-  server.closeAllConnections();if(server.listening)await new Promise(resolve=>server.close(resolve));await jobs.close().catch(()=>{});await rm(dir,{recursive:true,force:true});
- }
+   server.closeAllConnections();if(server.listening)await new Promise(resolve=>server.close(resolve));await jobs.close().catch(()=>{});await rm(dir,{recursive:true,force:true});
+  }
+ });
+
+test('external API playback history persists per user with sanitized metadata and independent clearance',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'vynox-history-test-')),db=join(dir,'library.db'),media=join(dir,'media');
+ const id='ext:'+'b'.repeat(24),resultId='b'.repeat(24);
+ try{
+  const library=new PlayerLibrary(media,db);
+  assert.equal(library.remember(10,{id,title:'Remote song',artist:'Artist',kind:'video',thumb:'javascript:alert(1)',
+   seconds:999999,section:'adult',resultId,url:'http://evil.invalid',modes:['audio','video','owner']}),true);
+  assert.equal(library.remember(11,{id:'not-remote',title:'Rejected'}),false);
+  const history=library.history(10);
+  assert.equal(history.length,1);assert.equal(history[0].id,id);assert.equal(history[0].title,'Remote song');
+  assert.equal(history[0].thumb,'');assert.equal(history[0].seconds,86400);assert.equal(history[0].section,'adult');
+  assert.equal(history[0].url,'');assert.deepEqual(history[0].modes,['audio','video']);
+  assert.equal(library.dashboard(10).history.length,1);
+  assert.deepEqual(library.history(11),[]);
+  library.close();
+  const reopened=new PlayerLibrary(media,db);
+  assert.equal(reopened.history(10)[0].id,id);
+  reopened.clearRecent(10,id);assert.deepEqual(reopened.history(10),[]);
+  assert.equal(reopened.history(11).length,0);
+  reopened.close();
+ }finally{await rm(dir,{recursive:true,force:true})}
 });

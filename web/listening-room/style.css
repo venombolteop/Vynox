@@ -423,8 +423,20 @@ button.discovery-result:hover,button.discovery-result:focus-visible {
 .full-player .field select{width:auto}
 .full-player .chips{justify-content:center;align-items:center}
 .lyrics-list{max-height:300px;overflow:auto;display:grid;gap:9px;padding:8px;text-align:left}
-.lyric-line{margin:0;color:var(--muted);font-size:14px;transition:color .2s,transform .2s}
-.lyric-line.active{color:var(--accent);transform:translateX(4px);font-weight:700}
+.lyric-line{margin:0;padding:6px 10px;border:0;border-radius:10px;background:transparent;color:var(--muted);font-size:14px;text-align:left;transition:color .2s,transform .2s,background .2s}
+.lyric-line:hover{background:#8fe9ff14;color:var(--text)}
+.lyric-line.near{color:var(--text);opacity:.78}
+.lyric-line.active{background:#71e5f522;color:var(--accent);transform:translateX(4px);font-weight:700}
+.lyric-line.plain{cursor:default}
+.status-pill.busy{border-color:#ffd47966;color:#ffd479}
+.status-pill.busy .dot{background:#ffd479;animation:pulse .7s infinite alternate}
+.dock-mute{width:34px;height:34px;padding:0;border-radius:10px;border-color:#8fe9ff2b;background:#1c2a4066;color:var(--text)}
+.recent-searches{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin-bottom:6px}
+.recent-searches .eyebrow{margin-right:4px}
+.loading-state{display:grid;gap:11px;padding:16px}
+.skeleton-row{height:14px;border-radius:99px;background:linear-gradient(90deg,#8fe9ff18,#8fe9ff33,#8fe9ff18);background-size:220% 100%;animation:skeleton 1.2s linear infinite}
+.skeleton-row:nth-child(2){width:82%}.skeleton-row:nth-child(3){width:58%}
+@keyframes skeleton{to{background-position:-220% 0}}
 @media(max-width:760px){.api-result{grid-template-columns:48px minmax(0,1fr)}.api-result>.discovery-thumb{width:48px;height:48px}}
 
 :root{--glass:linear-gradient(155deg,#162238cc,#101828e8);--glow:0 0 0 1px #8fe9ff24,0 18px 48px #01051066;--grad:linear-gradient(125deg,#baf8ff 0%,#72dcff 45%,#8d9dff 100%)}
@@ -496,4 +508,4 @@ html[data-theme="light"] .secondary,html[data-theme="light"] .chip{background:#f
 .dock-art.playing{box-shadow:0 0 0 2px #71e5f566,0 0 22px #71e5f555;animation:dockPulse 2.2s ease-in-out infinite alternate}
 @keyframes dockPulse{to{box-shadow:0 0 0 3px #a68bff88,0 0 30px #a68bff66}}
 @media(max-width:760px){.vinyl-wrap{width:min(78%,220px)}.vinyl-arm{right:-7px;width:7px}}
-@media(prefers-reduced-motion:reduce){.orb,.hero-visual:before,.hero-visual:after,.profile-ring,.profile-avatar,.profile-eq span,.profile-trigger,.status-pill .dot,.vinyl-wrap .art,.dock-art.playing{animation:none!important}}
+@media(prefers-reduced-motion:reduce){.orb,.hero-visual:before,.hero-visual:after,.profile-ring,.profile-avatar,.profile-eq span,.profile-trigger,.status-pill .dot,.vinyl-wrap .art,.dock-art.playing,.skeleton-row{animation:none!important}}

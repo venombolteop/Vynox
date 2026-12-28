@@ -32,6 +32,9 @@ export class PlayerLibrary {
         track TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,ord INTEGER NOT NULL,PRIMARY KEY(list,track)) STRICT;
       CREATE TABLE IF NOT EXISTS recent(user INTEGER NOT NULL,track TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
         played INTEGER NOT NULL,PRIMARY KEY(user,track)) STRICT;
+      CREATE TABLE IF NOT EXISTS play_history(user INTEGER NOT NULL,id TEXT NOT NULL,title TEXT NOT NULL,artist TEXT NOT NULL,
+        kind TEXT NOT NULL,thumb TEXT NOT NULL,seconds INTEGER NOT NULL,section TEXT NOT NULL,result_id TEXT NOT NULL,
+        url TEXT NOT NULL,modes TEXT NOT NULL,played INTEGER NOT NULL,PRIMARY KEY(user,id)) STRICT;
       CREATE TABLE IF NOT EXISTS player(user INTEGER PRIMARY KEY,data TEXT NOT NULL) STRICT;`);
     // Migrate pre-video libraries without removing saved media or player preferences.
     const columns=new Set(this.db.prepare('PRAGMA table_info(tracks)').all().map(r=>String(r.name)));
@@ -102,8 +105,41 @@ export class PlayerLibrary {
     this.db.prepare('INSERT INTO recent VALUES(?,?,?) ON CONFLICT(user,track) DO UPDATE SET played=excluded.played').run(user,id as string,this.now());
     this.db.prepare('DELETE FROM recent WHERE user=? AND track NOT IN (SELECT track FROM recent WHERE user=? ORDER BY played DESC,track LIMIT 50)').run(user,user);return true;
   }
-  clearRecent(user:number,id?:unknown){if(id===undefined)this.db.prepare('DELETE FROM recent WHERE user=?').run(user);
-    else if(validTrackId(id))this.db.prepare('DELETE FROM recent WHERE user=? AND track=?').run(user,id);}
+  remember(user:number,value:unknown){
+    const raw=value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:undefined;
+    const id=raw?raw.id:value;
+    if(this.get(user,id))return this.heard(user,id);
+    if(!raw||typeof id!=='string'||!/^ext:[a-f0-9]{24}$/.test(id))return false;
+    const resultId=id.slice(4),title=text(raw.title,160);if(!title)return false;
+    const kind=raw.kind==='video'?'video':'audio';
+    const thumb=typeof raw.thumb==='string'&&raw.thumb.startsWith('/api/stream/thumb/'+resultId)?raw.thumb.slice(0,120):'';
+    const seconds=typeof raw.seconds==='number'&&Number.isFinite(raw.seconds)?Math.min(86400,Math.max(0,Math.floor(raw.seconds))):0;
+    const section=raw.section==='adult'?'adult':raw.section==='youtube'?'youtube':'';
+    const url=typeof raw.url==='string'&&raw.url.startsWith('https://')&&raw.url.length<=1024?raw.url:'';
+    const modes=Array.isArray(raw.modes)?raw.modes.filter(m=>m==='audio'||m==='video').join(','):'';
+    this.db.prepare(`INSERT INTO play_history(user,id,title,artist,kind,thumb,seconds,section,result_id,url,modes,played) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(user,id) DO UPDATE SET title=excluded.title,artist=excluded.artist,kind=excluded.kind,thumb=excluded.thumb,
+      seconds=excluded.seconds,section=excluded.section,result_id=excluded.result_id,url=excluded.url,modes=excluded.modes,played=excluded.played`)
+      .run(user,id,title,text(raw.artist,100),kind,thumb,seconds,section,resultId,url,modes,this.now());
+    this.db.prepare('DELETE FROM play_history WHERE user=? AND id NOT IN (SELECT id FROM play_history WHERE user=? ORDER BY played DESC,id LIMIT 50)').run(user,user);
+    return true;
+  }
+  history(user:number){
+    const local=this.db.prepare('SELECT track,played FROM recent WHERE user=?').all(user).map(r=>({id:String(r.track),played:Number(r.played),local:true}));
+    const external=this.db.prepare('SELECT * FROM play_history WHERE user=?').all(user).map(r=>({
+      id:String(r.id),title:String(r.title),artist:String(r.artist),kind:r.kind==='video'?'video':'audio',audio:true,
+      thumb:String(r.thumb),seconds:Number(r.seconds),section:String(r.section),resultId:String(r.result_id),
+      url:String(r.url),modes:String(r.modes).split(',').filter(Boolean),played:Number(r.played),local:false,
+    }));
+    return [...local,...external].sort((a,b)=>b.played-a.played||String(a.id).localeCompare(String(b.id))).slice(0,50)
+      .map(item=>{const {played:_played,local:_local,...entry}=item;return entry});
+  }
+  clearRecent(user:number,id?:unknown){
+    if(id===undefined){this.db.prepare('DELETE FROM recent WHERE user=?').run(user);this.db.prepare('DELETE FROM play_history WHERE user=?').run(user);}
+    else{const key=typeof id==='string'?id:'';
+      if(validTrackId(key))this.db.prepare('DELETE FROM recent WHERE user=? AND track=?').run(user,key);
+      if(/^ext:[a-f0-9]{24}$/.test(key))this.db.prepare('DELETE FROM play_history WHERE user=? AND id=?').run(user,key);}
+  }
   playlists(user:number){
     return this.db.prepare('SELECT id,name FROM playlists WHERE user=? ORDER BY added DESC,id').all(user).map(row=>({
       id:String(row.id),name:String(row.name),tracks:this.db.prepare('SELECT track FROM items WHERE list=? ORDER BY ord,track').all(String(row.id)).map(x=>String(x.track)),
@@ -148,7 +184,7 @@ export class PlayerLibrary {
     try{return row?this.clean(user,JSON.parse(String(row.data))):initialPlayer();}catch{return initialPlayer();}
   }
   save(user:number,data:Record<string,unknown>|PlayerState){const cleaned=this.clean(user,data);this.db.prepare('INSERT INTO player VALUES(?,?) ON CONFLICT(user) DO UPDATE SET data=excluded.data').run(user,JSON.stringify(cleaned));return cleaned;}
-  dashboard(user:number){return {tracks:this.list(user),playlists:this.playlists(user),recent:this.recent(user),player:this.state(user),
+  dashboard(user:number){return {tracks:this.list(user),playlists:this.playlists(user),recent:this.recent(user),history:this.history(user),player:this.state(user),
     maxTracks:100,maxBytes:USER_LIMIT};}
   close(){this.db.close();}
 }

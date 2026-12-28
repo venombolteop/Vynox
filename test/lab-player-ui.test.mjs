@@ -109,7 +109,8 @@ function createApp(initData='',options={}){
     static revokeObjectURL(url){revoked.push(url)}
   }
   let state={current:null,queue:[],position:0,volume:.85,repeat:'off',shuffle:false,speed:1,autoplay:false,theme:'dark',mode:'audio'};
-  const snapshot=()=>({session:'fixture-session',tracks:syntheticTracks,playlists:[],recent:[],player:state});
+  let recentLocal=[...(options.recent||[])],playedHistory=[...(options.history||[])];
+  const snapshot=()=>({session:'fixture-session',tracks:syntheticTracks,playlists:[],recent:recentLocal,history:playedHistory,player:state});
   const response=(data,status=200)=>({ok:status>=200&&status<300,status,json:async()=>structuredClone(data)});
   const fetch=async(path,opts)=>{
     // Prevent unforeseen API requests from touching any real network.
@@ -129,7 +130,15 @@ function createApp(initData='',options={}){
     if(!verified)return response({error:'No session'},401);
     if(parsed.pathname==='/api/player/bootstrap')return response(snapshot());
     assert.equal(opts.headers['x-vynox-session'],'fixture-session');
-    if(parsed.pathname==='/api/room/list')return response({own:null,shareBase:null});
+    if(parsed.pathname==='/api/room/list')return response({own:null,shareBase:null,launch:options.roomLaunch||null});
+    if(parsed.pathname==='/api/state'){
+     if(options.roomStateCalls){
+      const calls=options.roomStateCalls.shift();
+      if(!calls)return response({error:'Room not found'},404);
+      return response(calls);
+     }
+     return response(options.roomState||{error:'Room not found'},404);
+    }
     if(parsed.pathname==='/api/player/search')return response({local:[],youtube:{source:'youtube-data-api',status:'ok',results:externalResults},links:[]});
     if(parsed.pathname==='/api/player/adult/access'){
       if(opts.method==='GET')return response({enabled:adultEnabled,consent:adultConsent});
@@ -147,7 +156,7 @@ function createApp(initData='',options={}){
       if(item.section==='adult'&&body.mode!=='video')return response({error:'Adult videos are video-only with audio.'},400);
       return response({id:item.id,title:item.title,mode:body.mode,stream:'/api/stream/t/'+(body.mode==='video'?'b'.repeat(32):'a'.repeat(32)),seconds:item.seconds,quality:body.mode==='video'?'360p':undefined,section:item.section});
     }
-    if(parsed.pathname==='/api/player/api-lyrics')return response({lines:[{time:0,text:'Line one'},{time:10,text:'Line two'}]});
+    if(parsed.pathname==='/api/player/api-lyrics')return response(options.lyrics??{lines:[{time:0,text:'Line one'},{time:10,text:'Line two'}]});
     if(parsed.pathname.startsWith('/api/player/games')){
       const board={alias:null,enabled:false,scores:['pattern','math','trivia','rhythm','scramble'].map(game=>({game,best:0,played:0})),
         leaderboard:{pattern:[],math:[],trivia:[],rhythm:[],scramble:[]}};
@@ -159,7 +168,15 @@ function createApp(initData='',options={}){
       }
       if(parsed.pathname==='/api/player/games/finish')return response({correct:true,score:120,...board});
     }
-    if(parsed.pathname==='/api/player/heard'||parsed.pathname==='/api/player/library')return response(snapshot());
+    if(parsed.pathname==='/api/player/heard'){
+     if(body?.track?.id){
+      const entry=body.track;playedHistory=[entry,...playedHistory.filter(x=>x.id!==entry.id)].slice(0,50);
+     }else if(body?.id){recentLocal=[body.id,...recentLocal.filter(x=>x!==body.id)].slice(0,50);
+      playedHistory=[{id:body.id,played:Date.now()},...playedHistory.filter(x=>x.id!==body.id)].slice(0,50);}
+     return response(snapshot());
+    }
+    if(parsed.pathname==='/api/player/history'){playedHistory=playedHistory.filter(x=>x.id!==body?.id);recentLocal=recentLocal.filter(x=>x!==body?.id);return response(snapshot());}
+    if(parsed.pathname==='/api/player/library')return response(snapshot());
     if(parsed.pathname==='/api/player/state'){state=body;return response({player:state})}
     if(parsed.pathname.startsWith('/api/private-player/')){
       if(options.privateFeature===false)return response({error:'Not found'},404);
@@ -198,7 +215,7 @@ function createApp(initData='',options={}){
   const choice=label=>id('modalBody').querySelectorAll('.media-choice-option').find(b=>b.querySelector('strong')?.textContent===label);
   const navigate=async page=>{doc.root.querySelector('[data-page="'+page+'"]').click();await turn()};
   const click=async node=>{assert.ok(node,'Expected a rendered button');node.click();await turn()};
-  return {doc,id,byLabel,named,choice,navigate,click,requests,opened,advance,blobs,revoked,get ready(){return ready},get state(){return state}};
+  return {doc,id,byLabel,named,choice,navigate,click,requests,opened,advance,blobs,revoked,intervals,get ready(){return ready},get state(){return state}};
 }
 
 test('actual Mini App script denies absent and forged initData, accepts synthetically signed direct launch',async()=>{
@@ -219,21 +236,23 @@ test('API search plays YouTube audio and video through same-origin signed stream
   assert.ok(app.requests.some(r=>r.path==='/api/player/api-search?section=youtube&q=synthetic'));
   assert.ok(app.doc.root.querySelector('.api-result'));
   await app.click(app.named('Audio',app.doc.root.querySelector('.api-result-actions')));
-  assert.equal(app.requests.at(-1).path,'/api/player/api-link');
-  assert.deepEqual(app.requests.at(-1).body,{id:'api-aaa111',mode:'audio'});
+  const firstLink=app.requests.filter(r=>r.path==='/api/player/api-link').at(-1);
+  assert.equal(firstLink.path,'/api/player/api-link');
+  assert.deepEqual(firstLink.body,{id:'api-aaa111',mode:'audio'});
+  assert.equal(app.requests.filter(r=>r.path==='/api/player/heard').at(-1).body.track.id,'ext:api-aaa111');
   assert.equal(app.id('audio').src,'/api/stream/t/'+'a'.repeat(32));
   assert.equal(app.id('audio').paused,false);
   assert.equal(app.doc.root.querySelector('iframe'),null);
   assert.equal(app.id('nowTitle').textContent,'API Track One');
   const videoAction=[...app.doc.root.querySelector('.api-result-actions').querySelectorAll('button')].find(b=>b.textContent==='Video');
   await app.click(videoAction);
-  assert.deepEqual(app.requests.at(-1).body,{id:'api-aaa111',mode:'video'});
+  assert.deepEqual(app.requests.filter(r=>r.path==='/api/player/api-link').at(-1).body,{id:'api-aaa111',mode:'video'});
   assert.equal(app.id('personalVideo').src,'/api/stream/t/'+'b'.repeat(32));
   assert.equal(app.id('personalVideo').parentNode.className,'video-host');
   assert.equal(app.id('personalVideo').paused,false);
   assert.match(app.id('modalBody').textContent,/VIDEO QUALITY/);
   await app.click(app.named('360p',app.id('modalBody')));
-  assert.deepEqual(app.requests.at(-1).body,{id:'api-aaa111',mode:'video',height:360});
+  assert.deepEqual(app.requests.filter(r=>r.path==='/api/player/api-link').at(-1).body,{id:'api-aaa111',mode:'video',height:360});
   assert.ok(app.requests.every(r=>r.path.startsWith('/api/')));
 });
 
@@ -254,7 +273,8 @@ test('18+ section requires explicit confirmation, searches adult API and plays v
   const result=app.id('view').querySelector('.api-result');
   assert.equal([...result.querySelectorAll('button')].some(b=>b.textContent==='Audio'),false);
   await app.click(app.named('Watch',result));
-  assert.deepEqual(app.requests.at(-1).body,{id:'ad-ccc333',mode:'video'});
+  assert.deepEqual(app.requests.filter(r=>r.path==='/api/player/api-link').at(-1).body,{id:'ad-ccc333',mode:'video'});
+  assert.equal(app.requests.filter(r=>r.path==='/api/player/heard').at(-1).body.track.section,'adult');
   assert.equal(app.id('personalVideo').src,'/api/stream/t/'+'b'.repeat(32));
   assert.equal(app.id('personalVideo').paused,false);
   assert.equal(app.id('audio').paused,true);
@@ -435,7 +455,98 @@ test('upload and import controls are removed; animated profile and spinning viny
  await app.click(app.id('closeModal'));
  await app.navigate('library');
  await app.click(app.byLabel('Play Fixture Noise'));await app.click(app.choice('Audio'));
- await app.click(app.id('expandPlayer'));
- const vinyl=app.id('modalBody').querySelector('.vinyl-wrap');
- assert.ok(vinyl);assert.ok(vinyl.querySelector('.art'));assert.ok(vinyl.querySelector('.vinyl-arm'));
+  await app.click(app.id('expandPlayer'));
+  const vinyl=app.id('modalBody').querySelector('.vinyl-wrap');
+  assert.ok(vinyl);assert.ok(vinyl.querySelector('.art'));assert.ok(vinyl.querySelector('.vinyl-arm'));
+});
+
+const externalHistoryEntry={
+  id:'ext:api-aaa111',title:'API Track One',artist:'Fixture Channel',kind:'audio',audio:true,
+  thumb:'/api/stream/thumb/api-aaa111',seconds:120,section:'youtube',resultId:'api-aaa111',
+  url:'https://www.youtube.com/watch?v=TESTabc1234',modes:['audio','video'],
+};
+
+test('external API tracks appear in history, replay from saved metadata and can be removed',async()=>{
+  const app=createApp(signed(),{history:[externalHistoryEntry]});await turn();
+  assert.match(app.id('view').textContent,/API Track One/);
+  await app.click(app.byLabel('Play API Track One'));
+  await app.advance(20);
+  assert.equal(app.requests.filter(r=>r.path==='/api/player/api-link').at(-1).body.id,'api-aaa111');
+  assert.equal(app.id('audio').src,'/api/stream/t/'+'a'.repeat(32));
+  assert.equal(app.id('audio').paused,false);
+  await app.navigate('library');
+  const recentTab=app.named('Recent',app.id('view'));
+  assert.ok(recentTab);
+  await app.click(recentTab);
+  assert.match(app.id('view').textContent,/API Track One/);
+  const more=app.byLabel('Track actions');assert.ok(more);
+  await app.click(more);
+  await app.click(app.named('Remove from history',app.id('modalBody')));
+  assert.deepEqual(app.requests.filter(r=>r.path==='/api/player/history').at(-1).body,{id:'ext:api-aaa111'});
+  assert.doesNotMatch(app.id('view').textContent,/API Track One/);
+});
+
+test('timed lyrics parse LRC offsets, follow playback position, seek on tap and cache',async()=>{
+  const app=createApp(signed(),{lyrics:{offset:500,lyrics:'[00:00.00]First line\n[00:10.00]Second line\n[00:20.00]Third line'}});
+  await turn();await app.navigate('library');
+  await app.click(app.byLabel('Play Fixture Noise'));await app.click(app.choice('Audio'));
+  await app.click(app.id('expandPlayer'));
+  await app.click(app.named('Lyrics',app.id('modalBody')));
+  const lines=()=>app.id('modalBody').querySelectorAll('.lyric-line');
+  assert.equal(lines().length,3);
+  assert.equal(lines()[0].textContent,'First line');assert.equal(lines()[0].dataset.at,'0.5');
+  assert.equal(lines()[1].dataset.at,'10.5');
+  assert.equal(lines()[0].classList.contains('active'),true,JSON.stringify(lines().map(n=>[n.className,n.dataset.at])));
+  await app.click(lines()[2]);
+  assert.equal(app.id('audio').currentTime,20.5);
+  const lyricTick=[...app.intervals.entries()].find(([,v])=>v.fn.name==='sync');assert.ok(lyricTick);
+  await lyricTick[1].fn();
+  assert.equal(lines()[2].classList.contains('active'),true);
+  assert.equal(lines()[1].classList.contains('near'),true);
+  const count=app.requests.filter(r=>r.path.startsWith('/api/player/api-lyrics')).length;
+  await app.click(app.id('closeModal'));
+  await app.click(app.id('expandPlayer'));
+  await app.click(app.named('Lyrics',app.id('modalBody')));
+  assert.equal(app.requests.filter(r=>r.path.startsWith('/api/player/api-lyrics')).length,count);
+});
+
+test('mute toggle, buffering status, speed options and search history work in the Mini App',async()=>{
+  const app=createApp(signed());await turn();
+  const mute=app.byLabel('Mute');assert.ok(mute);
+  assert.equal(app.state.volume,.85);
+  await app.click(mute);await app.advance(450);
+  assert.equal(app.state.volume,0);assert.equal(app.id('audio').volume,0);
+  assert.ok(app.byLabel('Unmute'));
+  await app.click(app.byLabel('Unmute'));await app.advance(450);
+  assert.equal(app.state.volume,.85);
+  const audio=app.id('audio');audio.readyState=2;audio.paused=false;
+  audio.dispatch('waiting');await app.advance(450);
+  assert.equal(app.id('connection').textContent.includes('Buffering'),true);
+  assert.equal(app.id('connection').classList.contains('busy'),true);
+  audio.readyState=4;audio.dispatch('playing');
+  assert.equal(app.id('connection').textContent.includes('Connected'),true);
+  await app.navigate('library');await app.click(app.byLabel('Play Fixture Noise'));await app.click(app.choice('Audio'));
+  await app.click(app.id('expandPlayer'));
+  assert.doesNotMatch(app.id('modalBody').textContent,/2×/);
+  await app.click(app.id('closeModal'));
+  await app.navigate('search');
+  const search=app.byLabel('Search tracks');search.value='synthetic';search.dispatch('input');
+  assert.ok(app.id('view').querySelector('.loading-state'));
+  await app.advance(600);
+  const chips=app.id('view').querySelector('.recent-searches').querySelectorAll('.chip');
+  assert.ok(chips.some(b=>b.textContent==='synthetic'));
+});
+
+test('listening room polling stops when a room expires or is denied',async()=>{
+  const token='a'.repeat(32);
+  const roomState={title:'Shared room',guests:1,host:true,kind:'private',playing:false,duration:60,position:0,
+    queue:[],repeat:'off',chatEnabled:true,messages:[],members:[],requests:[],reactions:[],most:null};
+  const app=createApp(signed(),{roomLaunch:token,roomStateCalls:[structuredClone(roomState)]});await turn();
+  assert.equal(app.requests.some(r=>r.path==='/api/state?room='+token),true);
+  const poll=[...app.intervals.entries()].find(([,v])=>v.fn.name==='pollRoom');
+  assert.ok(poll,JSON.stringify([...app.intervals.values()].map(v=>[v.fn.name,v.at]))+' | '+app.id('view').textContent.slice(0,260));
+  await app.navigate('rooms');
+  await poll[1].fn();await turn();
+  assert.equal(app.intervals.has(poll[0]),false);
+  assert.match(app.id('view').textContent,/Room not found|expired|closed|denied/i);
 });
