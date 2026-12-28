@@ -232,6 +232,14 @@ export function makeRoomServer(options:ServerOptions) {
     ['/style.css',{type:'text/css; charset=utf-8',data:readFileSync(join(assets,'style.css'))}],
   ]);
   const rate=new Map<number,{start:number;count:number}>();
+  const throttle=(user:number)=>{
+    const t=now();
+    if(rate.size>=4096&&!rate.has(user)){for(const [id,item] of rate)if(t-item.start>=60_000)rate.delete(id);}
+    let bucket=rate.get(user);
+    if(!bucket&&rate.size>=4096)return false;
+    if(!bucket||t-bucket.start>=60_000){bucket={start:t,count:0};rate.set(user,bucket);}
+    return ++bucket.count<=180;
+  };
   const memberships=new Map<string,{expires:number;check:Promise<boolean>}>();
   let concurrent=0;
   const request=async(req:IncomingMessage,res:ServerResponse)=>{
@@ -246,7 +254,12 @@ export function makeRoomServer(options:ServerOptions) {
     if(path==='/api/player/media'&&player&&(req.method==='GET'||req.method==='HEAD')){await player.media(req,res,url);return;}
     if(apiPlayer&&path.startsWith('/api/stream/')&&(req.method==='GET'||req.method==='HEAD')){
       if(path.startsWith('/api/stream/t/')&&player){await apiPlayer.stream(req,res,path.slice('/api/stream/t/'.length),readCookie('vynox_api_media'),(u,s)=>player.active(u,s));return;}
-      if(path.startsWith('/api/stream/thumb/')&&req.method==='GET'){await apiPlayer.thumb(res,path.slice('/api/stream/thumb/'.length));return;}
+      if(path.startsWith('/api/stream/thumb/')&&req.method==='GET'&&player){
+        const session=player.sessionFromToken(readCookie('vynox_api_media'));
+        if(!session||!player.active(session.user,session.id)){json(res,401,{error:'Access denied — open in Telegram.'});return;}
+        if(!throttle(session.user)){res.setHeader('Retry-After','60');json(res,429,{error:'Slow down'});return;}
+        await apiPlayer.thumb(res,path.slice('/api/stream/thumb/'.length));return;
+      }
       json(res,404,{error:'Not found'});return;
     }
     if(path==='/api/private-player/media'){
@@ -258,11 +271,7 @@ export function makeRoomServer(options:ServerOptions) {
     const auth=typeof raw==='string'&&raw.startsWith('TMA ')?validateInitData(raw.slice(4),botToken,now()):undefined;
     if(!auth){json(res,401,{error:'Access denied — open in Telegram.'});return;}
     const time=now();
-    if(rate.size>=4096&&!rate.has(auth.user)){for(const [id,item] of rate)if(time-item.start>=60_000)rate.delete(id);}
-    let bucket=rate.get(auth.user);
-    if(!bucket&&rate.size>=4096){json(res,429,{error:'Too many clients'});return;}
-    if(!bucket||time-bucket.start>=60_000){bucket={start:time,count:0};rate.set(auth.user,bucket);}
-    if(++bucket.count>180){res.setHeader('Retry-After','60');json(res,429,{error:'Slow down'});return;}
+    if(!throttle(auth.user)){res.setHeader('Retry-After','60');json(res,429,{error:'Slow down'});return;}
     if(path.startsWith('/api/private-player/')){
       if(!privateSources.available||!privatePlayer||!player){json(res,404,{error:'Not found'});return;}
       const main=req.headers['x-vynox-session'];
@@ -298,7 +307,7 @@ export function makeRoomServer(options:ServerOptions) {
           if(req.method!=='POST'){json(res,405,{error:'Method not allowed.'});return;}
           const data=await body(req).catch(()=>{throw new LabError('Invalid request.');});
           const status=apiPlayer.setAdultConsent(auth.user,main,data.enabled,data.confirmed);
-          if(status.consent)res.setHeader('Set-Cookie','vynox_api_media='+main+'; Path=/api/stream/t; Max-Age=3600; HttpOnly; SameSite=Strict'+secureCookie);
+          if(status.consent)res.setHeader('Set-Cookie','vynox_api_media='+main+'; Path=/api/stream; Max-Age=3600; HttpOnly; SameSite=Strict'+secureCookie);
           json(res,200,status);return;
         }
         if(path==='/api/player/api-search'&&req.method==='GET'){json(res,200,await apiPlayer.search(auth.user,main,url.searchParams.get('section'),url.searchParams.get('q')));return;}
@@ -312,7 +321,7 @@ export function makeRoomServer(options:ServerOptions) {
     }
     if(path==='/api/player/bootstrap'&&req.method==='GET'&&player){
       const session=player.bootstrap(auth.user,req.headers['x-vynox-session']);
-      res.setHeader('Set-Cookie','vynox_api_media='+session.id+'; Path=/api/stream/t; Max-Age=3600; HttpOnly; SameSite=Strict'+secureCookie);
+      res.setHeader('Set-Cookie','vynox_api_media='+session.id+'; Path=/api/stream; Max-Age=3600; HttpOnly; SameSite=Strict'+secureCookie);
     }
     if(player&&(path==='/api/player/search'||path==='/api/player/providers'||path==='/api/player/games'||path.startsWith('/api/player/games/'))){
       if(!player.active(auth.user,req.headers['x-vynox-session'])){json(res,409,{error:'Reopen in Telegram.'});return;}

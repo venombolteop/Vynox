@@ -95,7 +95,8 @@ test('API player serves signed YouTube/adult streams, enforces 18+ consent, Rang
     assert.equal(yt.status, 'ok'); assert.equal(yt.results.length, 1);
     assert.deepEqual(yt.results[0].modes, ['audio', 'video']);
     assert.match(yt.results[0].thumbnail, /^\/api\/stream\/thumb\/[a-f0-9]{24}$/);
-    const thumb = await req(yt.results[0].thumbnail, 10, sid);
+    assert.equal((await fetch(root + yt.results[0].thumbnail)).status, 401);
+    const thumb = await fetch(root + yt.results[0].thumbnail, { headers: { cookie } });
     assert.equal(thumb.status, 200); assert.equal(await thumb.text(), 'JPEGDATA');
 
     const audio = await (await req('/api/player/api-link', 10, sid, { id: yt.results[0].id, mode: 'audio' })).json();
@@ -118,7 +119,7 @@ test('API player serves signed YouTube/adult streams, enforces 18+ consent, Rang
     assert.equal((await req('/api/player/adult/access', 10, sid, { enabled: true })).status, 400);
     const consent = await req('/api/player/adult/access', 10, sid, { enabled: true, confirmed: true });
     assert.equal(consent.status, 200);
-    assert.match(consent.headers.get('set-cookie') ?? '', /vynox_api_media=/);
+    assert.match(consent.headers.get('set-cookie') ?? '', /vynox_api_media=.*Path=\/api\/stream;/);
     const adult = await (await req('/api/player/api-search?section=adult&q=red', 10, sid)).json();
     assert.equal(adult.status, 'ok'); assert.equal(adult.results.length, 1);
     assert.deepEqual(adult.results[0].modes, ['video']);
@@ -133,6 +134,13 @@ test('API player serves signed YouTube/adult streams, enforces 18+ consent, Rang
     assert.doesNotMatch(root, /key/);
     assert.equal((await req('/api/player/api-search?section=youtube&q=big+buck', 10)).status, 409);
     assert.equal(auth['x-vynox-session'].length, 48);
+    let limited = false;
+    for (let i = 0; i < 30; i++) {
+      const status = (await req('/api/player/api-link', 10, sid, { id: yt.results[0].id, mode: 'audio' })).status;
+      if (status === 400) { limited = true; break; }
+      assert.equal(status, 200);
+    }
+    assert.ok(limited, 'api-link must obey the upstream quota');
   } finally {
     server.closeAllConnections(); if (server.listening) await new Promise(r => server.close(r));
     upstream.closeAllConnections(); if (upstream.listening) await new Promise(r => upstream.close(r));

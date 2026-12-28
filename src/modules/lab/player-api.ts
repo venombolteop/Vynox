@@ -58,16 +58,19 @@ export class PlayerApi{
   const session={id:randomBytes(24).toString('hex'),user,expires:this.now()+ttl};
   this.sessions.set(user,session);this.tokens.set(session.id,session);return session;
  }
- active(user:number,value:unknown){const s=this.sessions.get(user);return !!s&&s.id===value&&s.expires>this.now();}
- private cookie(req:IncomingMessage){
-  const value=String(req.headers.cookie??'').split(';').map(p=>p.trim()).filter(p=>p.startsWith(this.cookieName+'='));
-  if(value.length!==1)return;
-  const id=value[0]!.slice(this.cookieName.length+1),s=sessionPattern.test(id)?this.tokens.get(id):undefined;
-  if(!s||s.expires<=this.now()||this.sessions.get(s.user)!==s)return;
-  return s;
- }
- async media(req:IncomingMessage,res:ServerResponse,url:URL,allow?:(user:number)=>boolean){
-  const session=this.cookie(req);
+  active(user:number,value:unknown){const s=this.sessions.get(user);return !!s&&s.id===value&&s.expires>this.now();}
+  sessionFromToken(value:unknown){
+   const s=typeof value==='string'&&sessionPattern.test(value)?this.tokens.get(value):undefined;
+   if(!s||s.expires<=this.now()||this.sessions.get(s.user)!==s)return;
+   return s;
+  }
+  cookieSession(req:IncomingMessage){
+   const value=String(req.headers.cookie??'').split(';').map(p=>p.trim()).filter(p=>p.startsWith(this.cookieName+'='));
+   if(value.length!==1)return;
+   return this.sessionFromToken(value[0]!.slice(this.cookieName.length+1));
+  }
+  async media(req:IncomingMessage,res:ServerResponse,url:URL,allow?:(user:number)=>boolean){
+   const session=this.cookieSession(req);
   if(!session||allow&&!allow(session.user)){playerJson(res,401,{error:'Open in Telegram.'});return;}
   const now=this.now();let usage=this.mediaRate.get(session.user);
   if(!usage||now-usage.since>=60_000){usage={since:now,count:0};this.mediaRate.set(session.user,usage);}

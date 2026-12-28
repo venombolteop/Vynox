@@ -1,5 +1,6 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { isIP } from 'node:net';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { LabError } from './jobs.js';
@@ -66,10 +67,20 @@ function originOf(value: string) {
     return url;
   } catch { return; }
 }
+function privateImageHost(host: string) {
+  const name = host.replace(/^\[|\]$/g, '').toLowerCase();
+  if (name === 'localhost' || name.endsWith('.localhost') || name.endsWith('.local') || name.endsWith('.internal')) return true;
+  if (!isIP(name)) return false;
+  if (isIP(name) === 6) return name === '::' || name === '::1' || name.startsWith('::ffff:') || name.startsWith('fc') || name.startsWith('fd') || name.startsWith('fe80');
+  const parts = name.split('.');
+  const a = Number(parts[0]), b = Number(parts[1]);
+  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+}
 function httpsImage(value: unknown) {
   try {
     const url = new URL(String(value));
-    return url.protocol === 'https:' && !url.username && !url.password && url.href.length <= 2000 ? url.href : undefined;
+    if (url.protocol !== 'https:' || url.username || url.password || url.href.length > 2000 || privateImageHost(url.hostname)) return;
+    return url.href;
   } catch { return; }
 }
 
@@ -251,6 +262,7 @@ export class ApiPlayer {
     const height = typeof rawHeight === 'number' && heights.has(rawHeight) ? rawHeight : undefined;
     const payload: Record<string, unknown> = { url: item.url, type: mode };
     if (mode === 'video' && height) payload.height = height;
+    this.permit(user);
     const raw = await this.api('/v1/link', payload, 45_000) as Record<string, unknown>;
     const stream = typeof raw.stream_url === 'string' ? raw.stream_url : '';
     let upstream: URL;
@@ -333,10 +345,24 @@ export class ApiPlayer {
         await upstream.body?.cancel().catch(() => {});
         res.writeHead(404, { 'Cache-Control': 'no-store' }); res.end(); return;
       }
-      const length = Number(upstream.headers.get('content-length') ?? 0);
-      if (length > 512 * 1024) { await upstream.body.cancel().catch(() => {}); res.writeHead(404); res.end(); return; }
-      res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'private, max-age=1800' });
-      await pipeline(Readable.fromWeb(upstream.body as never), res).catch(() => {});
+      const limit = 512 * 1024;
+      const headerLength = Number(upstream.headers.get('content-length') ?? 0);
+      if (headerLength > limit) { await upstream.body.cancel().catch(() => {}); res.writeHead(404); res.end(); return; }
+      const reader = upstream.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value?.byteLength ?? 0;
+          if (size > limit) { await reader.cancel().catch(() => {}); res.writeHead(404); res.end(); return; }
+          if (value) chunks.push(value);
+        }
+      } finally { reader.releaseLock(); }
+      const image = Buffer.concat(chunks.map(chunk => Buffer.from(chunk)));
+      res.writeHead(200, { 'Content-Type': type, 'Content-Length': String(image.length), 'Cache-Control': 'private, max-age=1800' });
+      res.end(image);
     } catch { if (!res.headersSent) { res.writeHead(404); res.end(); } }
   }
   async lyrics(user: number, session: string, title: unknown, artist: unknown, duration: unknown) {
