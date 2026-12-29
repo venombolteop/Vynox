@@ -55,9 +55,10 @@ export class PrivateSources {
   if(!this.available||!validUser(user))return false;
   const entry=this.consent.get(user);
   if(!entry)return false;
-  if(entry.expires<=this.now()||!active(user,entry.session)){
-   this.consent.delete(user);return false;
-  }
-  return true;
+   if(entry.expires<=this.now()||!active(user,entry.session)){
+    this.consent.delete(user);return false;
+   }
+   if(entry.expires-this.now()<ttl)entry.expires=this.now()+ttl;
+   return true;
  }
 }

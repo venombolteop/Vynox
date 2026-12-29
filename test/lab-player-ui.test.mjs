@@ -465,6 +465,18 @@ test('upload and import controls are removed; animated profile and spinning viny
   assert.equal(panel.classList.contains('playing'),true);
 });
 
+test('first gesture unlocks autoplay with a CSP-allowed blob preview and ignores its unload',async()=>{
+  const policy=readFileSync(new URL('../src/modules/lab/listening-room.ts',import.meta.url),'utf8');
+  assert.match(policy,/media-src 'self' blob:/);
+  const app=createApp(signed());await turn();
+  app.doc.root.dispatch('pointerdown');
+  const preview=app.blobs.at(-1);
+  assert.ok(preview);assert.match(preview.value,/^blob:/);assert.equal(preview.blob.type,'audio/wav');
+  assert.equal(app.id('audio').src,preview.value);
+  app.id('audio').dispatch('error');await turn();
+  assert.equal(app.requests.filter(r=>r.path==='/api/player/api-link').length,0);
+});
+
 const externalHistoryEntry={
   id:'ext:api-aaa111',title:'API Track One',artist:'Fixture Channel',kind:'audio',audio:true,
   thumb:'/api/stream/thumb/api-aaa111',seconds:120,section:'youtube',resultId:'api-aaa111',

@@ -52,7 +52,7 @@ export class PlayerApi{
  bootstrap(user:number,previous:unknown){
   this.prune();
   const current=this.sessions.get(user);
-  if(current&&current.id===previous&&current.expires>this.now())return current;
+  if(current&&current.id===previous&&current.expires>this.now()){current.expires=this.now()+ttl;return current;}
   if(!current&&this.sessions.size>=4096)throw new LabError('Too many active sessions.');
   if(current)this.tokens.delete(current.id);
   const session={id:randomBytes(24).toString('hex'),user,expires:this.now()+ttl};

@@ -68,11 +68,12 @@ test('API player serves signed YouTube/adult streams, enforces 18+ consent, Rang
   const jobs = new LabJobs(join(dir, 'work'), 1, 8, 0);
   const player = new PlayerApi(lib, () => now);
   const rooms = new ListeningRooms(join(dir, 'rooms'), () => now);
-  const apiPlayer = new ApiPlayer({ base, key, adultEnabled: true, fetcher: (input, init) => {
+  const apiPlayer = new ApiPlayer({ base, key, adultEnabled: true, active: (u, s) => player.active(u, s), fetcher: (input, init) => {
     const url = String(input).replace('https://img.example.com/', base + '/img?name=');
     return fetch(url, init);
   } });
   const server = makeRoomServer({ rooms, player, apiPlayer, botToken: token, origin: 'https://music.example.com', member: async () => false, now: () => now });
+  let restarted, restartedRooms;
   function signed(user) {
     const p = new URLSearchParams({ auth_date: String(Math.floor(now / 1000)), user: JSON.stringify({ id: user, first_name: 'PRIVATE NAME' }) });
     const d = [...p].sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => k + '=' + v).join('\n');
@@ -119,6 +120,20 @@ test('API player serves signed YouTube/adult streams, enforces 18+ consent, Rang
     now += 31 * 60_000;
     const savedLink = await (await req('/api/player/api-link', 10, sid, { id: yt.results[0].id, mode: 'audio' })).json();
     assert.equal((await fetch(root + savedLink.stream, { headers: { cookie } })).status, 200);
+    const savedThumb = await fetch(root + yt.results[0].thumbnail);
+    assert.equal(savedThumb.status, 200); assert.equal(await savedThumb.text(), 'JPEGDATA');
+    const keepAlive = await (await req('/api/player/bootstrap', 10, sid)).json();
+    assert.equal(keepAlive.session, sid);
+
+    restartedRooms = new ListeningRooms(join(dir, 'rooms2'), () => now);
+    restarted = makeRoomServer({ rooms: restartedRooms, player,
+      apiPlayer: new ApiPlayer({ base, key, adultEnabled: true, active: (u, s) => player.active(u, s), fetcher: (input, init) => fetch(String(input).replace('https://img.example.com/', base + '/img?name='), init) }),
+      botToken: token, origin: 'https://music.example.com', member: async () => false, now: () => now });
+    await new Promise(r => restarted.listen(0, '127.0.0.1', r));
+    const root2 = 'http://127.0.0.1:' + restarted.address().port;
+    const relink = await (await fetch(root2 + '/api/player/api-link', { method: 'POST', headers: { authorization: 'TMA ' + signed(10), 'x-vynox-session': sid, 'content-type': 'application/json' }, body: JSON.stringify({ id: yt.results[0].id, mode: 'audio' }) })).json();
+    assert.equal((await fetch(root2 + relink.thumbnail)).status, 200);
+    assert.equal((await fetch(root2 + relink.stream, { headers: { cookie } })).status, 200);
 
     const video = await (await req('/api/player/api-link', 10, sid, { id: yt.results[0].id, mode: 'video', height: 720 })).json();
     assert.equal(video.mode, 'video'); assert.equal(video.quality, '360p');
@@ -154,7 +169,9 @@ test('API player serves signed YouTube/adult streams, enforces 18+ consent, Rang
     assert.ok(limited, 'api-link must obey the upstream quota');
   } finally {
     server.closeAllConnections(); if (server.listening) await new Promise(r => server.close(r));
+    if (restarted) { restarted.closeAllConnections(); if (restarted.listening) await new Promise(r => restarted.close(r)); }
     upstream.closeAllConnections(); if (upstream.listening) await new Promise(r => upstream.close(r));
+    if (restartedRooms) restartedRooms.close();
     rooms.close(); apiPlayer.close(); await jobs.close(); player.close(); await rm(dir, { recursive: true, force: true });
   }
 });

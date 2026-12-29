@@ -40,6 +40,8 @@ export class PlayerLibrary {
     const columns=new Set(this.db.prepare('PRAGMA table_info(tracks)').all().map(r=>String(r.name)));
     if(!columns.has('kind'))this.db.exec("ALTER TABLE tracks ADD COLUMN kind TEXT NOT NULL DEFAULT 'audio' CHECK(kind IN ('audio','video'))");
     if(!columns.has('audio'))this.db.exec('ALTER TABLE tracks ADD COLUMN audio INTEGER NOT NULL DEFAULT 1 CHECK(audio IN (0,1))');
+    const historyColumns=new Set(this.db.prepare('PRAGMA table_info(play_history)').all().map(r=>String(r.name)));
+    if(!historyColumns.has('image_url'))this.db.exec("ALTER TABLE play_history ADD COLUMN image_url TEXT NOT NULL DEFAULT ''");
     for(const fileName of readdirSync(directory)){
       const match=/^([a-f0-9]{24})\.(?:mp3|mp4|jpg)$/.exec(fileName);
       if(match&&!this.db.prepare('SELECT 1 FROM tracks WHERE id=?').get(match[1]!))rmSync(join(directory,fileName),{force:true});
@@ -117,19 +119,24 @@ export class PlayerLibrary {
     const section=raw.section==='adult'?'adult':raw.section==='youtube'?'youtube':'';
     const url=typeof raw.url==='string'&&raw.url.startsWith('https://')&&raw.url.length<=1024?raw.url:'';
     const modes=Array.isArray(raw.modes)?raw.modes.filter(m=>m==='audio'||m==='video').join(','):'';
-    this.db.prepare(`INSERT INTO play_history(user,id,title,artist,kind,thumb,seconds,section,result_id,url,modes,played) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+    const imageUrl=typeof raw.imageUrl==='string'&&raw.imageUrl.startsWith('https://')&&raw.imageUrl.length<=1024?raw.imageUrl:'';
+    this.db.prepare(`INSERT INTO play_history(user,id,title,artist,kind,thumb,seconds,section,result_id,url,modes,image_url,played) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(user,id) DO UPDATE SET title=excluded.title,artist=excluded.artist,kind=excluded.kind,thumb=excluded.thumb,
-      seconds=excluded.seconds,section=excluded.section,result_id=excluded.result_id,url=excluded.url,modes=excluded.modes,played=excluded.played`)
-      .run(user,id,title,text(raw.artist,100),kind,thumb,seconds,section,resultId,url,modes,this.now());
+      seconds=excluded.seconds,section=excluded.section,result_id=excluded.result_id,url=excluded.url,modes=excluded.modes,image_url=excluded.image_url,played=excluded.played`)
+      .run(user,id,title,text(raw.artist,100),kind,thumb,seconds,section,resultId,url,modes,imageUrl,this.now());
     this.db.prepare('DELETE FROM play_history WHERE user=? AND id NOT IN (SELECT id FROM play_history WHERE user=? ORDER BY played DESC,id LIMIT 50)').run(user,user);
     return true;
+  }
+  setImageUrl(user:number,id:unknown,imageUrl:unknown){
+    if(typeof id!=='string'||!/^ext:[a-f0-9]{24}$/.test(id)||typeof imageUrl!=='string'||!imageUrl.startsWith('https://')||imageUrl.length>1024)return;
+    this.db.prepare('UPDATE play_history SET image_url=? WHERE user=? AND id=?').run(imageUrl,user,id);
   }
   history(user:number){
     const local=this.db.prepare('SELECT track,played FROM recent WHERE user=?').all(user).map(r=>({id:String(r.track),played:Number(r.played),local:true}));
     const external=this.db.prepare('SELECT * FROM play_history WHERE user=?').all(user).map(r=>({
       id:String(r.id),title:String(r.title),artist:String(r.artist),kind:r.kind==='video'?'video':'audio',audio:true,
       thumb:String(r.thumb),seconds:Number(r.seconds),section:String(r.section),resultId:String(r.result_id),
-      url:String(r.url),modes:String(r.modes).split(',').filter(Boolean),played:Number(r.played),local:false,
+      url:String(r.url),modes:String(r.modes).split(',').filter(Boolean),imageUrl:String(r.image_url??''),played:Number(r.played),local:false,
     }));
     return [...local,...external].sort((a,b)=>b.played-a.played||String(a.id).localeCompare(String(b.id))).slice(0,50)
       .map(item=>{const {played:_played,local:_local,...entry}=item;return entry});

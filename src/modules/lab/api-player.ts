@@ -113,15 +113,16 @@ export class ApiPlayer {
   private readonly adultGlobal: boolean;
   private readonly fetcher: typeof fetch;
   private readonly now: () => number;
+  private readonly active?: (user: number, session: string) => boolean;
   private readonly queries = new Map<string, CacheItem<ApiResult[]>>();
   private readonly results = new Map<string, CacheItem<ApiResult>>();
-  private readonly images = new Map<string, string>();
+  private readonly images = new Map<string, { value: string; expires: number }>();
   private readonly tokens = new Map<string, StreamToken>();
   private readonly consent = new Map<string, number>();
   private readonly quota = new Map<number, { start: number; count: number }>();
   private globalCalls: number[] = [];
 
-  constructor(options: { base?: string; key?: string; adultEnabled?: boolean; fetcher?: typeof fetch; now?: () => number } = {}) {
+  constructor(options: { base?: string; key?: string; adultEnabled?: boolean; fetcher?: typeof fetch; now?: () => number; active?: (user: number, session: string) => boolean } = {}) {
     const raw = (options.base ?? process.env.VM_MEDIA_URL ?? '').trim();
     this.base = raw ? originOf(raw) : undefined;
     this.mediaKey = (options.key ?? process.env.VM_MEDIA_KEY ?? '').trim();
@@ -130,13 +131,30 @@ export class ApiPlayer {
     this.adultGlobal = !['0', 'false', 'off', 'no'].includes(String(flag).trim().toLowerCase());
     this.fetcher = options.fetcher ?? fetch;
     this.now = options.now ?? Date.now;
+    this.active = options.active;
   }
   get configured() { return !!this.base; }
   get adultEnabled() { return this.configured && this.adultGlobal; }
   private consentKey(user: number, session: string) { return user + ':' + session; }
   hasConsent(user: number, session: string) {
-    const expires = this.consent.get(this.consentKey(user, session));
-    return typeof expires === 'number' && expires > this.now();
+    const key = this.consentKey(user, session), expires = this.consent.get(key);
+    if (typeof expires !== 'number' || expires <= this.now()) { this.consent.delete(key); return false; }
+    if (this.active?.(user, session) && expires - this.now() < 60 * 60_000) this.consent.set(key, this.now() + 60 * 60_000);
+    return true;
+  }
+  rememberImage(id: unknown, value: unknown) {
+    if (typeof id !== 'string' || !/^[a-f0-9]{24}$/.test(id) || typeof value !== 'string') return;
+    let url: URL;
+    try { url = new URL(value); } catch { return; }
+    if (url.protocol !== 'https:' || url.username || url.password || url.href.length > 2000 || privateImageHost(url.hostname)) return;
+    if (this.images.has(id)) this.images.delete(id);
+    this.images.set(id, { value: url.href, expires: this.now() + 24 * 60 * minute });
+    while (this.images.size > 1024) this.images.delete(this.images.keys().next().value!);
+  }
+  imageFor(id: unknown) {
+    if (typeof id !== 'string') return;
+    const entry = this.images.get(id);
+    return entry && entry.expires > this.now() ? entry.value : undefined;
   }
   adultStatus(user: number, session: string) {
     return { enabled: this.adultEnabled, consent: this.hasConsent(user, session) };
@@ -166,6 +184,7 @@ export class ApiPlayer {
     for (const [id, token] of this.tokens) if (token.expires + 60 * 60_000 <= now) this.tokens.delete(id);
     for (const [key, expires] of this.consent) if (expires <= now) this.consent.delete(key);
     for (const [id, entry] of this.quota) if (now - entry.start >= minute) this.quota.delete(id);
+    for (const [id, entry] of this.images) if (entry.expires <= now) this.images.delete(id);
     this.globalCalls = this.globalCalls.filter(t => t > now - minute);
   }
   private permit(user: number) {
@@ -233,7 +252,7 @@ export class ApiPlayer {
       const key = this.resultId(section, url);
       const thumb = httpsImage(row.thumbnail ?? row.thumb ?? row.thumbnailUrl ?? row.thumbnail_url);
       const seconds = secondsOf(row.duration ?? row.lengthSeconds ?? row.seconds);
-      if (thumb) this.images.set(key, thumb);
+      if (thumb) this.rememberImage(key, thumb);
       out.push({
         id: key, title, channel, site, url, section,
         ...(seconds ? { seconds } : {}),
@@ -254,14 +273,17 @@ export class ApiPlayer {
     }
     if (!this.configured) return { query: '', section, status: 'disabled', results: [] as ApiResult[] };
     const query = queryText(value);
-    this.permit(user);
     const cacheKey = section + '\n' + query.toLocaleLowerCase('en');
     const hit = this.queries.get(cacheKey);
     if (hit && hit.expires > this.now()) return { query, section, status: 'ok', results: hit.value };
+    this.permit(user);
     try {
       const raw = await this.api(section === 'adult' ? '/v1/xsearch' : '/v1/search', { q: query, limit: 12 }, section === 'adult' ? 35_000 : 20_000);
       const results = this.normalize(section, raw);
-      for (const item of results) this.results.set(item.id, { value: item, expires: this.now() + resultTtl });
+      for (const item of results) {
+        this.results.set(item.id, { value: item, expires: this.now() + resultTtl });
+        if (item.thumbnail) this.rememberImage(item.id, item.thumbnail);
+      }
       this.queries.set(cacheKey, { value: results, expires: this.now() + 5 * minute });
       return { query, section, status: 'ok', results };
     } catch (error) {
@@ -293,7 +315,8 @@ export class ApiPlayer {
         url = parsed.href;
       } catch { return; }
     }
-    const thumbnail = typeof saved.thumb === 'string' && saved.thumb.startsWith('/api/stream/thumb/' + id) && saved.thumb.length <= 120 ? saved.thumb : undefined;
+    if (typeof saved.imageUrl === 'string') this.rememberImage(id, saved.imageUrl);
+    const thumbnail = typeof saved.thumb === 'string' && saved.thumb.startsWith('/api/stream/thumb/' + id) && saved.thumb.length <= 120 && this.imageFor(id) ? saved.thumb : undefined;
     return {
       id, title, channel: cleanText(saved.artist, 100), site: cleanText(saved.artist, 40), url, section,
       ...(secondsOf(saved.seconds) ? { seconds: secondsOf(saved.seconds) } : {}),
@@ -349,7 +372,9 @@ export class ApiPlayer {
     const range = typeof req.headers.range === 'string' && /^bytes=\d*-\d*$/.test(req.headers.range) ? req.headers.range : undefined;
     const controller = new AbortController();
     res.on('close', () => { if (!res.writableEnded) controller.abort(); });
-    const timer = setTimeout(() => controller.abort(), 45_000);
+    let idle = setTimeout(() => controller.abort(), 45_000);
+    const bump = () => { clearTimeout(idle); idle = setTimeout(() => controller.abort(), 45_000); };
+    const finish = () => clearTimeout(idle);
     try {
       let target = new URL(token.url), method = req.method === 'HEAD' ? 'HEAD' : 'GET';
       let upstream: Response | undefined;
@@ -381,8 +406,8 @@ export class ApiPlayer {
         if (status === 303) method = 'GET';
         target = next;
       }
-      clearTimeout(timer);
       if (!upstream || (!upstream.ok && upstream.status !== 416) || (method !== 'HEAD' && upstream.status !== 416 && !upstream.body)) {
+        finish();
         await upstream?.body?.cancel().catch(() => {});
         res.writeHead(upstream?.status === 416 ? 416 : 502, { 'Cache-Control': 'private, no-store' });
         res.end(); return;
@@ -396,19 +421,30 @@ export class ApiPlayer {
       const rangeValue = upstream.headers.get('content-range');
       if (rangeValue) headers['Content-Range'] = rangeValue;
       res.writeHead(upstream.status, headers);
-      if (method === 'HEAD' || !upstream.body) { await upstream.body?.cancel().catch(() => {}); res.end(); return; }
-      await pipeline(Readable.fromWeb(upstream.body as never), res).catch(() => {});
+      if (method === 'HEAD' || !upstream.body) { finish(); await upstream.body?.cancel().catch(() => {}); res.end(); return; }
+      const source = upstream.body;
+      await pipeline(Readable.from((async function* () {
+        const reader = source.getReader();
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            bump();
+            yield value;
+          }
+        } finally { reader.releaseLock(); }
+      })()), res).catch(() => {});
+      finish();
     } catch {
-      clearTimeout(timer);
+      finish();
       if (!res.headersSent) { res.writeHead(502, { 'Cache-Control': 'private, no-store' }); res.end(); }
       else res.destroy();
     }
   }
   async thumb(res: ServerResponse, id: unknown) {
-    const item = this.getResult(id);
     let url: URL;
     try {
-      const image = item && this.images.get(item.id);
+      const image = this.imageFor(id);
       if (!image) throw new Error('No image');
       url = new URL(image);
     } catch {

@@ -1,5 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { isIP } from 'node:net';
 import { createReadStream, mkdirSync, chmodSync, lstatSync, copyFileSync, readdirSync, rmSync, statSync, readFileSync, constants } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { join, resolve } from 'node:path';
@@ -224,7 +225,7 @@ export function makeRoomServer(options:ServerOptions) {
   const {rooms,botToken,origin,member,player,privatePlayer}=options,now=options.now??Date.now;
   const privateSources=options.privateSources??new PrivateSources();
   const discovery=options.discovery??new PlayerDiscovery({now}),games=player?new PlayerGames(player.library.db,now):undefined;
-  const apiPlayer=options.apiPlayer??new ApiPlayer({now});
+  const apiPlayer=options.apiPlayer??new ApiPlayer({now,active:player?(u,s)=>player.active(u,s):undefined});
   const assets=options.assets??resolve(import.meta.dirname,'../../../web/listening-room');
   const files=new Map([
     ['/',{type:'text/html; charset=utf-8',data:readFileSync(join(assets,'index.html'))}],
@@ -250,7 +251,7 @@ export function makeRoomServer(options:ServerOptions) {
     return ++bucket.count<=60;
   };
   const memberships=new Map<string,{expires:number;check:Promise<boolean>}>();
-  let concurrent=0;
+  let concurrent=0,streaming=0;
   const request=async(req:IncomingMessage,res:ServerResponse)=>{
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('Referrer-Policy','no-referrer');
@@ -266,7 +267,10 @@ export function makeRoomServer(options:ServerOptions) {
       if(path.startsWith('/api/stream/thumb/')&&req.method==='GET'&&player){
         const cookieSession=player.sessionFromToken(readCookie('vynox_api_media'));
         const authed=cookieSession&&player.active(cookieSession.user,cookieSession.id)?cookieSession:undefined;
-        const key=authed?String(authed.user):String(req.socket.remoteAddress??'anon');
+        const peer=String(req.socket.remoteAddress??'');
+        const loopback=peer==='127.0.0.1'||peer==='::1'||peer==='::ffff:127.0.0.1';
+        const forwarded=loopback?(String(req.headers['x-forwarded-for']??'').split(',')[0]??'').trim():'';
+        const key=authed?String(authed.user):(isIP(forwarded)?forwarded:peer||'anon');
         if(!(authed?throttle(authed.user):thumbThrottle(key))){res.setHeader('Retry-After','60');json(res,429,{error:'Slow down'});return;}
         await apiPlayer.thumb(res,path.slice('/api/stream/thumb/'.length));return;
       }
@@ -324,7 +328,10 @@ export function makeRoomServer(options:ServerOptions) {
         if(path==='/api/player/api-link'&&req.method==='POST'){
           const data=await body(req).catch(()=>{throw new LabError('Invalid request.');});
           const saved=player.library.history(auth.user).find(h=>h.id==='ext:'+String(data?.id));
-          json(res,200,await apiPlayer.link(auth.user,main,data.id,data.mode,data.height,saved));return;
+          const link=await apiPlayer.link(auth.user,main,data.id,data.mode,data.height,saved);
+          const image=apiPlayer.imageFor(data.id);
+          if(image)player.library.setImageUrl(auth.user,'ext:'+String(data.id),image);
+          json(res,200,link);return;
         }
         if(path==='/api/player/api-lyrics'&&req.method==='GET'){json(res,200,await apiPlayer.lyrics(auth.user,main,url.searchParams.get('title'),url.searchParams.get('artist'),Number(url.searchParams.get('duration'))));return;}
         json(res,405,{error:'Method not allowed.'});
@@ -418,9 +425,11 @@ export function makeRoomServer(options:ServerOptions) {
     json(res,405,{error:'Method not allowed'});
   };
   const server=createServer((req,res)=>{
-    if(concurrent>=48){json(res,503,{error:'Busy'});return;}
-    concurrent++;
-    void request(req,res).catch(()=>{if(!res.headersSent)json(res,500,{error:'Room unavailable'});else res.destroy();}).finally(()=>concurrent--);
+    const path=new URL(req.url??'/',origin).pathname;
+    const stream=path==='/api/player/media'||path==='/api/private-player/media'||path==='/api/media'||path.startsWith('/api/stream/t/');
+    if(stream?streaming>=128:concurrent>=48){json(res,503,{error:'Busy'});return;}
+    if(stream)streaming++;else concurrent++;
+    void request(req,res).catch(()=>{if(!res.headersSent)json(res,500,{error:'Room unavailable'});else res.destroy();}).finally(()=>{if(stream)streaming--;else concurrent--});
   });
   server.headersTimeout=10000;server.requestTimeout=125000;server.keepAliveTimeout=5000;
   server.maxHeadersCount=32;server.setTimeout(125000,socket=>socket.destroy());
