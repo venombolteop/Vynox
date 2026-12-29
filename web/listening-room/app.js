@@ -25,7 +25,7 @@
   let privateAccess=null,privateAccessSerial=0,bufferedMedia=null;
   let adultAccess={enabled:true,consent:false},adultAccessSerial=0,adultQuery='',apiMode='audio',apiQuality=0,apiSerial=0;
   const externalTracks=new Map(),externalLinks=new Map();let externalQueue=[];
-  let loadedTrack=null,fullDragging=false,dragging=false,lastHeard=null,sleepUntil=0,sleepTimer;
+  let loadedTrack=null,fullDragging=false,dragging=false,lastHeard=null,sleepUntil=0,sleepTimer,mediaUnlocked=false;
  let roomToken=null,roomState=null,roomError=null,roomInfo={own:null,shareBase:null},roomPoll=null,roomBusy=false,roomEnabled=false,roomLoaded=null,roomLoading=false,roomBlob=null,roomReactionId=0,roomDrag=false,roomSample=0,roomChatSerial=-1,roomQueueSignature='',roomMemberSignature='';
   const personalAudio=$('audio'),personalVideo=$('personalVideo'),roomAudio=$('roomAudio'),view=$('view');let audio=personalAudio;
   let bufferTimer=null,lastVolume=.85,lyricCache=new Map(),lyricTimer=null,lyricAbort=null,recentSearches=[],backHandler=null;
@@ -289,6 +289,18 @@
     if(wasPlaying)source.play().catch(()=>toast('Tap Play to resume.'));
     return true;
    }catch{return false}finally{delete media.dataset.recovering}
+  }
+  function silentPreviewUrl(){const rate=8000,count=80,bytes=new Uint8Array(44+count*2),view=new DataView(bytes.buffer),write=(offset,text)=>{for(let i=0;i<text.length;i++)bytes[offset+i]=text.charCodeAt(i)};
+   write(0,'RIFF');view.setUint32(4,36+count*2,true);write(8,'WAVEfmt ');view.setUint32(16,16,true);view.setUint16(20,1,true);view.setUint16(22,1,true);
+   view.setUint32(24,rate,true);view.setUint32(28,rate*2,true);view.setUint16(32,2,true);view.setUint16(34,16,true);write(36,'data');view.setUint32(40,count*2,true);
+   return 'data:audio/wav;base64,'+btoa(String.fromCharCode(...bytes));
+  }
+  function unlockMedia(){if(mediaUnlocked||player.current)return;mediaUnlocked=true;const url=silentPreviewUrl();
+   for(const media of [personalAudio,personalVideo]){
+    if(!media||media.src)continue;
+    const wasMuted=media.muted,restore=()=>{media.muted=wasMuted;if(media.src===url){media.removeAttribute('src');media.load()}};
+    media.muted=true;media.src=url;Promise.resolve(media.play()).then(restore,restore);
+   }
   }
   function resumeMedia(media){return media.play().catch(async()=>{if(await recoverApiMedia(media))return;toast('Tap Play to enable playback.')})}
  function mediaOption(label,description,glyph,handler,disabled=false){const b=click('',handler,'media-choice-option',glyph);b.append(add(el('span',''),el('strong','',label),el('small','',description)));b.disabled=disabled;return b}
@@ -830,7 +842,7 @@
   });
   async function start(){
   if(!initData){gate('Access denied — open in Telegram','Launch the Vynox Mini App from the Telegram bot. This private player is not accessible in a regular browser.',true);return}
-     try{webapp.ready();try{webapp.expand()}catch{};const data=await json('/api/player/bootstrap');session=data.session;dashboard=data;player=data.player;registerHistory();setTheme();setVolume(player.volume);personalAudio.playbackRate=personalVideo.playbackRate=player.speed;
+     try{webapp.ready();try{webapp.expand()}catch{};document.addEventListener('pointerdown',unlockMedia,{capture:true,once:true});document.addEventListener('keydown',unlockMedia,{capture:true,once:true});const data=await json('/api/player/bootstrap');session=data.session;dashboard=data;player=data.player;registerHistory();setTheme();setVolume(player.volume);personalAudio.playbackRate=personalVideo.playbackRate=player.speed;
      const initial=$('profileInitials');if(initial)initial.textContent=profileInfo().initials;void refreshGames();
     $('gate').hidden=true;$('app').hidden=false;void refreshAdultAccess();show('home');await fetchRoomInfo();if(roomInfo.launch)await openRoom(roomInfo.launch);
    setInterval(()=>{if(session&&!audio.paused)scheduleSave(0);},12000);

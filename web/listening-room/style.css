@@ -508,4 +508,47 @@ html[data-theme="light"] .secondary,html[data-theme="light"] .chip{background:#f
 .dock-art.playing{box-shadow:0 0 0 2px #71e5f566,0 0 22px #71e5f555;animation:dockPulse 2.2s ease-in-out infinite alternate}
 @keyframes dockPulse{to{box-shadow:0 0 0 3px #a68bff88,0 0 30px #a68bff66}}
 @media(max-width:760px){.vinyl-wrap{width:min(78%,220px)}.vinyl-arm{right:-7px;width:7px}}
-@media(prefers-reduced-motion:reduce){.orb,.hero-visual:before,.hero-visual:after,.profile-ring,.profile-avatar,.profile-eq span,.profile-trigger,.status-pill .dot,.vinyl-wrap .art,.dock-art.playing,.skeleton-row{animation:none!important}}
+@media(prefers-reduced-motion:reduce){body::before,body::after,.hero::before,.hero::after,.hero-spark,.orb,.hero-visual:before,.hero-visual:after,.profile-ring,.profile-avatar,.profile-eq span,.profile-trigger,.status-pill .dot,.vinyl-wrap .art,.dock-art.playing,.skeleton-row,.full-player.playing .vinyl-wrap{animation:none!important}}
+
+:root{--beam-a:#71e5f5aa;--beam-b:#af8bff99;--beam-c:#ff9ad588;--glass-blur:24px;--perspective:1100px}
+html[data-theme="light"]{--beam-a:#58d4f277;--beam-b:#8a6bff66;--beam-c:#ff7fa855}
+body{isolation:isolate}
+body::before,body::after{content:"";position:fixed;inset:-24%;pointer-events:none;z-index:-1;will-change:transform,opacity}
+body::before{background:conic-gradient(from 0deg at 50% 42%,transparent 0deg,var(--beam-a) 28deg,transparent 62deg,var(--beam-b) 128deg,transparent 180deg,var(--beam-c) 244deg,transparent 300deg,var(--beam-a) 360deg);filter:blur(70px);opacity:.34;mix-blend-mode:screen;animation:skyBeam 26s linear infinite,clearanceFlash 14s ease-in-out infinite}
+body::after{background-image:radial-gradient(circle,#ffffffcc 0 1px,transparent 1.6px),radial-gradient(circle,#8fe9ffaa 0 1.4px,transparent 2.2px),radial-gradient(circle,#d7b5ff99 0 1px,transparent 1.8px);background-size:130px 130px,190px 190px,250px 250px;background-position:0 0,45px 80px,110px 30px;opacity:.45;filter:drop-shadow(0 0 4px #8fe9ff88);animation:particleDrift 38s linear infinite}
+html[data-theme="light"] body::before{mix-blend-mode:multiply;opacity:.2}
+@keyframes skyBeam{to{transform:rotate(360deg) scale(1.15)}}
+@keyframes clearanceFlash{0%,92%,100%{opacity:.28}94%{opacity:.72}96%{opacity:.34}98%{opacity:.62}}
+@keyframes particleDrift{to{transform:translate3d(-130px,-190px,0)}}
+.hero,.card,.stat,.tile,.arcade-card,.playlist-card,.discovery-result,.profile-hero,.room-cover,.modal,.api-result,.private-video-row{position:relative;transform-style:preserve-3d;perspective:var(--perspective);box-shadow:var(--shadow),inset 0 1px #ffffff1f,inset 0 -1px #00000033}
+.hero:hover,.card:hover,.stat:hover,.tile:hover,.arcade-card:hover,.playlist-card:hover,.discovery-result:hover,.profile-hero:hover,.room-cover:hover{transform:perspective(var(--perspective)) rotateX(2.5deg) rotateY(-2.5deg) translateY(-3px);box-shadow:0 24px 64px #01051088,0 0 0 1px #8fe9ff55,0 0 40px #71e5f526}
+.hero::before{content:"";position:absolute;inset:-45%;z-index:-1;pointer-events:none;background:conic-gradient(from 130deg at 52% 50%,transparent 0deg,#bff8ff55 18deg,transparent 42deg,#a68bff4d 96deg,transparent 130deg,#ffd8f24d 220deg,transparent 264deg);filter:blur(26px);opacity:.7;animation:heroLight 18s linear infinite,clearanceFlash 14s ease-in-out infinite}
+.hero::after{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(circle at 12% 0%,#ffffff2e,transparent 36%),linear-gradient(115deg,transparent 30%,#ffffff1c 46%,transparent 62%);mix-blend-mode:screen;animation:heroSheen 9s ease-in-out infinite}
+html[data-theme="light"] .hero::before{opacity:.35}
+@keyframes heroLight{to{transform:rotate(360deg)}}
+@keyframes heroSheen{0%,100%{opacity:.35;transform:translateX(-12%)}50%{opacity:.9;transform:translateX(12%)}}
+.hero-spark{background-image:radial-gradient(circle,#ffffff99 0 1px,transparent 1.8px),radial-gradient(circle,#8fe9ff88 0 1.2px,transparent 2px),radial-gradient(circle,#d3b5ff88 0 1px,transparent 2px);background-size:70px 70px,110px 110px,150px 150px;animation:sparkFloat 24s linear infinite}
+@keyframes sparkFloat{to{background-position:70px -110px,-110px 55px,150px 150px}}
+.primary,.header-chip,.secondary,.chip,.rail nav button,.bottom-nav button,.play-btn,.icon-button{position:relative;overflow:hidden;isolation:isolate;transition:transform .22s cubic-bezier(.22,1,.36,1),box-shadow .22s,border-color .22s}
+.primary::after,.header-chip::after,.secondary::after,.chip::after,.play-btn::after{content:"";position:absolute;inset:-60% -30%;z-index:-1;background:linear-gradient(115deg,transparent 38%,#ffffff66 50%,transparent 62%);transform:translateX(-130%);transition:transform .65s ease}
+.primary:hover::after,.header-chip:hover::after,.secondary:hover::after,.chip:hover::after,.play-btn:hover::after{transform:translateX(130%)}
+.primary:hover,.header-chip:hover,.play-btn:hover{transform:perspective(600px) translateY(-2px) translateZ(12px) scale(1.02)}
+.secondary:hover,.chip:hover,.icon-button:hover{transform:perspective(600px) translateY(-2px) translateZ(8px)}
+.rail nav button:hover{transform:perspective(600px) translateX(4px) translateZ(10px)}
+.primary:active,.header-chip:active,.secondary:active,.chip:active,.bottom-nav button:active{transform:perspective(600px) scale(.97)}
+.hero-visual{perspective:600px;transform-style:preserve-3d}
+.orb{animation:orbFloat3d 7s ease-in-out infinite alternate}
+.hero-visual:before,.hero-visual:after{transform-style:preserve-3d;box-shadow:0 0 26px #8fe9ff44,inset 0 0 18px #ffffff22}
+@keyframes orbFloat3d{from{transform:translate3d(0,-5px,18px) rotateY(-12deg) rotateX(6deg) scale(.98)}to{transform:translate3d(0,6px,26px) rotateY(12deg) rotateX(-6deg) scale(1.04)}}
+.profile-orbit{perspective:700px;transform-style:preserve-3d}
+.profile-avatar{transform:translateZ(24px)}
+.vinyl-wrap{perspective:900px}
+.full-player.playing .vinyl-wrap{animation:vinylTilt 9s ease-in-out infinite alternate}
+.vinyl-wrap .art{box-shadow:0 26px 60px #010510bb,0 0 0 6px #0b1222,0 0 0 7px #8fe9ff44,0 0 60px #71e5f533,inset 0 0 42px #000b}
+@keyframes vinylTilt{from{transform:rotateX(7deg) rotateY(-8deg)}to{transform:rotateX(-4deg) rotateY(8deg)}}
+.dock,.bottom-nav,.header,.rail,.queue-rail{backdrop-filter:blur(var(--glass-blur)) saturate(140%);-webkit-backdrop-filter:blur(var(--glass-blur)) saturate(140%)}
+.dock{box-shadow:0 -18px 54px #010610aa,inset 0 1px #ffffff26}
+.dock-art{box-shadow:inset 0 1px #ffffff55,0 8px 20px #0007}
+@media(max-width:760px){body::before{filter:blur(48px);opacity:.22}body::after{opacity:.28}.hero::before{filter:blur(18px)}}
+@media(prefers-reduced-motion:reduce){body::before,body::after,.hero::before,.hero::after,.hero-spark,.orb,.hero-visual:before,.hero-visual:after,.profile-ring,.profile-avatar,.profile-eq span,.profile-trigger,.status-pill .dot,.vinyl-wrap .art,.dock-art.playing,.skeleton-row,.full-player.playing .vinyl-wrap{animation:none!important}.primary::after,.header-chip::after,.secondary::after,.chip::after,.play-btn::after{display:none}.hero:hover,.card:hover,.stat:hover,.tile:hover,.arcade-card:hover,.playlist-card:hover,.discovery-result:hover,.profile-hero:hover,.room-cover:hover,.primary:hover,.header-chip:hover,.secondary:hover,.chip:hover,.icon-button:hover,.play-btn:hover,.rail nav button:hover{transform:none!important}}
+

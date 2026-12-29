@@ -240,6 +240,15 @@ export function makeRoomServer(options:ServerOptions) {
     if(!bucket||t-bucket.start>=60_000){bucket={start:t,count:0};rate.set(user,bucket);}
     return ++bucket.count<=180;
   };
+  const thumbRate=new Map<string,{start:number;count:number}>();
+  const thumbThrottle=(key:string)=>{
+    const t=now();
+    if(thumbRate.size>=1024&&!thumbRate.has(key)){for(const [id,item] of thumbRate)if(t-item.start>=60_000)thumbRate.delete(id);}
+    let bucket=thumbRate.get(key);
+    if(!bucket&&thumbRate.size>=1024)return false;
+    if(!bucket||t-bucket.start>=60_000){bucket={start:t,count:0};thumbRate.set(key,bucket);}
+    return ++bucket.count<=60;
+  };
   const memberships=new Map<string,{expires:number;check:Promise<boolean>}>();
   let concurrent=0;
   const request=async(req:IncomingMessage,res:ServerResponse)=>{
@@ -256,8 +265,10 @@ export function makeRoomServer(options:ServerOptions) {
       if(path.startsWith('/api/stream/t/')&&player){await apiPlayer.stream(req,res,path.slice('/api/stream/t/'.length),readCookie('vynox_api_media'),(u,s)=>player.active(u,s));return;}
       if(path.startsWith('/api/stream/thumb/')&&req.method==='GET'&&player){
         const session=player.sessionFromToken(readCookie('vynox_api_media'));
-        if(!session||!player.active(session.user,session.id)){json(res,401,{error:'Access denied — open in Telegram.'});return;}
-        if(!throttle(session.user)){res.setHeader('Retry-After','60');json(res,429,{error:'Slow down'});return;}
+        if(session&&!player.active(session.user,session.id)){json(res,401,{error:'Access denied — open in Telegram.'});return;}
+        const authed=session&&player.active(session.user,session.id);
+        const key=authed?String(session.user):String(req.socket.remoteAddress??'anon');
+        if(!(authed?throttle(session.user):thumbThrottle(key))){res.setHeader('Retry-After','60');json(res,429,{error:'Slow down'});return;}
         await apiPlayer.thumb(res,path.slice('/api/stream/thumb/'.length));return;
       }
       json(res,404,{error:'Not found'});return;
@@ -338,7 +349,7 @@ export function makeRoomServer(options:ServerOptions) {
         json(res,405,{error:'Method not allowed.'});
       }catch(e){json(res,e instanceof LabError?400:500,{error:e instanceof LabError?e.message:'Unable to complete that operation.'});}return;
     }
-    if(path.startsWith('/api/player/')&&player){await player.handle(req,res,url,auth.user);return;}
+    if(path.startsWith('/api/player/')&&player){await player.handle(req,res,url,auth.user,origin.startsWith('https:'));return;}
     if(path==='/api/room/list'&&req.method==='GET'){
       const r=rooms.ownPrivate(auth.user);json(res,200,{own:r?{token:r.token,title:r.title,expires:r.expires}:null,
         launch:auth.room??null,shareBase:options.shareBase??null});return;

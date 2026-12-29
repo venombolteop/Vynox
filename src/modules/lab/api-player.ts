@@ -83,6 +83,28 @@ function httpsImage(value: unknown) {
     return url.href;
   } catch { return; }
 }
+function safeStreamUrl(value: unknown, base?: URL) {
+  if (!base) return;
+  let url: URL;
+  try { url = new URL(String(value ?? ''), base); } catch { return; }
+  if (url.username || url.password || url.href.length > 4096) return;
+  const loopbackBase = base.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(base.hostname);
+  if (url.protocol === 'http:') {
+    if (!loopbackBase || url.origin !== base.origin) return;
+  } else if (url.protocol !== 'https:' || privateImageHost(url.hostname)) return;
+  return url;
+}
+function youtubeId(value: unknown) {
+  if (typeof value !== 'string') return;
+  if (videoId.test(value)) return value;
+  try {
+    const url = new URL(value);
+    if (!['www.youtube.com', 'm.youtube.com', 'youtube.com', 'youtu.be', 'www.youtube-nocookie.com'].includes(url.hostname)) return;
+    const id = url.hostname === 'youtu.be' ? url.pathname.slice(1).split('/')[0]
+      : url.searchParams.get('v') ?? /^\/(?:embed|shorts|live|v)\/([^/]+)/.exec(url.pathname)?.[1];
+    return id && videoId.test(id) ? id : undefined;
+  } catch { return; }
+}
 
 export class ApiPlayer {
   private readonly base?: URL;
@@ -178,7 +200,8 @@ export class ApiPlayer {
     return createHmac('sha256', this.secret).update(section + '\n' + url).digest('hex').slice(0, 24);
   }
   private normalize(section: ApiSection, raw: unknown): ApiResult[] {
-    const items = (raw as Record<string, unknown>)?.results;
+    const root = raw as Record<string, unknown>;
+    const items = Array.isArray(raw) ? raw : Array.isArray(root?.results) ? root.results : Array.isArray(root?.items) ? root.items : undefined;
     if (!Array.isArray(items)) throw new Error('Invalid metadata');
     const out: ApiResult[] = [], seen = new Set<string>();
     for (const item of items.slice(0, 24)) {
@@ -186,15 +209,16 @@ export class ApiPlayer {
       const row = item as Record<string, unknown>;
       let url: string, title: string, channel = '', site = '', ytId: string | undefined;
       if (section === 'youtube') {
-        const vid = typeof row.id === 'string' ? row.id : '';
-        if (!videoId.test(vid) || row.available === false || row.is_live === true) continue;
+        if (row.available === false || row.is_live === true || row.isLive === true || row.live === true) continue;
+        const vid = youtubeId(row.id ?? row.videoId ?? row.video_id ?? row.url ?? row.link);
+        if (!vid) continue;
         ytId = vid;
         url = 'https://www.youtube.com/watch?v=' + vid;
-        title = cleanText(row.title, 160);
-        channel = cleanText(row.channel ?? row.uploader, 100);
+        title = cleanText(row.title ?? row.name, 160);
+        channel = cleanText(row.channel ?? row.uploader ?? row.author ?? row.channelTitle ?? row.creator, 100);
         site = 'YouTube';
       } else {
-        const rawUrl = typeof row.url === 'string' ? row.url : '';
+        const rawUrl = typeof row.url === 'string' ? row.url : typeof row.link === 'string' ? row.link : '';
         try {
           const parsed = new URL(rawUrl);
           if (parsed.protocol !== 'https:' || parsed.username || parsed.password || !adultHosts.has(parsed.hostname)) continue;
@@ -207,8 +231,8 @@ export class ApiPlayer {
       if (!title || seen.has(url)) continue;
       seen.add(url);
       const key = this.resultId(section, url);
-      const thumb = httpsImage(row.thumbnail);
-      const seconds = secondsOf(row.duration);
+      const thumb = httpsImage(row.thumbnail ?? row.thumb ?? row.thumbnailUrl ?? row.thumbnail_url);
+      const seconds = secondsOf(row.duration ?? row.lengthSeconds ?? row.seconds);
       if (thumb) this.images.set(key, thumb);
       out.push({
         id: key, title, channel, site, url, section,
@@ -264,10 +288,8 @@ export class ApiPlayer {
     if (mode === 'video' && height) payload.height = height;
     this.permit(user);
     const raw = await this.api('/v1/link', payload, 45_000) as Record<string, unknown>;
-    const stream = typeof raw.stream_url === 'string' ? raw.stream_url : '';
-    let upstream: URL;
-    try { upstream = new URL(stream); } catch { throw new LabError('Stream unavailable.'); }
-    if (!this.base || upstream.origin !== this.base.origin) throw new LabError('Stream origin is not allowed.');
+    const upstream = safeStreamUrl(raw.stream_url ?? raw.url, this.base);
+    if (!upstream) throw new LabError('Stream unavailable.');
     this.prune();
     if (this.tokens.size >= 512) {
       const oldest = this.tokens.keys().next().value;
@@ -282,9 +304,13 @@ export class ApiPlayer {
     };
   }
   private tokenFor(raw: unknown, session: unknown, active: (user: number, session: string) => boolean) {
-    if (typeof raw !== 'string' || !streamPattern.test(raw) || typeof session !== 'string' || !sessionPattern.test(session)) return;
+    if (typeof raw !== 'string' || !streamPattern.test(raw)) return;
     const token = this.tokens.get(raw);
-    if (!token || token.session !== session || !active(token.user, session)) return;
+    if (!token) return;
+    if (typeof session === 'string' && sessionPattern.test(session)) {
+      if (token.session !== session) return;
+    } else if (session !== undefined && session !== '') return;
+    if (!active(token.user, token.session)) return;
     if (token.expires <= this.now()) token.expires = this.now() + tokenTtl;
     return token;
   }
@@ -300,15 +326,27 @@ export class ApiPlayer {
     res.on('close', () => controller.abort());
     const timer = setTimeout(() => controller.abort(), 45_000);
     try {
-      const upstream = await this.fetcher(token.url, {
-        method: req.method === 'HEAD' ? 'HEAD' : 'GET', redirect: 'error', cache: 'no-store',
-        signal: controller.signal,
-        headers: { ...(this.mediaKey ? { 'x-api-key': this.mediaKey } : {}), ...(range ? { Range: range } : {}) },
-      });
-      clearTimeout(timer);
-      if (!upstream.ok || (req.method !== 'HEAD' && !upstream.body)) {
+      let target = new URL(token.url), method = req.method === 'HEAD' ? 'HEAD' : 'GET';
+      let upstream: Response | undefined;
+      for (let hop = 0; hop <= 3; hop++) {
+        upstream = await this.fetcher(target, {
+          method, redirect: 'manual', cache: 'no-store',
+          signal: controller.signal,
+          headers: { ...(this.base && target.origin === this.base.origin && this.mediaKey ? { 'x-api-key': this.mediaKey } : {}), ...(range ? { Range: range } : {}) },
+        });
+        if (upstream.status < 300 || upstream.status >= 400) break;
+        const location = upstream.headers.get('location'), status = upstream.status;
         await upstream.body?.cancel().catch(() => {});
-        res.writeHead(upstream.status === 416 ? 416 : 502, { 'Cache-Control': 'private, no-store' });
+        upstream = undefined;
+        const next = hop < 3 ? safeStreamUrl(location, this.base) : undefined;
+        if (!next) break;
+        if (status === 303) method = 'GET';
+        target = next;
+      }
+      clearTimeout(timer);
+      if (!upstream || (!upstream.ok && upstream.status !== 416) || (method !== 'HEAD' && upstream.status !== 416 && !upstream.body)) {
+        await upstream?.body?.cancel().catch(() => {});
+        res.writeHead(upstream?.status === 416 ? 416 : 502, { 'Cache-Control': 'private, no-store' });
         res.end(); return;
       }
       const type = upstream.headers.get('content-type') ?? (token.mode === 'video' ? 'video/mp4' : 'audio/mpeg');
@@ -320,7 +358,7 @@ export class ApiPlayer {
       const rangeValue = upstream.headers.get('content-range');
       if (rangeValue) headers['Content-Range'] = rangeValue;
       res.writeHead(upstream.status, headers);
-      if (req.method === 'HEAD' || !upstream.body) { await upstream.body?.cancel().catch(() => {}); res.end(); return; }
+      if (method === 'HEAD' || !upstream.body) { await upstream.body?.cancel().catch(() => {}); res.end(); return; }
       await pipeline(Readable.fromWeb(upstream.body as never), res).catch(() => {});
     } catch {
       clearTimeout(timer);

@@ -95,7 +95,7 @@ test('API player serves signed YouTube/adult streams, enforces 18+ consent, Rang
     assert.equal(yt.status, 'ok'); assert.equal(yt.results.length, 1);
     assert.deepEqual(yt.results[0].modes, ['audio', 'video']);
     assert.match(yt.results[0].thumbnail, /^\/api\/stream\/thumb\/[a-f0-9]{24}$/);
-    assert.equal((await fetch(root + yt.results[0].thumbnail)).status, 401);
+    assert.equal((await fetch(root + yt.results[0].thumbnail)).status, 200);
     const thumb = await fetch(root + yt.results[0].thumbnail, { headers: { cookie } });
     assert.equal(thumb.status, 200); assert.equal(await thumb.text(), 'JPEGDATA');
 
@@ -106,7 +106,8 @@ test('API player serves signed YouTube/adult streams, enforces 18+ consent, Rang
     const range = await fetch(root + audio.stream, { headers: { cookie, range: 'bytes=0-3' } });
     assert.equal(range.status, 206); assert.equal(range.headers.get('content-range'), 'bytes 0-3/15');
     assert.equal(await range.text(), 'AUDI');
-    assert.equal((await fetch(root + audio.stream)).status, 403);
+    assert.equal((await fetch(root + audio.stream)).status, 200);
+    assert.equal((await fetch(root + '/api/stream/t/' + 'f'.repeat(32))).status, 403);
     assert.equal((await fetch(root + audio.stream, { headers: { cookie: 'vynox_api_media=' + 'a'.repeat(48) } })).status, 403);
 
     const video = await (await req('/api/player/api-link', 10, sid, { id: yt.results[0].id, mode: 'video', height: 720 })).json();
@@ -143,6 +144,104 @@ test('API player serves signed YouTube/adult streams, enforces 18+ consent, Rang
     assert.ok(limited, 'api-link must obey the upstream quota');
   } finally {
     server.closeAllConnections(); if (server.listening) await new Promise(r => server.close(r));
+    upstream.closeAllConnections(); if (upstream.listening) await new Promise(r => upstream.close(r));
+    rooms.close(); apiPlayer.close(); await jobs.close(); player.close(); await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('API player accepts relative and CDN redirect stream URLs, normalizes YouTube shapes and never leaks media key', async () => {
+  const key = 'secret-media-key';
+  let linkCalls = 0;
+  const upstream = createServer((req, res) => {
+    if (req.url?.startsWith('/img')) { res.writeHead(200, { 'content-type': 'image/jpeg' }); res.end('JPEGDATA'); return; }
+    if (req.headers['x-api-key'] !== key) { res.writeHead(401); res.end(); return; }
+    if (req.url === '/v1/search') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ results: [
+        { videoId: 'dQw4w9WgXcQ', title: 'Tolerant Result', channel: 'Channel', lengthSeconds: 212, thumbnail: 'https://img.example.com/t.jpg', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+        { videoId: 'short', title: 'Bad ID' },
+      ] }));
+      return;
+    }
+    if (req.url?.startsWith('/v1/link')) {
+      linkCalls++;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ stream_url: linkCalls === 1 ? '/media/relative' : 'https://cdn.example.com/voice/redirect' }));
+      return;
+    }
+    if (req.url === '/media/relative') {
+      res.writeHead(200, { 'content-type': 'audio/mpeg', 'content-length': '8' });
+      res.end('RELATIVE');
+      return;
+    }
+    res.writeHead(404); res.end();
+  });
+  await new Promise(r => upstream.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${upstream.address().port}`;
+  const cdn = createServer((req, res) => {
+    if (req.headers['x-api-key']) { res.writeHead(403); res.end(); return; }
+    if (req.url === '/redirect') {
+      res.writeHead(302, { location: 'https://cdn.example.com/voice/final' }); res.end(); return;
+    }
+    if (req.url === '/final') {
+      if (req.headers.range === 'bytes=0-3') {
+        res.writeHead(206, { 'content-type': 'video/mp4', 'content-range': 'bytes 0-3/8', 'content-length': '4', 'accept-ranges': 'bytes' });
+        res.end('CDNN'); return;
+      }
+      res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': '8' });
+      res.end('CDNVIDEO'); return;
+    }
+    res.writeHead(404); res.end();
+  });
+  await new Promise(r => cdn.listen(0, '127.0.0.1', r));
+  const cdnPort = cdn.address().port;
+  const dir = await mkdtemp(join(tmpdir(), 'vynox-api-cdn-'));
+  const token = '42:fixture-cdn', now = Date.now();
+  const lib = new PlayerLibrary(join(dir, 'media'), join(dir, 'db'));
+  const jobs = new LabJobs(join(dir, 'work'), 1, 8, 0);
+  const player = new PlayerApi(lib, () => now);
+  const rooms = new ListeningRooms(join(dir, 'rooms'), () => now);
+  const apiPlayer = new ApiPlayer({ base, key, adultEnabled: true, fetcher: (input, init) => {
+    const raw = String(input);
+    const url = raw.startsWith('https://img.example.com/') ? base + '/img'
+      : raw.startsWith('https://cdn.example.com/') ? `http://127.0.0.1:${cdnPort}${new URL(raw).pathname.replace('/voice', '')}`
+      : raw;
+    return fetch(url, init);
+  } });
+  const server = makeRoomServer({ rooms, player, apiPlayer, botToken: token, origin: 'https://music.example.com', member: async () => false, now: () => now });
+  function signed(user) {
+    const p = new URLSearchParams({ auth_date: String(Math.floor(now / 1000)), user: JSON.stringify({ id: user, first_name: 'CDN USER' }) });
+    const d = [...p].sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => k + '=' + v).join('\n');
+    p.set('hash', createHmac('sha256', createHmac('sha256', 'WebAppData').update(token).digest()).update(d).digest('hex'));
+    return p.toString();
+  }
+  try {
+    await new Promise(r => server.listen(0, '127.0.0.1', r));
+    const root = 'http://127.0.0.1:' + server.address().port;
+    const req = (path, user, sid, data) => fetch(root + path, {
+      method: data === undefined ? 'GET' : 'POST',
+      headers: { authorization: 'TMA ' + signed(user), ...(sid ? { 'x-vynox-session': sid } : {}), ...(data === undefined ? {} : { 'content-type': 'application/json' }) },
+      ...(data === undefined ? {} : { body: JSON.stringify(data) }),
+    });
+    const sid = (await (await req('/api/player/bootstrap', 11)).json()).session;
+    const yt = await (await req('/api/player/api-search?section=youtube&q=tolerant', 11, sid)).json();
+    assert.equal(yt.status, 'ok'); assert.equal(yt.results.length, 1);
+    assert.equal(yt.results[0].videoId, 'dQw4w9WgXcQ');
+    assert.equal(yt.results[0].seconds, 212);
+    assert.equal((await fetch(root + yt.results[0].thumbnail)).status, 200);
+
+    const relative = await (await req('/api/player/api-link', 11, sid, { id: yt.results[0].id, mode: 'audio' })).json();
+    const relativeStream = await fetch(root + relative.stream);
+    assert.equal(relativeStream.status, 200); assert.equal(await relativeStream.text(), 'RELATIVE');
+
+    const cdnLink = await (await req('/api/player/api-link', 11, sid, { id: yt.results[0].id, mode: 'video', height: 360 })).json();
+    const cdnStream = await fetch(root + cdnLink.stream, { headers: { range: 'bytes=0-3' } });
+    assert.equal(cdnStream.status, 206); assert.equal(cdnStream.headers.get('content-range'), 'bytes 0-3/8');
+    assert.equal(await cdnStream.text(), 'CDNN');
+    assert.doesNotMatch(root + cdnLink.stream, /key/);
+  } finally {
+    server.closeAllConnections(); if (server.listening) await new Promise(r => server.close(r));
+    cdn.closeAllConnections(); if (cdn.listening) await new Promise(r => cdn.close(r));
     upstream.closeAllConnections(); if (upstream.listening) await new Promise(r => upstream.close(r));
     rooms.close(); apiPlayer.close(); await jobs.close(); player.close(); await rm(dir, { recursive: true, force: true });
   }

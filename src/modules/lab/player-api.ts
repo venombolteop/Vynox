@@ -100,13 +100,13 @@ export class PlayerApi{
   if(req.method==='HEAD'){res.end();return;}
   await pipeline(createReadStream(file,{start,end}),res).catch(()=>{});
  }
- async handle(req:IncomingMessage,res:ServerResponse,url:URL,user:number){
+  async handle(req:IncomingMessage,res:ServerResponse,url:URL,user:number,secure=true){
   try{
    const route=url.pathname.slice(this.prefix.length);
    if(route==='/upload'||route.startsWith('/job')){playerJson(res,404,{error:'Not found.'});return;}
    if(url.pathname===this.prefix+'/bootstrap'&&req.method==='GET'){
     const session=this.bootstrap(user,req.headers[this.sessionHeader]);
-    res.setHeader('Set-Cookie',this.cookieName+'='+session.id+'; Path='+this.prefix+'/media; Max-Age=3600; Secure; HttpOnly; SameSite=Strict');
+     res.setHeader('Set-Cookie',this.cookieName+'='+session.id+'; Path='+this.prefix+'/media; Max-Age=3600'+(secure?'; Secure':'')+'; HttpOnly; SameSite=Strict');
     playerJson(res,200,{session:session.id,...this.library.dashboard(user)});return;
    }
    if(!this.active(user,req.headers[this.sessionHeader])){playerJson(res,409,{error:'This player session is no longer active. Reopen in Telegram.'});return;}
