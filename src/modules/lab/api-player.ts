@@ -273,10 +273,38 @@ export class ApiPlayer {
     const item = this.results.get(id);
     return item && item.expires > this.now() ? item.value : undefined;
   }
-  async link(user: number, session: string, id: unknown, requested: unknown, rawHeight: unknown) {
+  private resultFromHistory(id: unknown, row: unknown): ApiResult | undefined {
+    if (typeof id !== 'string' || !/^[a-f0-9]{24}$/.test(id) || !row || typeof row !== 'object') return;
+    const saved = row as Record<string, unknown>;
+    if (saved.id !== 'ext:' + id) return;
+    const title = cleanText(saved.title, 160);
+    if (!title) return;
+    const section = saved.section === 'adult' ? 'adult' : saved.section === 'youtube' ? 'youtube' : undefined;
+    if (!section) return;
+    let url: string;
+    if (section === 'youtube') {
+      const vid = youtubeId(saved.url);
+      if (!vid) return;
+      url = 'https://www.youtube.com/watch?v=' + vid;
+    } else {
+      try {
+        const parsed = new URL(String(saved.url));
+        if (parsed.protocol !== 'https:' || parsed.username || parsed.password || !adultHosts.has(parsed.hostname)) return;
+        url = parsed.href;
+      } catch { return; }
+    }
+    const thumbnail = typeof saved.thumb === 'string' && saved.thumb.startsWith('/api/stream/thumb/' + id) && saved.thumb.length <= 120 ? saved.thumb : undefined;
+    return {
+      id, title, channel: cleanText(saved.artist, 100), site: cleanText(saved.artist, 40), url, section,
+      ...(secondsOf(saved.seconds) ? { seconds: secondsOf(saved.seconds) } : {}),
+      ...(thumbnail ? { thumbnail } : {}),
+      modes: section === 'adult' ? ['video'] : ['audio', 'video'],
+    };
+  }
+  async link(user: number, session: string, id: unknown, requested: unknown, rawHeight: unknown, fallback?: unknown) {
     if (!Number.isSafeInteger(user) || user < 1) throw new LabError('Invalid user.');
     if (requested !== 'audio' && requested !== 'video') throw new LabError('Choose audio or video.');
-    const item = this.getResult(id);
+    const item = this.getResult(id) ?? this.resultFromHistory(id, fallback);
     if (!item) throw new LabError('Search again and choose a result.');
     let mode: ApiMode = requested;
     if (item.section === 'adult') {

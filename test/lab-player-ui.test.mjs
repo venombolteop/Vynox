@@ -458,6 +458,11 @@ test('upload and import controls are removed; animated profile and spinning viny
   await app.click(app.id('expandPlayer'));
   const vinyl=app.id('modalBody').querySelector('.vinyl-wrap');
   assert.ok(vinyl);assert.ok(vinyl.querySelector('.art'));assert.ok(vinyl.querySelector('.vinyl-arm'));
+  const panel=app.id('modalBody').querySelector('.full-player');
+  assert.equal(panel.classList.contains('playing'),true);
+  panel.classList.remove('playing');
+  app.id('audio').dispatch('playing');
+  assert.equal(panel.classList.contains('playing'),true);
 });
 
 const externalHistoryEntry={

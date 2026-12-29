@@ -135,7 +135,7 @@
  function removeQueue(id){const index=player.queue.indexOf(id);if(index<0)return;player.queue.splice(index,1);
   if(player.current===id){audio.pause();clearBufferedMedia();audio.removeAttribute('src');audio.load();loadedTrack=null;player.current=null;player.position=0;player.mode='audio';}scheduleSave();render();updateDock()}
  function selectTrack(id,collection,requestedMode,sourceChoice){const t=own(id);if(!t)return false;
-   if(collection&&externalTracks.has(id))externalQueue=[...new Set(collection.filter(i=>own(i)))];
+   if(collection&&externalTracks.has(id))externalQueue=[...new Set(collection.filter(i=>externalTracks.has(i)))];
    else{if(collection)player.queue=[...new Set(collection.filter(i=>localTrack(i)))];if(localTrack(id)&&!player.queue.includes(id))player.queue.push(id);}
   const same=player.current===id,preferred=requestedMode||(same?player.mode:null);
   const mode=t.kind==='video'&&(t.audio===false||preferred!=='audio')?'video':'audio';
@@ -182,6 +182,8 @@
   if(!dragging)$('progress').value=pos||0;$('progress').disabled=!!r&&!r.host;
   const full=$('fullProgress');if(full){full.max=duration||1;if(!fullDragging)full.value=pos||0;$('fullElapsed').textContent=time(pos);$('fullLength').textContent=time(duration)}
   const roomSeek=$('roomSeek');if(roomSeek&&r&&!roomDrag){roomSeek.max=duration;roomSeek.value=pos;$('roomTime').textContent=time(pos)+' / '+time(duration)}
+  const fullPanel=$('modalBody').querySelector('.full-player');if(fullPanel)fullPanel.classList.toggle('playing',!audio.paused&&!r);
+  const dockArt=$('nowArtwork');if(dockArt)dockArt.classList.toggle('playing',!audio.paused||!!r?.playing);
  }
  function setIcon(node,name){node.replaceChildren(icon(name))}
  function updateDock(){
@@ -822,7 +824,7 @@
    media.addEventListener('pause',()=>{if(audio===media){clearBuffer();updateDock();scheduleSave()}});media.addEventListener('ended',()=>{if(audio===media)nextPersonal(true)});media.addEventListener('timeupdate',()=>{if(audio===media)nowProgress()});
     media.addEventListener('waiting',()=>{if(audio===media)delayBuffer('Buffering…')});
     media.addEventListener('stalled',()=>{if(audio!==media)return;delayBuffer('Reconnecting…');clearStall();stallTimer=setTimeout(()=>{if(audio===media&&!media.paused&&media.readyState<3)void recoverApiMedia(media)},8000)});
-    media.addEventListener('playing',()=>{if(audio===media){clearStall();clearBuffer()}});media.addEventListener('canplay',()=>{if(audio===media){clearStall();clearBuffer()}});
+    media.addEventListener('playing',()=>{if(audio===media){clearStall();clearBuffer();updateDock()}});media.addEventListener('canplay',()=>{if(audio===media){clearStall();clearBuffer()}});
     media.addEventListener('error',()=>{if(audio!==media||!media.getAttribute('src')||media.getAttribute('src').startsWith('data:'))return;clearStall();clearBuffer();void recoverApiMedia(media).then(ok=>{if(!ok)toast('Could not load media. Try again or search once more.')})});}
    if('mediaSession' in navigator){try{navigator.mediaSession.setActionHandler('play',togglePersonal);navigator.mediaSession.setActionHandler('pause',()=>audio.pause());navigator.mediaSession.setActionHandler('nexttrack',()=>nextPersonal());navigator.mediaSession.setActionHandler('previoustrack',previousPersonal);
     navigator.mediaSession.setActionHandler('seekto',e=>{if(Number.isFinite(e?.seekTime))seekPersonal(e.seekTime)});

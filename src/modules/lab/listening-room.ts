@@ -323,7 +323,8 @@ export function makeRoomServer(options:ServerOptions) {
         if(path==='/api/player/api-search'&&req.method==='GET'){json(res,200,await apiPlayer.search(auth.user,main,url.searchParams.get('section'),url.searchParams.get('q')));return;}
         if(path==='/api/player/api-link'&&req.method==='POST'){
           const data=await body(req).catch(()=>{throw new LabError('Invalid request.');});
-          json(res,200,await apiPlayer.link(auth.user,main,data.id,data.mode,data.height));return;
+          const saved=player.library.history(auth.user).find(h=>h.id==='ext:'+String(data?.id));
+          json(res,200,await apiPlayer.link(auth.user,main,data.id,data.mode,data.height,saved));return;
         }
         if(path==='/api/player/api-lyrics'&&req.method==='GET'){json(res,200,await apiPlayer.lyrics(auth.user,main,url.searchParams.get('title'),url.searchParams.get('artist'),Number(url.searchParams.get('duration'))));return;}
         json(res,405,{error:'Method not allowed.'});

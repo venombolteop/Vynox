@@ -63,7 +63,7 @@ test('API player serves signed YouTube/adult streams, enforces 18+ consent, Rang
   await new Promise(r => upstream.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${upstream.address().port}`;
   const dir = await mkdtemp(join(tmpdir(), 'vynox-api-http-'));
-  const token = '42:fixture-api', now = Date.now();
+  const token = '42:fixture-api'; let now = Date.now();
   const lib = new PlayerLibrary(join(dir, 'media'), join(dir, 'db'));
   const jobs = new LabJobs(join(dir, 'work'), 1, 8, 0);
   const player = new PlayerApi(lib, () => now);
@@ -109,6 +109,16 @@ test('API player serves signed YouTube/adult streams, enforces 18+ consent, Rang
     assert.equal((await fetch(root + audio.stream)).status, 200);
     assert.equal((await fetch(root + '/api/stream/t/' + 'f'.repeat(32))).status, 403);
     assert.equal((await fetch(root + audio.stream, { headers: { cookie: 'vynox_api_media=' + 'a'.repeat(48) } })).status, 200);
+
+    const heard = await req('/api/player/heard', 10, sid, { track: {
+      id: 'ext:' + yt.results[0].id, title: 'Big Buck Bunny', artist: 'Blender', kind: 'audio',
+      thumb: yt.results[0].thumbnail, seconds: 635, section: 'youtube',
+      url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ', modes: ['audio', 'video'],
+    } });
+    assert.equal(heard.status, 200);
+    now += 31 * 60_000;
+    const savedLink = await (await req('/api/player/api-link', 10, sid, { id: yt.results[0].id, mode: 'audio' })).json();
+    assert.equal((await fetch(root + savedLink.stream, { headers: { cookie } })).status, 200);
 
     const video = await (await req('/api/player/api-link', 10, sid, { id: yt.results[0].id, mode: 'video', height: 720 })).json();
     assert.equal(video.mode, 'video'); assert.equal(video.quality, '360p');
