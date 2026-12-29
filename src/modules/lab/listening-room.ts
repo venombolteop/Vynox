@@ -333,6 +333,10 @@ export function makeRoomServer(options:ServerOptions) {
           if(image)player.library.setImageUrl(auth.user,'ext:'+String(data.id),image);
           json(res,200,link);return;
         }
+        if(path==='/api/player/api-permalink'&&req.method==='POST'){
+          const data=await body(req).catch(()=>{throw new LabError('Invalid request.');});
+          json(res,200,await apiPlayer.linkPermalink(auth.user,main,data?.permalink,data?.mode??'audio',player.library.history(auth.user)));return;
+        }
         if(path==='/api/player/api-lyrics'&&req.method==='GET'){json(res,200,await apiPlayer.lyrics(auth.user,main,url.searchParams.get('title'),url.searchParams.get('artist'),Number(url.searchParams.get('duration'))));return;}
         json(res,405,{error:'Method not allowed.'});
       }catch(e){json(res,e instanceof LabError?400:500,{error:e instanceof LabError?e.message:'Media API unavailable.'});}return;

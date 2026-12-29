@@ -38,7 +38,16 @@ test('API player serves signed YouTube/adult streams, enforces 18+ consent, Rang
     }
     if (req.url?.startsWith('/v1/link')) {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ stream_url: `http://127.0.0.1:${upstream.address().port}/media`, title: 'Stream', quality: '360p' }));
+      res.end(JSON.stringify({ stream_url: '/stream/abc12345678', title: 'Stream', quality: '360p' }));
+      return;
+    }
+    if (req.url === '/stream/abc12345678') {
+      if (req.headers.range === 'bytes=0-3') {
+        res.writeHead(206, { 'content-type': 'audio/mpeg', 'content-range': 'bytes 0-3/15', 'content-length': '4', 'accept-ranges': 'bytes' });
+        res.end('AUDI'); return;
+      }
+      res.writeHead(200, { 'content-type': 'audio/mpeg', 'content-length': '15', 'accept-ranges': 'bytes' });
+      res.end(req.method === 'HEAD' ? undefined : 'AUDIOVIDEOBYTES');
       return;
     }
     if (req.url === '/v1/lyrics') {
@@ -102,6 +111,10 @@ test('API player serves signed YouTube/adult streams, enforces 18+ consent, Rang
 
     const audio = await (await req('/api/player/api-link', 10, sid, { id: yt.results[0].id, mode: 'audio' })).json();
     assert.match(audio.stream, /^\/api\/stream\/t\/[a-f0-9]{32}$/);
+    assert.match(audio.permalink, /^\/stream\/[A-Za-z0-9_-]{6,32}$/);
+    assert.equal(audio.share, '/?api=' + yt.results[0].id);
+    const fromPermalink = await (await req('/api/player/api-permalink', 10, sid, { permalink: audio.permalink, mode: 'audio' })).json();
+    assert.equal((await fetch(root + fromPermalink.stream, { headers: { cookie } })).status, 200);
     assert.equal((await fetch(root + audio.stream, { headers: { cookie } })).status, 200);
     assert.equal((await fetch(root + audio.stream, { headers: { cookie }, method: 'HEAD' })).status, 200);
     const range = await fetch(root + audio.stream, { headers: { cookie, range: 'bytes=0-3' } });
@@ -114,7 +127,7 @@ test('API player serves signed YouTube/adult streams, enforces 18+ consent, Rang
     const heard = await req('/api/player/heard', 10, sid, { track: {
       id: 'ext:' + yt.results[0].id, title: 'Big Buck Bunny', artist: 'Blender', kind: 'audio',
       thumb: yt.results[0].thumbnail, seconds: 635, section: 'youtube',
-      url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ', modes: ['audio', 'video'],
+      url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ', modes: ['audio', 'video'], permalink: audio.permalink,
     } });
     assert.equal(heard.status, 200);
     now += 31 * 60_000;

@@ -348,11 +348,48 @@ export class ApiPlayer {
     }
     const token = randomBytes(16).toString('hex');
     this.tokens.set(token, { url: upstream.href, user, session, adult: item.section === 'adult', mode, expires: this.now() + tokenTtl });
+    const permalink = /^\/stream\/[A-Za-z0-9_-]{6,32}$/.test(upstream.pathname) ? upstream.pathname : undefined;
     return {
       id: item.id, title: cleanText(raw.title, 160) || item.title, mode,
       stream: '/api/stream/t/' + token, seconds: secondsOf(raw.duration) ?? item.seconds,
       quality: cleanText(raw.quality, 20), thumbnail: item.thumbnail, section: item.section,
+      ...(permalink ? { permalink, share: '/?api=' + item.id } : {}),
     };
+  }
+  async linkPermalink(user: number, session: string, raw: unknown, requested: unknown, fallback?: unknown) {
+    if (!Number.isSafeInteger(user) || user < 1) throw new LabError('Invalid user.');
+    if (requested !== 'audio' && requested !== 'video') throw new LabError('Choose audio or video.');
+    if (typeof raw !== 'string' || !/^\/(?:stream\/)?[A-Za-z0-9_-]{6,32}$/.test(raw)) throw new LabError('Invalid permalink.');
+    const path = raw.startsWith('/stream/') ? raw : '/stream/' + raw;
+    const target = safeStreamUrl(path, this.base);
+    if (!target || target.origin !== this.base?.origin) throw new LabError('Invalid permalink.');
+    const saved = this.findHistoryForPermalink(path, fallback);
+    const savedId = typeof saved?.id === 'string' && saved.id.startsWith('ext:') ? saved.id.slice(4) : undefined;
+    const item = (savedId ? this.resultFromHistory(savedId, saved) : undefined) ?? this.getResult(savedId);
+    if (item?.section === 'adult') {
+      this.requireAdult(user, session);
+      if (requested !== 'video') throw new LabError('Adult videos are video-only with audio.');
+    }
+    this.prune();
+    if (this.tokens.size >= 512) {
+      const oldest = this.tokens.keys().next().value;
+      if (oldest !== undefined) this.tokens.delete(oldest);
+    }
+    const token = randomBytes(16).toString('hex');
+    this.tokens.set(token, { url: target.href, user, session, adult: item?.section === 'adult', mode: requested as ApiMode, expires: this.now() + tokenTtl });
+    return {
+      id: item?.id ?? 'permalink', title: item?.title ?? 'Permalink stream', mode: requested,
+      stream: '/api/stream/t/' + token, seconds: item?.seconds, thumbnail: item?.thumbnail,
+      section: item?.section ?? 'youtube', permalink: path, share: item ? '/?api=' + item.id : undefined,
+    };
+  }
+  private findHistoryForPermalink(path: string, fallback: unknown) {
+    if (Array.isArray(fallback)) {
+      for (const row of fallback) {
+        if (row && typeof row === 'object' && String((row as Record<string, unknown>).permalink) === path) return row as Record<string, unknown>;
+      }
+    }
+    return;
   }
   private tokenFor(raw: unknown, session: unknown, active: (user: number, session: string) => boolean) {
     if (typeof raw !== 'string' || !streamPattern.test(raw)) return;

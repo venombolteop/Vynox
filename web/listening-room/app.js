@@ -217,7 +217,8 @@
    const volume=document.createElement('input');volume.type='range';volume.min='0';volume.max='1';volume.step='.01';volume.value=player.volume;volume.id='fullVolume';volume.setAttribute('aria-label','Volume');volume.oninput=()=>setVolume(volume.value);
    const extras=el('div','button-row');extras.append(add(el('label','field'),el('strong','','Volume'),volume));
     extras.append(choose([['.75','0.75×'],['1','1×'],['1.25','1.25×'],['1.5','1.5×']],String(player.speed),v=>{player.speed=Number(v);personalAudio.playbackRate=personalVideo.playbackRate=audio.playbackRate=player.speed;scheduleSave()}));
-    extras.append(click('Lyrics',()=>openLyrics(t),'secondary','lyrics'));
+     extras.append(click('Lyrics',()=>openLyrics(t),'secondary','lyrics'));
+     if(t.resultId)extras.append(ib('share','Copy permalink',()=>copyPermalink(t),'icon-button','share'));
    if(player.mode==='video')extras.append(ib('fullscreen','Fullscreen',()=>fullscreenVideo(),'icon-button','fullscreen'));
    if(player.mode==='video'&&t.resultId)extras.append(ib('pip','Picture in picture',()=>pictureInPicture(),'icon-button','pip'));
    p.append(extras);
@@ -344,7 +345,8 @@
      audio:true,seconds:r.seconds,thumb:r.thumbnail,section:r.section,resultId:r.id,url:r.url,modes:r.modes,streams:{},streamsReady:false};
     externalTracks.set(id,t);}
    const link=await json('/api/player/api-link',{id:r.id,mode:selected,...(selected==='video'&&apiQuality?{height:apiQuality}:{})});
-    t.streams[selected]=link.stream;t.streamsReady=true;if(selected==='video')t.kind='video';t.audio=true;if(link.seconds)t.seconds=link.seconds;if(link.quality)t.quality=link.quality;
+     t.streams[selected]=link.stream;t.streamsReady=true;if(selected==='video')t.kind='video';t.audio=true;if(link.seconds)t.seconds=link.seconds;if(link.quality)t.quality=link.quality;
+     if(link.permalink)t.permalink=link.permalink;if(link.share)t.share=link.share;
    const collection=(results||[r]).map(x=>'ext:'+x.id);
    playTrack(id,collection,false,selected);
    if(r.section==='adult'||selected==='video')toast('Playing video with audio from '+t.artist);
@@ -357,7 +359,7 @@
    if(externalLinks.has(key))return externalLinks.get(key);
    const task=json('/api/player/api-link',{id:t.resultId,mode:wanted,...(wanted==='video'&&apiQuality?{height:apiQuality}:{})}).then(link=>{
     t.streams=t.streams||{};t.streams[wanted]=link.stream;t.streamsReady=true;
-    if(link.seconds)t.seconds=link.seconds;if(link.quality)t.quality=link.quality;return link;
+     if(link.seconds)t.seconds=link.seconds;if(link.quality)t.quality=link.quality;if(link.permalink)t.permalink=link.permalink;if(link.share)t.share=link.share;return link;
    }).finally(()=>externalLinks.delete(key));
    externalLinks.set(key,task);return task;
   }
@@ -372,10 +374,17 @@
     actions.append(click('Audio',()=>playApiResult(r,'audio',results),'chip','music'),
       click('Video'+(apiQuality?' · '+apiQuality+'p':''),()=>playApiResult(r,'video',results),'chip','play'),
      ib('queue','Add to queue',()=>enqueueApiResult(r),'icon-button','queue'));
-    if(r.url)actions.append(ib('arrow','Open on YouTube',()=>openProvider(r.url),'icon-button','arrow'));
+     if(r.url)actions.append(ib('arrow','Open on YouTube',()=>openProvider(r.url),'icon-button','arrow'));
+    }
+    if(r.id)actions.append(ib('share','Copy permalink',()=>copyPermalink({id:r.id,resultId:r.resultId||r.id,share:r.share}),'icon-button','share'));
+    row.append(meta,actions);return row;
    }
-   row.append(meta,actions);return row;
-  }
+   function permalinkPath(value){const text=String(value||'').trim();const m=/(?:^|\/)stream\/([A-Za-z0-9_-]{6,32})(?:[/?#].*)?$/.exec(text);return m?'/stream/'+m[1]:/^\/[A-Za-z0-9_-]{6,32}$/.test(text)?'/stream/'+text.slice(1):undefined}
+   async function copyPermalink(t){const url=t.share||location.origin+'/?api='+encodeURIComponent(t.resultId||String(t.id).replace(/^ext:./,''));try{await navigator.clipboard.writeText(url);toast('Permalink copied')}catch{openProvider(url)}}
+   async function playPermalink(value){const link=await json('/api/player/api-permalink',{permalink:value,mode:player.mode==='video'?'video':'audio'});
+     const id='ext:'+String(link.id),t={id,title:link.title,artist:'Permalink',kind:link.mode,audio:true,seconds:link.seconds,thumb:link.thumbnail,section:link.section,resultId:link.id,url:'',modes:[],streams:{},streamsReady:false,permalink:link.permalink,share:link.share};
+     externalTracks.set(id,t);playTrack(id,[id],false,link.mode);
+   }
   async function refreshAdultAccess(){
    const serial=++adultAccessSerial;
    try{const data=await json('/api/player/adult/access');if(serial!==adultAccessSerial)return;adultAccess=data;}
@@ -441,8 +450,9 @@
     const update=()=>{const serial=++searchSerial;searchQuery=search.value;const q=searchQuery.trim();const found=dashboard.tracks.filter(t=>(t.title+' '+t.artist).toLowerCase().includes(q.toLowerCase()));
       local.replaceChildren(line(q?'Your media · '+found.length:'All media'),list(found,{emptyTitle:q?'No matching local media':'Your library is empty',emptyText:q?'Search the API below or try another title.':'Your library is read-only; stream from the API below.'}));
      recentBox.hidden=!!q;paintRecent();
-     clearTimeout(queryTimer);external.replaceChildren();if(!q)return;
-     const fallback='https://www.youtube.com/results?search_query='+encodeURIComponent(q);
+      clearTimeout(queryTimer);external.replaceChildren();if(!q)return;
+      const linkPath=permalinkPath(q);if(linkPath){void playPermalink(linkPath);return}
+      const fallback='https://www.youtube.com/results?search_query='+encodeURIComponent(q);
      external.append(line('YouTube · '+(apiMode==='audio'?'audio':'video')),add(el('div','card loading-state'),el('div','skeleton-row'),el('div','skeleton-row'),el('div','skeleton-row')));
      queryTimer=setTimeout(async()=>{if(page!=='search'||serial!==searchSerial||!external.isConnected)return;try{rememberSearch(q);paintRecent();const data=await json('/api/player/api-search?section=youtube&q='+encodeURIComponent(q));if(page!=='search'||serial!==searchSerial)return;
      const results=Array.isArray(data.results)?data.results:[];
@@ -820,7 +830,7 @@
        for(const media of [personalAudio,personalVideo]){let stallTimer;const clearStall=()=>{clearTimeout(stallTimer);stallTimer=undefined};
          media.addEventListener('play',()=>{if(audio!==media||media.dataset.unlock==='1')return;clearBuffer();updateDock();if(player.current&&lastHeard!==player.current){lastHeard=player.current;const track=own(player.current);
     try{if('mediaSession' in navigator&&track&&typeof MediaMetadata==='function')navigator.mediaSession.metadata=new MediaMetadata({title:track.title,artist:track.artist||'Vynox',artwork:track.thumb?[{src:new URL(track.thumb,location.href||location.origin||'https://localhost').href}]:[]})}catch{};
-    if(track)void json('/api/player/heard',localTrack(player.current)?{id:player.current}:{track:{id:track.id,title:track.title,artist:track.artist||'',kind:track.kind,thumb:track.thumb||'',seconds:track.seconds||0,section:track.section||'',resultId:track.resultId,url:track.url||'',modes:track.modes||[]}}).then(apply).catch(()=>{})}});
+    if(track)void json('/api/player/heard',localTrack(player.current)?{id:player.current}:{track:{id:track.id,title:track.title,artist:track.artist||'',kind:track.kind,thumb:track.thumb||'',seconds:track.seconds||0,section:track.section||'',resultId:track.resultId,url:track.url||'',modes:track.modes||[],permalink:track.permalink||''}}).then(apply).catch(()=>{})}});
    media.addEventListener('pause',()=>{if(audio===media){clearBuffer();updateDock();scheduleSave()}});media.addEventListener('ended',()=>{if(audio===media)nextPersonal(true)});media.addEventListener('timeupdate',()=>{if(audio===media)nowProgress()});
     media.addEventListener('waiting',()=>{if(audio===media)delayBuffer('Buffering…')});
     media.addEventListener('stalled',()=>{if(audio!==media)return;delayBuffer('Reconnecting…');clearStall();stallTimer=setTimeout(()=>{if(audio===media&&!media.paused&&media.readyState<3)void recoverApiMedia(media)},8000)});
@@ -848,7 +858,9 @@
   if(!initData){gate('Access denied — open in Telegram','Launch the Vynox Mini App from the Telegram bot. This private player is not accessible in a regular browser.',true);return}
      try{webapp.ready();try{webapp.expand()}catch{};document.addEventListener('pointerdown',unlockMedia,{capture:true,once:true});document.addEventListener('keydown',unlockMedia,{capture:true,once:true});const data=await json('/api/player/bootstrap');session=data.session;dashboard=data;player=data.player;registerHistory();setTheme();setVolume(player.volume);personalAudio.playbackRate=personalVideo.playbackRate=player.speed;
      const initial=$('profileInitials');if(initial)initial.textContent=profileInfo().initials;void refreshGames();
-    $('gate').hidden=true;$('app').hidden=false;void refreshAdultAccess();show('home');await fetchRoomInfo();if(roomInfo.launch)await openRoom(roomInfo.launch);
+     $('gate').hidden=true;$('app').hidden=false;void refreshAdultAccess();show('home');await fetchRoomInfo();if(roomInfo.launch)await openRoom(roomInfo.launch);
+     const shared=new URL(String(location.href||location.origin+'/?'),location.origin).searchParams.get('api');const sharedTrack=shared&&dashboard.history.find(h=>h.id==='ext:'+shared);
+     if(sharedTrack&&/^[a-f0-9]{24}$/.test(shared))void playTrack(sharedTrack.id,[sharedTrack.id],false,sharedTrack.modes?.includes('audio')?'audio':'video');
    setInterval(()=>{if(session&&!audio.paused)scheduleSave(0);},12000);
     setInterval(()=>{if(session)void json('/api/player/library').catch(()=>{});},30000);setInterval(()=>{if(session&&!document.hidden)void keepAlive()},20*60_000);setInterval(nowProgress,250);
   }catch(e){gate('Access denied — open in Telegram','Telegram verification failed. Close this page and launch the Mini App again.',true)}
