@@ -307,9 +307,6 @@ export class ApiPlayer {
     if (typeof raw !== 'string' || !streamPattern.test(raw)) return;
     const token = this.tokens.get(raw);
     if (!token) return;
-    if (typeof session === 'string' && sessionPattern.test(session)) {
-      if (token.session !== session) return;
-    } else if (session !== undefined && session !== '') return;
     if (!active(token.user, token.session)) return;
     if (token.expires <= this.now()) token.expires = this.now() + tokenTtl;
     return token;
@@ -323,22 +320,35 @@ export class ApiPlayer {
     }
     const range = typeof req.headers.range === 'string' && /^bytes=\d*-\d*$/.test(req.headers.range) ? req.headers.range : undefined;
     const controller = new AbortController();
-    res.on('close', () => controller.abort());
+    res.on('close', () => { if (!res.writableEnded) controller.abort(); });
     const timer = setTimeout(() => controller.abort(), 45_000);
     try {
       let target = new URL(token.url), method = req.method === 'HEAD' ? 'HEAD' : 'GET';
       let upstream: Response | undefined;
       for (let hop = 0; hop <= 3; hop++) {
-        upstream = await this.fetcher(target, {
-          method, redirect: 'manual', cache: 'no-store',
-          signal: controller.signal,
-          headers: { ...(this.base && target.origin === this.base.origin && this.mediaKey ? { 'x-api-key': this.mediaKey } : {}), ...(range ? { Range: range } : {}) },
-        });
+        for (let attempt = 0; attempt < 2 && !controller.signal.aborted; attempt++) {
+          try {
+            upstream = await this.fetcher(target, {
+              method, redirect: 'manual', cache: 'no-store',
+              signal: controller.signal,
+              headers: { ...(this.base && target.origin === this.base.origin && this.mediaKey ? { 'x-api-key': this.mediaKey } : {}), ...(range ? { Range: range } : {}) },
+            });
+          } catch (e) {
+            if (attempt || controller.signal.aborted) throw e;
+            await new Promise(r => setTimeout(r, 150));
+            continue;
+          }
+          if (upstream.status < 502 || upstream.status > 504 || attempt) break;
+          await upstream.body?.cancel().catch(() => {});
+          upstream = undefined;
+          await new Promise(r => setTimeout(r, 150));
+        }
+        if (!upstream) break;
         if (upstream.status < 300 || upstream.status >= 400) break;
         const location = upstream.headers.get('location'), status = upstream.status;
         await upstream.body?.cancel().catch(() => {});
         upstream = undefined;
-        const next = hop < 3 ? safeStreamUrl(location, this.base) : undefined;
+        const next = hop < 3 ? safeStreamUrl(location, target) : undefined;
         if (!next) break;
         if (status === 303) method = 'GET';
         target = next;

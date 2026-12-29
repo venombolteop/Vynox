@@ -815,13 +815,15 @@
  $('next').onclick=()=>roomToken&&roomState?roomAction('/api/control',{action:'next'}):nextPersonal();
   $('volume').oninput=e=>setVolume(e.target.value);$('mute').onclick=toggleMute;$('progress').onpointerdown=()=>dragging=true;
   $('progress').onchange=e=>{dragging=false;const pos=Number(e.target.value);if(roomToken&&roomState)void roomAction('/api/control',{action:'seek',position:pos});else seekPersonal(pos)};
-   for(const media of [personalAudio,personalVideo]){media.addEventListener('play',()=>{if(audio!==media)return;clearBuffer();updateDock();if(player.current&&lastHeard!==player.current){lastHeard=player.current;const track=own(player.current);
+       for(const media of [personalAudio,personalVideo]){let stallTimer;const clearStall=()=>{clearTimeout(stallTimer);stallTimer=undefined};
+    media.addEventListener('play',()=>{if(audio!==media||media.getAttribute('src')?.startsWith('data:'))return;clearBuffer();updateDock();if(player.current&&lastHeard!==player.current){lastHeard=player.current;const track=own(player.current);
     try{if('mediaSession' in navigator&&track&&typeof MediaMetadata==='function')navigator.mediaSession.metadata=new MediaMetadata({title:track.title,artist:track.artist||'Vynox',artwork:track.thumb?[{src:new URL(track.thumb,location.href||location.origin||'https://localhost').href}]:[]})}catch{};
     if(track)void json('/api/player/heard',localTrack(player.current)?{id:player.current}:{track:{id:track.id,title:track.title,artist:track.artist||'',kind:track.kind,thumb:track.thumb||'',seconds:track.seconds||0,section:track.section||'',resultId:track.resultId,url:track.url||'',modes:track.modes||[]}}).then(apply).catch(()=>{})}});
    media.addEventListener('pause',()=>{if(audio===media){clearBuffer();updateDock();scheduleSave()}});media.addEventListener('ended',()=>{if(audio===media)nextPersonal(true)});media.addEventListener('timeupdate',()=>{if(audio===media)nowProgress()});
-   media.addEventListener('waiting',()=>{if(audio===media)delayBuffer('Buffering…')});media.addEventListener('stalled',()=>{if(audio===media)delayBuffer('Reconnecting…')});
-   media.addEventListener('playing',()=>{if(audio===media)clearBuffer()});media.addEventListener('canplay',()=>{if(audio===media)clearBuffer()});
-   media.addEventListener('error',()=>{if(audio!==media||!media.getAttribute('src'))return;clearBuffer();void recoverApiMedia(media).then(ok=>{if(!ok)toast('Could not load media. Try again or search once more.')})});}
+    media.addEventListener('waiting',()=>{if(audio===media)delayBuffer('Buffering…')});
+    media.addEventListener('stalled',()=>{if(audio!==media)return;delayBuffer('Reconnecting…');clearStall();stallTimer=setTimeout(()=>{if(audio===media&&!media.paused&&media.readyState<3)void recoverApiMedia(media)},8000)});
+    media.addEventListener('playing',()=>{if(audio===media){clearStall();clearBuffer()}});media.addEventListener('canplay',()=>{if(audio===media){clearStall();clearBuffer()}});
+    media.addEventListener('error',()=>{if(audio!==media||!media.getAttribute('src')||media.getAttribute('src').startsWith('data:'))return;clearStall();clearBuffer();void recoverApiMedia(media).then(ok=>{if(!ok)toast('Could not load media. Try again or search once more.')})});}
    if('mediaSession' in navigator){try{navigator.mediaSession.setActionHandler('play',togglePersonal);navigator.mediaSession.setActionHandler('pause',()=>audio.pause());navigator.mediaSession.setActionHandler('nexttrack',()=>nextPersonal());navigator.mediaSession.setActionHandler('previoustrack',previousPersonal);
     navigator.mediaSession.setActionHandler('seekto',e=>{if(Number.isFinite(e?.seekTime))seekPersonal(e.seekTime)});
     navigator.mediaSession.setActionHandler('seekforward',e=>seekPersonal((audio.currentTime||0)+(e?.seekOffset||10)));

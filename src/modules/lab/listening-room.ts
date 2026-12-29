@@ -264,11 +264,10 @@ export function makeRoomServer(options:ServerOptions) {
     if(apiPlayer&&path.startsWith('/api/stream/')&&(req.method==='GET'||req.method==='HEAD')){
       if(path.startsWith('/api/stream/t/')&&player){await apiPlayer.stream(req,res,path.slice('/api/stream/t/'.length),readCookie('vynox_api_media'),(u,s)=>player.active(u,s));return;}
       if(path.startsWith('/api/stream/thumb/')&&req.method==='GET'&&player){
-        const session=player.sessionFromToken(readCookie('vynox_api_media'));
-        if(session&&!player.active(session.user,session.id)){json(res,401,{error:'Access denied — open in Telegram.'});return;}
-        const authed=session&&player.active(session.user,session.id);
-        const key=authed?String(session.user):String(req.socket.remoteAddress??'anon');
-        if(!(authed?throttle(session.user):thumbThrottle(key))){res.setHeader('Retry-After','60');json(res,429,{error:'Slow down'});return;}
+        const cookieSession=player.sessionFromToken(readCookie('vynox_api_media'));
+        const authed=cookieSession&&player.active(cookieSession.user,cookieSession.id)?cookieSession:undefined;
+        const key=authed?String(authed.user):String(req.socket.remoteAddress??'anon');
+        if(!(authed?throttle(authed.user):thumbThrottle(key))){res.setHeader('Retry-After','60');json(res,429,{error:'Slow down'});return;}
         await apiPlayer.thumb(res,path.slice('/api/stream/thumb/'.length));return;
       }
       json(res,404,{error:'Not found'});return;

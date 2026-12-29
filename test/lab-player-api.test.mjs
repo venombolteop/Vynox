@@ -108,7 +108,7 @@ test('API player serves signed YouTube/adult streams, enforces 18+ consent, Rang
     assert.equal(await range.text(), 'AUDI');
     assert.equal((await fetch(root + audio.stream)).status, 200);
     assert.equal((await fetch(root + '/api/stream/t/' + 'f'.repeat(32))).status, 403);
-    assert.equal((await fetch(root + audio.stream, { headers: { cookie: 'vynox_api_media=' + 'a'.repeat(48) } })).status, 403);
+    assert.equal((await fetch(root + audio.stream, { headers: { cookie: 'vynox_api_media=' + 'a'.repeat(48) } })).status, 200);
 
     const video = await (await req('/api/player/api-link', 10, sid, { id: yt.results[0].id, mode: 'video', height: 720 })).json();
     assert.equal(video.mode, 'video'); assert.equal(video.quality, '360p');
@@ -151,7 +151,7 @@ test('API player serves signed YouTube/adult streams, enforces 18+ consent, Rang
 
 test('API player accepts relative and CDN redirect stream URLs, normalizes YouTube shapes and never leaks media key', async () => {
   const key = 'secret-media-key';
-  let linkCalls = 0;
+  let linkCalls = 0, mediaCalls = 0;
   const upstream = createServer((req, res) => {
     if (req.url?.startsWith('/img')) { res.writeHead(200, { 'content-type': 'image/jpeg' }); res.end('JPEGDATA'); return; }
     if (req.headers['x-api-key'] !== key) { res.writeHead(401); res.end(); return; }
@@ -170,6 +170,7 @@ test('API player accepts relative and CDN redirect stream URLs, normalizes YouTu
       return;
     }
     if (req.url === '/media/relative') {
+      if (++mediaCalls === 1) { res.writeHead(502); res.end(); return; }
       res.writeHead(200, { 'content-type': 'audio/mpeg', 'content-length': '8' });
       res.end('RELATIVE');
       return;
@@ -181,7 +182,7 @@ test('API player accepts relative and CDN redirect stream URLs, normalizes YouTu
   const cdn = createServer((req, res) => {
     if (req.headers['x-api-key']) { res.writeHead(403); res.end(); return; }
     if (req.url === '/redirect') {
-      res.writeHead(302, { location: 'https://cdn.example.com/voice/final' }); res.end(); return;
+      res.writeHead(302, { location: 'final' }); res.end(); return;
     }
     if (req.url === '/final') {
       if (req.headers.range === 'bytes=0-3') {
