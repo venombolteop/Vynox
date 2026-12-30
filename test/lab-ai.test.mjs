@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHmac } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AiAssistant } from '../dist/modules/lab/ai-assistant.js';
+import { LocalImageWorker } from '../dist/modules/lab/ai-image-worker.js';
 import { PlayerLibrary } from '../dist/modules/lab/player-library.js';
 import { PlayerApi } from '../dist/modules/lab/player-api.js';
 import { ListeningRooms, makeRoomServer } from '../dist/modules/lab/listening-room.js';
@@ -37,7 +40,7 @@ test('AI assistant enforces loopback endpoints, quota, bounded payloads and neve
   await assert.rejects(() => ai.chat(7, ''), /Enter a message/);
   await assert.rejects(() => ai.analyze(7, 'not-base64', 'what?'), /Send a JPEG/);
   assert.equal(new AiAssistant({ VM_AI_CHAT_URL: 'http://192.168.1.5:7792/v1/chat/completions' }).chatUrl, undefined);
-  assert.equal(new AiAssistant({ VM_AI_IMAGE_URL: 'http://127.0.0.1:8787/' }).status.image, false);
+  assert.match(new AiAssistant({ VM_AI_IMAGE_URL: 'http://127.0.0.1:8787/' }).status.imageModel, /Z-Image-Turbo \(local\)/);
   assert.ok(!JSON.stringify(ai.status).includes('owner-session'));
 });
 
@@ -85,4 +88,53 @@ test('Mini App AI routes require active session and proxy ViperRelay image hub w
     await new Promise(r => upstream.close(r));
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('Local Z-Image worker reports progress, serves preview and supports cancellation without external keys', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vynox-zimage-'));
+  const script = join(dir, 'image_worker.py');
+  const modelDir = join(dir, 'zimage');
+  mkdirSync(modelDir, { recursive: true });
+  writeFileSync(script, '# local worker\n');
+  writeFileSync(join(modelDir, 'model_index.json'), '{}');
+  let killed = false;
+  const worker = new LocalImageWorker({
+    VM_AI_IMAGE_PYTHON: process.execPath,
+    VM_AI_IMAGE_SCRIPT: script,
+    VM_AI_IMAGE_MODEL_DIR: modelDir,
+  }, {
+    workDir: dir,
+    spawnFn: (_cmd, args, _opts) => {
+      const events = args[args.indexOf('--events') + 1];
+      const output = args[args.indexOf('--output') + 1];
+      const child = new EventEmitter();
+      child.stdout = null; child.stderr = null;
+      child.kill = () => { killed = true; child.emit('close', null); return true; };
+      writeFileSync(events, JSON.stringify({ stage: 'loading', percent: 3, detail: 'Loading local Z-Image Turbo' }) + '\n');
+      setTimeout(() => {
+        if (killed) return;
+        writeFileSync(events, JSON.stringify({ stage: 'base', percent: 60, detail: 'Refining image 5/9' }) + '\n', { flag: 'a' });
+        writeFileSync(output, Buffer.from('PNG_PREVIEW_BYTES'));
+        writeFileSync(events, JSON.stringify({ done: true, stage: 'done', percent: 100, detail: 'Ready', resolution: '768x768', seconds: 42.5 }) + '\n', { flag: 'a' });
+        child.emit('close', 0);
+      }, 10);
+      return child;
+    },
+  });
+  const ai = new AiAssistant({}, { localImage: worker });
+  assert.equal(ai.status.image, true);
+  assert.match(ai.status.imageModel, /Z-Image-Turbo \(local\)/);
+  const start = JSON.parse((await ai.image(10, 'start', { prompt: 'a red cube' })).body.toString());
+  assert.equal(start.status, 'queued');
+  await new Promise(r => setTimeout(r, 30));
+  const status = JSON.parse((await ai.image(10, 'status', {})).body.toString());
+  assert.equal(status.status, 'done');
+  assert.equal(status.percent, 100);
+  assert.equal(status.resolution, '768x768');
+  const preview = await ai.image(10, 'preview', {});
+  assert.equal(preview.type, 'image/png');
+  assert.equal(preview.body.toString(), 'PNG_PREVIEW_BYTES');
+  const cancel = JSON.parse((await ai.image(10, 'cancel', {})).body.toString());
+  assert.equal(cancel.status, 'idle');
+  await rm(dir, { recursive: true, force: true });
 });

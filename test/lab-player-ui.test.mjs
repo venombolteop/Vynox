@@ -194,8 +194,12 @@ function createApp(initData='',options={}){
       assert.equal(opts.headers['x-vynox-private-session'],privateSession);
       if(parsed.pathname==='/api/private-player/library')return response({tracks:[privateFixture]});
     }
-    if(parsed.pathname==='/api/ai/status')return response({chat:true,vision:true,asr:true,tts:true,image:true,model:'glm-5.3-flash',imageModel:'FLUX.2-klein'});
+    if(parsed.pathname==='/api/ai/status')return response({chat:true,vision:true,asr:true,tts:true,image:true,model:'glm-5.3-flash',imageModel:'Z-Image-Turbo (local)'});
     if(parsed.pathname==='/api/ai/chat')return response({reply:'Namaste from fixture'});
+    if(parsed.pathname==='/api/ai/image/current')return response({status:'idle'});
+    if(parsed.pathname==='/api/ai/image/start')return response({status:'running',percent:18,stage:'base',detail:'Refining image 2/9',prompt:body.prompt});
+    if(parsed.pathname==='/api/ai/image/status')return response({status:'running',percent:64,stage:'base',detail:'Refining image 6/9',prompt:'a neon cat'});
+    if(parsed.pathname==='/api/ai/image/cancel')return response({status:'cancelled'});
     throw new Error('Unexpected mock request: '+path);
   };
   const delay=(map,fn,ms)=>{const id=nextTimer++;map.set(id,{fn,at:tick+Number(ms||0)});return id};
@@ -570,11 +574,11 @@ test('listening room polling stops when a room expires or is denied',async()=>{
   assert.match(app.id('view').textContent,/Room not found|expired|closed|denied/i);
 });
 
-test('Mini App shows five one-line navigation items, an all-sections menu and AI Studio',async()=>{
+test('Mini App shows six one-line navigation items, an all-sections menu and AI Studio with dotted image card',async()=>{
   const app=createApp(signed());await turn();
-  assert.equal(app.id('mobileNav').querySelectorAll('button').length,5);
-  assert.equal(app.id('railNav').querySelectorAll('button').length,5);
-  assert.equal(app.id('sectionGrid').querySelectorAll('button').length,9);
+  assert.equal(app.id('mobileNav').querySelectorAll('button').length,6);
+  assert.equal(app.id('railNav').querySelectorAll('button').length,6);
+  assert.equal(app.id('sectionGrid').querySelectorAll('button').length,4);
   for(const btn of app.id('mobileNav').querySelectorAll('button'))assert.ok(btn.querySelector('i[data-icon]'));
   app.id('mobileNav').querySelector('[data-menu="sections"]').click();await turn();
   assert.equal(app.id('sectionMenu').hidden,false);
@@ -583,10 +587,20 @@ test('Mini App shows five one-line navigation items, an all-sections menu and AI
   assert.equal(app.id('headerTitle').textContent,'Settings');
   await app.navigate('ai');
   assert.equal(app.requests.some(r=>r.path==='/api/ai/status'),true);
-  assert.match(app.id('view').textContent,/AI Studio|Chat|Image|Vision|Voice|File/);
-  const input=app.id('view').querySelectorAll('input').find(i=>i.getAttribute('aria-label')==='AI message');
+  assert.match(app.id('view').textContent,/What do you want to create today|Chat|Image|Vision|Voice|File/);
+  const input=[...app.id('view').querySelectorAll('textarea'),...app.id('view').querySelectorAll('input')].find(i=>i.getAttribute('aria-label')==='AI message');
   assert.ok(input,'AI message input');input.value='Hello';
   await app.click(app.named('Send',app.id('view')));
   assert.equal(app.requests.some(r=>r.path==='/api/ai/chat'),true);
   assert.match(app.id('view').textContent,/Namaste from fixture/);
+  await app.click(app.named('Image',app.id('view')));
+  const prompt=[...app.id('view').querySelectorAll('textarea'),...app.id('view').querySelectorAll('input')].find(i=>i.getAttribute('aria-label')==='Image prompt');
+  assert.ok(prompt,'Image prompt input');prompt.value='a neon cat';
+  await app.click(app.named('Generate',app.id('view')));
+  assert.equal(app.requests.some(r=>r.path==='/api/ai/image/start'),true);
+  assert.ok(app.id('view').querySelector('.ai-canvas'),'dotted animation canvas');
+  assert.ok(app.id('view').querySelector('.ai-pill'),'status pill');
+  assert.match(app.id('view').textContent,/64%|Refining image/);
+  await app.click(app.named('Cancel',app.id('view')));
+  assert.equal(app.requests.some(r=>r.path==='/api/ai/image/cancel'),true);
 });

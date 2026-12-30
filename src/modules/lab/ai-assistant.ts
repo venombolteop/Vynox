@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { LabError } from './jobs.js';
+import { LocalImageWorker } from './ai-image-worker.js';
 
 type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string | unknown[] };
 export type AiStatus = {
@@ -50,6 +51,7 @@ export class AiAssistant {
   readonly asrUrl?: URL;
   readonly ttsUrl?: URL;
   readonly imageUrl?: URL;
+  readonly localImage?: LocalImageWorker;
   private readonly imageToken: string;
   private readonly model: string;
   private readonly imageModel: string;
@@ -58,21 +60,25 @@ export class AiAssistant {
   private readonly quota = new Map<number, { start: number; count: number }>();
   private globalCalls: number[] = [];
 
-  constructor(env: Record<string, string | undefined> = process.env, options: { fetcher?: typeof fetch; now?: () => number } = {}) {
+  constructor(env: Record<string, string | undefined> = process.env, options: { fetcher?: typeof fetch; now?: () => number; localImage?: LocalImageWorker } = {}) {
     this.chatUrl = endpoint(env.VM_AI_CHAT_URL, 'http://127.0.0.1:7792/v1/chat/completions');
     this.asrUrl = endpoint(env.VM_AI_ASR_URL, 'http://127.0.0.1:7790/asr');
     this.ttsUrl = endpoint(env.VM_AI_TTS_URL, 'http://127.0.0.1:7790/tts');
     this.imageUrl = endpoint(env.VM_AI_IMAGE_URL);
     this.imageToken = (env.VM_AI_IMAGE_TOKEN ?? '').trim();
+    this.localImage = options.localImage ?? (this.imageUrl && this.imageToken ? undefined : new LocalImageWorker(env));
     this.model = cleanText(env.VM_AI_MODEL, 80) || 'glm-5.3-flash';
-    this.imageModel = cleanText(env.VM_AI_IMAGE_MODEL, 80) || 'FLUX.2-klein';
+    this.imageModel = (this.imageUrl && this.imageToken)
+      ? cleanText(env.VM_AI_IMAGE_MODEL, 80) || 'ViperRelay image hub'
+      : this.localImage?.available ? this.localImage.modelName + ' (local)' : 'off';
     this.fetcher = options.fetcher ?? fetch;
     this.now = options.now ?? Date.now;
   }
   get status(): AiStatus {
     return {
       chat: !!this.chatUrl, vision: !!this.chatUrl, asr: !!this.asrUrl, tts: !!this.ttsUrl,
-      image: !!(this.imageUrl && this.imageToken), imageModel: this.imageModel, model: this.model,
+      image: !!(this.imageUrl && this.imageToken) || !!this.localImage?.available,
+      imageModel: this.imageModel, model: this.model,
     };
   }
   private permit(user: number) {
@@ -184,7 +190,25 @@ export class AiAssistant {
   async image(user: number, action: unknown, body: unknown) {
     this.permit(user);
     if (!imageActions.has(String(action))) throw new LabError('Unknown image action.');
-    if (!this.imageUrl || !this.imageToken) throw new LabError('Image model is not connected.');
+    if (!this.imageUrl || !this.imageToken) {
+      const worker = this.localImage;
+      if (worker?.available) {
+        const data = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+        if (action === 'current') return { status: 200, type: 'application/json', body: Buffer.from(JSON.stringify(worker.status())) };
+        if (action === 'status') return { status: 200, type: 'application/json', body: Buffer.from(JSON.stringify(worker.status())) };
+        if (action === 'cancel') return { status: 200, type: 'application/json', body: Buffer.from(JSON.stringify(await worker.cancel())) };
+        if (action === 'start') {
+          const prompt = cleanText(data.prompt, maxImagePrompt);
+          if (!prompt) throw new LabError('Enter an image description.');
+          return { status: 200, type: 'application/json', body: Buffer.from(JSON.stringify(await worker.start(prompt))) };
+        }
+        if (action === 'preview' || action === 'download') {
+          const image = worker.preview();
+          return { status: 200, type: image.type, body: image.body };
+        }
+      }
+      throw new LabError('Image model is not connected.');
+    }
     const raw = typeof body === 'string' ? body : JSON.stringify(body ?? {});
     if (raw.length > maxImageBody) throw new LabError('Image request is too large.');
     if (action === 'start') {

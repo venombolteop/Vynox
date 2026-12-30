@@ -29,7 +29,7 @@
  let roomToken=null,roomState=null,roomError=null,roomInfo={own:null,shareBase:null},roomPoll=null,roomBusy=false,roomEnabled=false,roomLoaded=null,roomLoading=false,roomBlob=null,roomReactionId=0,roomDrag=false,roomSample=0,roomChatSerial=-1,roomQueueSignature='',roomMemberSignature='';
   const personalAudio=$('audio'),personalVideo=$('personalVideo'),roomAudio=$('roomAudio'),view=$('view');let audio=personalAudio;
   let bufferTimer=null,lastVolume=.85,lyricCache=new Map(),lyricTimer=null,lyricAbort=null,recentSearches=[],backHandler=null;
-  let aiStatus=null,aiMessages=[],aiImageJob=null,aiImageUrl='',aiMode='chat',aiBusy=false,aiPoll=null;
+  let aiStatus=null,aiMessages=[],aiImageJob=null,aiImageUrl='',aiImagePrompt='',aiMode='chat',aiBusy=false,aiPollTimer=null;
   function toast(text){const n=$('toast');n.textContent=text;n.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>n.hidden=true,3600)}
   function haptic(style='light'){try{webapp?.HapticFeedback?.impactOccurred?.(style)}catch{}}
   function mediaStatus(text,busy=false){const pill=$('connection');if(!pill)return;const label=pill.querySelectorAll('span')[1];if(label)label.textContent=text||'Connected';pill.classList.toggle('busy',!!busy)}
@@ -406,7 +406,7 @@
   modal(item?'Rename playlist':'New playlist',body)}
  function playlistPicker(t){const body=el('div','stack');if(!dashboard.playlists.length){body.append(empty('No playlists','Create a playlist first.',click('Create playlist',()=>playlistDialog(),'primary','plus')));}
   for(const p of dashboard.playlists)body.append(click(p.name,async()=>{apply(await json('/api/player/playlist',{action:'add',id:p.id,track:t.id}));closeModal();render();toast('Added to '+p.name)},'secondary full','library'));modal('Add to playlist',body)}
-  const sections=[{id:'home',label:'Discover',glyph:'home'},{id:'search',label:'Search',glyph:'search'},{id:'ai',label:'AI Studio',glyph:'ai'},{id:'adult',label:'18+ videos',glyph:'adult'},{id:'library',label:'Library',glyph:'library'},{id:'queue',label:'Queue',glyph:'queue'},{id:'rooms',label:'Rooms',glyph:'rooms'},{id:'games',label:'Arcade',glyph:'games'},{id:'settings',label:'Settings',glyph:'settings'}];
+  const sections=[{id:'queue',label:'Queue',glyph:'queue'},{id:'rooms',label:'Rooms',glyph:'rooms'},{id:'games',label:'Arcade',glyph:'games'},{id:'settings',label:'Settings',glyph:'settings'}];
   function closeSectionsMenu(){const s=$('sectionMenu');if(s)s.hidden=true;}
   function buildSectionsMenu(){
     const grid=$('sectionGrid');if(!grid)return;
@@ -826,30 +826,55 @@
     view.append(line(title),listbox);
    }
   }
-  async function refreshAiStatus(){try{aiStatus=await json('/api/ai/status')}catch{aiStatus={chat:false,vision:false,asr:false,tts:false,image:false,model:'',imageModel:''}}if(page==='ai')render()}
-  function aiBubble(role,text){return add(el('div','ai-msg '+role),el('span','ai-role',role==='user'?'You':'Venom'),el('p','',text))}
+  async function aiLoadPreview(){
+    try{const res=await api('/api/ai/image/preview',{body:{}});if(!res.ok)return;
+      if(aiImageUrl.startsWith('blob:'))URL.revokeObjectURL(aiImageUrl);
+      aiImageUrl=URL.createObjectURL(await res.blob());}catch{}
+  }
+  async function refreshAiStatus(){
+    try{aiStatus=await json('/api/ai/status')}catch{aiStatus={chat:false,vision:false,asr:false,tts:false,image:false,model:'',imageModel:''}}
+    if(aiStatus.image){try{
+      const job=await json('/api/ai/image/current',{});
+      if(job&&job.status&&job.status!=='idle'){aiImageJob=job;aiImagePrompt=job.prompt||aiImagePrompt;if(job.status==='done')await aiLoadPreview();}
+    }catch{}}
+    if(page==='ai')render();
+  }
+  function aiBubble(role,text){return add(el('div','ai-msg '+role),role==='assistant'?add(el('span','ai-avatar'),'V'):null,add(el('div','ai-bubble'),el('span','ai-role',role==='user'?'You':'Venom'),el('p','',text)))}
   async function aiAsk(text){
     text=String(text||'').trim();if(!text||aiBusy)return;aiBusy=true;aiMessages.push({role:'user',text});render();
     try{const data=await json('/api/ai/chat',{message:text});aiMessages.push({role:'assistant',text:data.reply||'No answer.'})}
     catch(e){aiMessages.push({role:'assistant',text:e.message||'AI is unavailable.'})}
     finally{aiBusy=false;if(page==='ai')render()}
   }
-  async function aiGenerateImage(prompt){
-    prompt=String(prompt||'').trim();if(!prompt||aiBusy)return;aiBusy=true;render();
-    try{
-      await json('/api/ai/image/start',{prompt});aiImageJob={status:'queued',progress:0};aiImageUrl='';await aiPollImage();
-    }catch(e){toast(e.message||'Image generation failed.')}
-    finally{aiBusy=false;if(page==='ai')render()}
-  }
-  async function aiPollImage(){
-    for(let i=0;i<90;i++){
+  const aiActiveJob=()=>aiImageJob&&(aiImageJob.status==='queued'||aiImageJob.status==='running');
+  async function aiSchedulePoll(){
+    clearTimeout(aiPollTimer);if(!aiActiveJob())return;
+    aiPollTimer=setTimeout(async()=>{
       try{
         const job=await json('/api/ai/image/status',{});aiImageJob=job;
-        if(job.status==='done'){try{const res=await api('/api/ai/image/preview',{body:{}});if(res.ok){if(aiImageUrl.startsWith('blob:'))URL.revokeObjectURL(aiImageUrl);aiImageUrl=URL.createObjectURL(await res.blob())}}catch{}return;}
-        if(job.status==='failed'||job.status==='cancelled'){toast(job.error||'Image job '+job.status);return;}
-      }catch{return;}
-      await new Promise(r=>setTimeout(r,2000));
-    }
+        if(job.status==='done')await aiLoadPreview();
+        else if(job.status==='failed'||job.status==='cancelled')toast(job.error||'Image generation '+job.status+'.');
+      }catch{}
+      if(page==='ai')render();
+      if(aiActiveJob())void aiSchedulePoll();
+    },2000);
+  }
+  async function aiGenerateImage(prompt){
+    prompt=String(prompt||'').trim();if(!prompt||aiActiveJob())return;
+    try{
+      aiImagePrompt=prompt;aiImageJob={status:'queued',percent:3,stage:'loading',detail:'Loading local Z-Image Turbo'};
+      if(aiImageUrl.startsWith('blob:'))URL.revokeObjectURL(aiImageUrl);aiImageUrl='';render();
+      const job=await json('/api/ai/image/start',{prompt});aiImageJob=job;render();void aiSchedulePoll();
+    }catch(e){aiImageJob={status:'failed',error:e.message||'Could not start image generation.'};toast(e.message||'Image generation failed.');if(page==='ai')render()}
+  }
+  async function aiCancelImage(){
+    clearTimeout(aiPollTimer);
+    try{aiImageJob=await json('/api/ai/image/cancel',{})}catch{aiImageJob={status:'cancelled'}}
+    if(page==='ai')render();
+  }
+  async function aiDownloadImage(){
+    try{const res=await api('/api/ai/image/download',{body:{}});const url=URL.createObjectURL(await res.blob());const a=document.createElement('a');a.href=url;a.download='Venom-Image.png';a.click();}
+    catch(e){toast(e.message||'Download failed.')}
   }
   async function aiAnalyze(file,question){
     if(!file||aiBusy)return;aiBusy=true;render();
@@ -903,44 +928,60 @@
     }catch(e){toast(e.message||'File generation failed.')}
     finally{aiBusy=false;if(page==='ai')render()}
   }
+  function aiComposer(placeholder,label,onSend,action='Send',glyph='ai',extra){
+    const row=el('div','ai-composer');
+    const input=el('textarea','ai-input');input.placeholder=placeholder;input.setAttribute('aria-label',label);input.rows=2;
+    row.append(input,...(extra||[]),click(action,()=>onSend(input),'ai-send',glyph));return row;
+  }
   function renderAi(){
-    const wrap=add(el('div'),heading('AI Studio','Private chat, image generation, vision, voice and code — on your own hardware.'));
     const status=aiStatus||{};
-    wrap.append(add(el('div','chip-row'),el('span','chip','Chat '+(status.chat?'on':'off')),el('span','chip','Image '+(status.image?'on':'off')),el('span','chip','Vision '+(status.vision?'on':'off')),el('span','chip','Voice '+(status.asr&&status.tts?'on':'off'))));
-    const tabs=el('div','tabs');for(const [id,label,glyph] of [['chat','Chat','ai'],['image','Image','image'],['vision','Vision','image'],['voice','Voice','mic'],['file','File','code']]){
-      const b=click(label,()=>{aiMode=id;aiMessages=[];render()},'chip'+(aiMode===id?' active':''),glyph);tabs.append(b);}
-    wrap.append(tabs);
-    const box=el('div','ai-panel');
+    const hero=add(el('section','ai-hero'),el('div','eyebrow','VYNOX • PRIVATE AI'),el('h1','','What do you want to create today?'),
+      el('p','',status.image?status.imageModel+' · local models':'Chat, vision, voice and files on your own hardware.'));
+    const options=[['chat','Chat','ai'],['image','Image','image'],['vision','Vision','image'],['voice','Voice','mic'],['file','File','code']];
+    const tabs=el('nav','ai-tabs');tabs.setAttribute('aria-label','AI modes');
+    for(const [id,label,glyph] of options){const b=click(label,()=>{aiMode=id;aiMessages=[];render()},'ai-tab'+(aiMode===id?' active':''),glyph);tabs.append(b);}
+    const card=el('section','ai-studio');
     if(aiMode==='chat'||aiMode==='vision'){
-      const log=el('div','ai-log');for(const m of aiMessages)log.append(aiBubble(m.role,m.text));if(!aiMessages.length)log.append(empty('Ask Venom anything','Your conversations stay on this device.'));
-      box.append(log);
-      const form=el('div','ai-form');const input=el('input');input.placeholder=aiMode==='vision'?'What is in this image?':'Ask anything…';input.setAttribute('aria-label','AI message');
-      if(aiMode==='vision'){const file=el('input');file.type='file';file.accept='image/jpeg,image/png,image/webp';file.setAttribute('aria-label','Choose image');form.append(file);}
-      const send=click('Send',()=>aiMode==='vision'?aiAnalyze(form.querySelector('input[type=file]')?.files?.[0],input.value):aiAsk(input.value),'primary','ai');
-      send.disabled=aiBusy;form.append(input,send);box.append(form);
+      const log=el('div','ai-log');for(const m of aiMessages)log.append(aiBubble(m.role,m.text));
+      if(!aiMessages.length)log.append(add(el('div','ai-welcome'),icon('ai'),el('strong','',aiMode==='vision'?'See it, understand it':'Ask Venom anything'),el('p','',aiMode==='vision'?'Upload a photo and ask a question.':'Hindi, English or Hinglish — your words stay on this device.')));
+      card.append(log);
+      let fileInput=null;
+      if(aiMode==='vision'){fileInput=el('input','ai-file');fileInput.type='file';fileInput.accept='image/jpeg,image/png,image/webp';fileInput.setAttribute('aria-label','Choose image');
+        card.append(add(el('div','ai-attach'),icon('image'),fileInput));}
+      card.append(aiComposer(aiMode==='vision'?'What is in this image?':'Ask anything…','AI message',input=>aiMode==='vision'?aiAnalyze(fileInput?.files?.[0],input.value):aiAsk(input.value),'Send','ai'));
     }else if(aiMode==='image'){
-      const note=status.image?'Generate with '+status.imageModel:'Connect VM_AI_IMAGE_URL and VM_AI_IMAGE_TOKEN to enable image generation.';
-      box.append(el('p','notice',note));
-      const form=el('div','ai-form');const input=el('input');input.placeholder='Describe the image…';input.setAttribute('aria-label','Image prompt');
-      const go=click('Generate',()=>aiGenerateImage(input.value),'primary','image');go.disabled=aiBusy;form.append(input,go);box.append(form);
-      if(aiImageJob)box.append(el('p','notice','Job '+aiImageJob.status+(aiImageJob.progress?' · '+aiImageJob.progress+'%':'')));
-      if(aiImageUrl&&!aiImageUrl.startsWith('blob:'))box.append(el('img','ai-preview'));
-      if(aiImageUrl?.startsWith('blob:')){const img=el('img','ai-preview');img.src=aiImageUrl;img.alt='Generated image';box.append(img);}
-      if(aiImageJob?.status==='running'||aiImageJob?.status==='queued')box.append(click('Cancel image',async()=>{await json('/api/ai/image/cancel',{}).catch(()=>{});aiImageJob={status:'cancelled'};render()},'secondary','close'));
-      if(aiImageJob?.status==='done')box.append(click('Download image',async()=>{const res=await api('/api/ai/image/download',{body:{}});const url=URL.createObjectURL(await res.blob());const a=document.createElement('a');a.href=url;a.download='Venom-Image.jpg';a.click();},'primary','down'));
+      card.append(aiComposer('Describe the scene, lighting and style…','Image prompt',input=>aiGenerateImage(input.value),'Generate','image'));
+      if(aiImageJob&&aiImageJob.status!=='idle'){
+        const job=aiImageJob,running=aiActiveJob(),done=job.status==='done';
+        const title=done?'Ready':job.status==='failed'?'Could not generate':job.status==='cancelled'?'Cancelled':job.detail||'Sketching it out…';
+        const pill=done?(job.resolution||'100%'):job.status==='failed'?'Error':String(job.percent??0)+'%';
+        const jobCard=add(el('div','ai-job'),el('div','ai-job-prompt',aiImagePrompt||job.prompt||''));
+        jobCard.append(el('h2','ai-job-title',title));
+        const canvas=el('div','ai-canvas'+(done||!running?' still':''));canvas.append(el('span','ai-pill',pill));
+        if(aiImageUrl?.startsWith('blob:')){const img=el('img','ai-reveal');img.src=aiImageUrl;img.alt='Generated image';canvas.append(img);}
+        jobCard.append(canvas);
+        const actions=el('div','ai-job-actions');
+        if(running)actions.append(click('Cancel',()=>aiCancelImage(),'secondary','close'));
+        if(done||job.status==='failed'||job.status==='cancelled'){
+          if(aiImagePrompt)actions.append(click('Regenerate',()=>aiGenerateImage(aiImagePrompt),'secondary','ai'));
+          if(done){actions.append(click('Open',()=>{if(aiImageUrl)window.open(aiImageUrl,'_blank')},'secondary','expand'));
+            actions.append(click('HD Download',()=>aiDownloadImage(),'primary','down'));}
+        }
+        if(actions.childNodes.length)jobCard.append(actions);
+        card.append(jobCard);
+      }else if(!status.image){card.append(el('p','notice','Image model not found on this host.'))}
     }else if(aiMode==='voice'){
-      box.append(el('p','notice','Upload an audio clip for speech-to-text, or speak text aloud.'));
-      const form=el('div','ai-form');const file=el('input');file.type='file';file.accept='audio/*';file.setAttribute('aria-label','Choose audio');
-      form.append(file,click('Transcribe',()=>aiTranscribe(file.files?.[0]),'secondary','mic'));box.append(form);
-      const form2=el('div','ai-form');const input=el('input');input.placeholder='Text to speak…';input.setAttribute('aria-label','Speech text');
+      const file=el('input','ai-file');file.type='file';file.accept='audio/*';file.setAttribute('aria-label','Choose audio');
+      card.append(el('p','ai-hint','Upload a clip to transcribe, or type text to hear it spoken.'),add(el('div','ai-attach'),icon('mic'),file),
+        click('Transcribe',()=>aiTranscribe(file.files?.[0]),'secondary full','mic'));
       const lang=el('select');for(const [v,label] of [['na','Auto'],['en','English'],['hi','Hindi']]){const o=el('option','',label);o.value=v;lang.append(o);}
-      form2.append(input,lang,click('Speak',()=>aiSpeak(input.value,lang.value),'primary','volume'));box.append(form2);
-      if(aiImageUrl?.startsWith('blob:')){const a=el('audio');a.controls=true;a.src=aiImageUrl;box.append(a);}
+      card.append(aiComposer('Text to speak…','Speech text',input=>aiSpeak(input.value,lang.value),'Speak','volume',[lang]));
+      if(aiImageUrl?.startsWith('blob:')){const a=el('audio','ai-audio');a.controls=true;a.src=aiImageUrl;card.append(a);}
     }else{
-      const form=el('div','ai-form');const input=el('input');input.placeholder='Describe a file to generate…';input.setAttribute('aria-label','File prompt');
-      form.append(input,click('Generate file',()=>aiGenerateFile(input.value),'primary','code'));box.append(form);
+      card.append(el('p','ai-hint','Describe a complete file and Venom will write it for you.'),
+        aiComposer('A tiny Python script that…','File prompt',input=>aiGenerateFile(input.value),'Generate file','code'));
     }
-    wrap.append(box);view.append(wrap);
+    view.append(hero,tabs,card);
   }
   function render(){if(!session)return;view.replaceChildren();if(page==='home')renderHome();if(page==='search')renderSearch();if(page==='adult')renderAdult();if(page==='library')renderLibrary();if(page==='queue')renderQueue();if(page==='settings')renderSettings();if(page==='rooms')renderRooms();if(page==='games')renderGames();if(page==='ai')renderAi();renderRail();updateDock()}
  buildSectionsMenu();paint();
