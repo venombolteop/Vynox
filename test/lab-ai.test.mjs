@@ -40,8 +40,18 @@ test('AI assistant enforces loopback endpoints, quota, bounded payloads and neve
   await assert.rejects(() => ai.chat(7, ''), /Enter a message/);
   await assert.rejects(() => ai.analyze(7, 'not-base64', 'what?'), /Send a JPEG/);
   assert.equal(new AiAssistant({ VM_AI_CHAT_URL: 'http://192.168.1.5:7792/v1/chat/completions' }).chatUrl, undefined);
-  assert.match(new AiAssistant({ VM_AI_IMAGE_URL: 'http://127.0.0.1:8787/' }).status.imageModel, /Z-Image-Turbo \(local\)/);
+  const dir = await mkdtemp(join(tmpdir(), 'vynox-ai-guard-'));
+  mkdirSync(join(dir, 'zimage'), { recursive: true });
+  writeFileSync(join(dir, 'image_worker.py'), '');
+  writeFileSync(join(dir, 'zimage', 'model_index.json'), '{}');
+  const local = new LocalImageWorker({
+    VM_AI_IMAGE_PYTHON: process.execPath,
+    VM_AI_IMAGE_SCRIPT: join(dir, 'image_worker.py'),
+    VM_AI_IMAGE_MODEL_DIR: join(dir, 'zimage'),
+  }, { workDir: dir });
+  assert.match(new AiAssistant({ VM_AI_IMAGE_URL: 'http://127.0.0.1:8787/' }, { localImage: local }).status.imageModel, /Z-Image-Turbo \(local\)/);
   assert.ok(!JSON.stringify(ai.status).includes('owner-session'));
+  await rm(dir, { recursive: true, force: true });
 });
 
 test('Mini App AI routes require active session and proxy ViperRelay image hub with owner bearer', async () => {
