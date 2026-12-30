@@ -19,6 +19,7 @@ import { PlayerDiscovery } from './player-discovery.js';
 import { PlayerGames } from './player-games.js';
 import { PrivateSources } from './private-sources.js';
 import { ApiPlayer } from './api-player.js';
+import { AiAssistant } from './ai-assistant.js';
 
 const tokenPattern = /^[a-f0-9]{32}$/;
 const emojiSet = new Set(['🔥','❤️','👏','🎶','😍','⚡']);
@@ -209,7 +210,7 @@ export class ListeningRooms {
   close(){clearInterval(this.timer);for(const r of this.rooms.values())this.remove(r);}
 }
 type ServerOptions = { rooms: ListeningRooms; botToken:string; origin:string; member:(chat:number,user:number)=>Promise<boolean>;
-  now?:()=>number; assets?:string; player?:PlayerApi; privatePlayer?:PlayerApi; privateSources?:PrivateSources; discovery?:PlayerDiscovery; apiPlayer?:ApiPlayer; shareBase?:string; updating?:()=>Promise<boolean> };
+  now?:()=>number; assets?:string; player?:PlayerApi; privatePlayer?:PlayerApi; privateSources?:PrivateSources; discovery?:PlayerDiscovery; apiPlayer?:ApiPlayer; aiAssistant?:AiAssistant; shareBase?:string; updating?:()=>Promise<boolean> };
 const json = (res:ServerResponse,code:number,data:unknown) => {
   res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data));
 };
@@ -221,11 +222,17 @@ async function body(req:IncomingMessage) {
   if(!data||typeof data!=='object'||Array.isArray(data))throw new Error('Invalid body');
   return data as Record<string,unknown>;
 }
+async function rawBody(req:IncomingMessage,limit:number) {
+  let bytes=0;const parts:Buffer[]=[];
+  for await(const part of req){const buffer=Buffer.from(part);bytes+=buffer.length;if(bytes>limit)throw new Error('Payload too large');parts.push(buffer);}
+  return Buffer.concat(parts);
+}
 export function makeRoomServer(options:ServerOptions) {
   const {rooms,botToken,origin,member,player,privatePlayer}=options,now=options.now??Date.now;
   const privateSources=options.privateSources??new PrivateSources();
   const discovery=options.discovery??new PlayerDiscovery({now}),games=player?new PlayerGames(player.library.db,now):undefined;
   const apiPlayer=options.apiPlayer??new ApiPlayer({now,active:player?(u,s)=>player.active(u,s):undefined});
+  const ai=options.aiAssistant??new AiAssistant();
   const assets=options.assets??resolve(import.meta.dirname,'../../../web/listening-room');
   const files=new Map([
     ['/',{type:'text/html; charset=utf-8',data:readFileSync(join(assets,'index.html'))}],
@@ -311,6 +318,33 @@ export function makeRoomServer(options:ServerOptions) {
       if(!enabled){json(res,403,{error:'Enable private video access in Settings first.'});return;}
       if(!['/api/private-player/bootstrap','/api/private-player/library','/api/private-player/delete'].includes(path)){json(res,404,{error:'Not found'});return;}
       await privatePlayer.handle(req,res,url,auth.user);return;
+    }
+    if(path.startsWith('/api/ai/')&&player){
+      const main=typeof req.headers['x-vynox-session']==='string'?req.headers['x-vynox-session']:'';
+      if(!player.active(auth.user,main)){json(res,409,{error:'Reopen in Telegram.'});return;}
+      try{
+        if(path==='/api/ai/status'&&req.method==='GET'){json(res,200,ai.status);return;}
+        if(req.method!=='POST'){json(res,405,{error:'Method not allowed.'});return;}
+        if(path==='/api/ai/transcribe'){const raw=await rawBody(req,9*1024*1024);json(res,200,await ai.transcribe(auth.user,new Uint8Array(raw)));return;}
+        if(path==='/api/ai/tts'){
+          const data=JSON.parse((await rawBody(req,4096)).toString()) as Record<string,unknown>;
+          const wav=await ai.speak(auth.user,data.text,data.language);
+          res.writeHead(200,{'Content-Type':'audio/wav','Content-Length':String(wav.byteLength),'Cache-Control':'no-store'});res.end(wav);return;
+        }
+        if(path.startsWith('/api/ai/image/')){
+          const action=path.slice('/api/ai/image/'.length);
+          const raw=await rawBody(req,7168);
+          let data:unknown={};if(raw.byteLength)data=JSON.parse(raw.toString());
+          const result=await ai.image(auth.user,action,data);
+          res.writeHead(result.status,{'Content-Type':result.type,'Cache-Control':'no-store'});res.end(result.body);return;
+        }
+        const data=JSON.parse((await rawBody(req,3*1024*1024)).toString()) as Record<string,unknown>;
+        if(path==='/api/ai/chat'){json(res,200,await ai.chat(auth.user,data.message));return;}
+        if(path==='/api/ai/analyze'){json(res,200,await ai.analyze(auth.user,data.image,data.question));return;}
+        if(path==='/api/ai/file'){json(res,200,await ai.file(auth.user,data.prompt));return;}
+        if(path==='/api/ai/intent'){json(res,200,ai.intent(auth.user,data.prompt));return;}
+        json(res,404,{error:'Not found'});return;
+      }catch(e){json(res,e instanceof LabError?400:500,{error:e instanceof LabError?e.message:'AI is unavailable right now.'});return;}
     }
     if(apiPlayer&&(path.startsWith('/api/player/api-')||path==='/api/player/adult/access')){
       const main=typeof req.headers['x-vynox-session']==='string'?req.headers['x-vynox-session']:'';

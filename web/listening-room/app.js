@@ -1,7 +1,7 @@
 (() => {
  'use strict';
  const $=id=>document.getElementById(id),webapp=window.Telegram?.WebApp,initData=webapp?.initData||'';
- const icons={home:'<path d="m3 10 9-7 9 7v10H5V10"/><path d="M9 20v-6h6v6"/>',search:'<circle cx="11" cy="11" r="6"/><path d="m16 16 5 5"/>',library:'<path d="M4 4h4v16H4zM11 4h4v16h-4zM17 5l3-1 3 15-3 1z"/>',queue:'<path d="M4 6h16M4 11h16M4 16h10M18 15v6m-3-3h6"/>',rooms:'<path d="M4 9v6m4-10v14m4-16v18m4-16v14m4-10v6"/>',settings:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9 7 7m10 10 2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/><circle cx="12" cy="12" r="7"/>',plus:'<path d="M12 5v14M5 12h14"/>',play:'<path d="m9 5 11 7-11 7z"/>',pause:'<path d="M9 5v14m6-14v14"/>',prev:'<path d="M5 5v14m14-14L8 12l11 7z"/>',next:'<path d="M19 5v14M5 5l11 7-11 7z"/>',volume:'<path d="m3 9 5 0 5-5v16l-5-5H3zM17 8c2 2 2 6 0 8m3-11c4 4 4 10 0 14"/>',heart:'<path d="M12 20 4.5 12.5C-1 7 7 1 12 7c5-6 13 0 7.5 5.5Z"/>',more:'<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',close:'<path d="m6 6 12 12M18 6 6 18"/>',music:'<path d="M9 18V5l12-2v13"/><ellipse cx="6" cy="18" rx="3" ry="2"/><ellipse cx="18" cy="16" rx="3" ry="2"/>',arrow:'<path d="M4 12h16m-6-6 6 6-6 6"/>',back:'<path d="M20 12H4m6-6-6 6 6 6"/>',shuffle:'<path d="M4 6h2c5 0 7 12 12 12h2m-4-4 4 4-4 4M4 18h2c2 0 4-2 5-5m2-2c1-3 3-5 5-5h2m-4-4 4 4-4 4"/>',repeat:'<path d="M17 2l4 4-4 4M21 6H7a4 4 0 0 0-4 4m4 12-4-4 4-4M3 18h14a4 4 0 0 0 4-4"/>',clock:'<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 3"/>',trash:'<path d="M4 7h16m-12 0V4h8v3M6 7l1 13h10l1-13m-8 3v7m4-7v7"/>',check:'<path d="m4 12 5 5L20 6"/>',share:'<path d="M12 15V3m-5 5 5-5 5 5M5 13v7h14v-7"/>',up:'<path d="m6 15 6-6 6 6"/>',down:'<path d="m6 9 6 6 6-6"/>',user:'<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>',expand:'<path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/>'};
+ const icons={home:'<path d="m3 10 9-7 9 7v10H5V10"/><path d="M9 20v-6h6v6"/>',search:'<circle cx="11" cy="11" r="6"/><path d="m16 16 5 5"/>',library:'<path d="M4 4h4v16H4zM11 4h4v16h-4zM17 5l3-1 3 15-3 1z"/>',queue:'<path d="M4 6h16M4 11h16M4 16h10M18 15v6m-3-3h6"/>',rooms:'<path d="M4 9v6m4-10v14m4-16v18m4-16v14m4-10v6"/>',settings:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9 7 7m10 10 2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/><circle cx="12" cy="12" r="7"/>',plus:'<path d="M12 5v14M5 12h14"/>',play:'<path d="m9 5 11 7-11 7z"/>',pause:'<path d="M9 5v14m6-14v14"/>',prev:'<path d="M5 5v14m14-14L8 12l11 7z"/>',next:'<path d="M19 5v14M5 5l11 7-11 7z"/>',volume:'<path d="m3 9 5 0 5-5v16l-5-5H3zM17 8c2 2 2 6 0 8m3-11c4 4 4 10 0 14"/>',heart:'<path d="M12 20 4.5 12.5C-1 7 7 1 12 7c5-6 13 0 7.5 5.5Z"/>',more:'<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',close:'<path d="m6 6 12 12M18 6 6 18"/>',music:'<path d="M9 18V5l12-2v13"/><ellipse cx="6" cy="18" rx="3" ry="2"/><ellipse cx="18" cy="16" rx="3" ry="2"/>',arrow:'<path d="M4 12h16m-6-6 6 6-6 6"/>',back:'<path d="M20 12H4m6-6-6 6 6 6"/>',shuffle:'<path d="M4 6h2c5 0 7 12 12 12h2m-4-4 4 4-4 4M4 18h2c2 0 4-2 5-5m2-2c1-3 3-5 5-5h2m-4-4 4 4-4 4"/>',repeat:'<path d="M17 2l4 4-4 4M21 6H7a4 4 0 0 0-4 4m4 12-4-4 4-4M3 18h14a4 4 0 0 0 4-4"/>',clock:'<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 3"/>',trash:'<path d="M4 7h16m-12 0V4h8v3M6 7l1 13h10l1-13m-8 3v7m4-7v7"/>',check:'<path d="m4 12 5 5L20 6"/>',share:'<path d="M12 15V3m-5 5 5-5 5 5M5 13v7h14v-7"/>',up:'<path d="m6 15 6-6 6 6"/>',down:'<path d="m6 9 6 6 6-6"/>',user:'<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>',expand:'<path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/>',adult:'<circle cx="12" cy="12" r="9"/><path d="M9 15c2 2 4 2 6 0M9 9h.01M15 9h.01"/>',ai:'<path d="m12 2 2.2 6.3L21 11l-6.8 2.7L12 20l-2.2-6.3L3 11l6.8-2.7z"/>',menu:'<path d="M4 6h16M4 12h16M4 18h16"/>',image:'<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m4 17 5-5 4 4 3-3 4 4"/>',mic:'<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',code:'<path d="m8 8-4 4 4 4m8-8 4 4-4 4m-3-10-2 12"/>'};
   icons.games='<path d="M8 8h8a5 5 0 0 1 5 5l1 4a2 2 0 0 1-3 2l-4-3H9l-4 3a2 2 0 0 1-3-2l1-4a5 5 0 0 1 5-5Z"/><path d="M8 10v5m-2-2.5h4m6 0h1m2 2h1"/>';
   icons.adult='<circle cx="12" cy="12" r="9"/><path d="M12 8v5m0 3h.01"/>';
   icons.lyrics='<path d="M4 6h16M4 11h12M4 16h14M4 21h9"/>';
@@ -29,6 +29,7 @@
  let roomToken=null,roomState=null,roomError=null,roomInfo={own:null,shareBase:null},roomPoll=null,roomBusy=false,roomEnabled=false,roomLoaded=null,roomLoading=false,roomBlob=null,roomReactionId=0,roomDrag=false,roomSample=0,roomChatSerial=-1,roomQueueSignature='',roomMemberSignature='';
   const personalAudio=$('audio'),personalVideo=$('personalVideo'),roomAudio=$('roomAudio'),view=$('view');let audio=personalAudio;
   let bufferTimer=null,lastVolume=.85,lyricCache=new Map(),lyricTimer=null,lyricAbort=null,recentSearches=[],backHandler=null;
+  let aiStatus=null,aiMessages=[],aiImageJob=null,aiImageUrl='',aiMode='chat',aiBusy=false,aiPoll=null;
   function toast(text){const n=$('toast');n.textContent=text;n.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>n.hidden=true,3600)}
   function haptic(style='light'){try{webapp?.HapticFeedback?.impactOccurred?.(style)}catch{}}
   function mediaStatus(text,busy=false){const pill=$('connection');if(!pill)return;const label=pill.querySelectorAll('span')[1];if(label)label.textContent=text||'Connected';pill.classList.toggle('busy',!!busy)}
@@ -405,8 +406,16 @@
   modal(item?'Rename playlist':'New playlist',body)}
  function playlistPicker(t){const body=el('div','stack');if(!dashboard.playlists.length){body.append(empty('No playlists','Create a playlist first.',click('Create playlist',()=>playlistDialog(),'primary','plus')));}
   for(const p of dashboard.playlists)body.append(click(p.name,async()=>{apply(await json('/api/player/playlist',{action:'add',id:p.id,track:t.id}));closeModal();render();toast('Added to '+p.name)},'secondary full','library'));modal('Add to playlist',body)}
-  function show(pageName){if($('modalBody').querySelector('.provider-embed')||$('modalBody').querySelector('.private-area'))closeModal();if(pageName==='games'&&page!=='games'&&!gameChallenge)gameData=null;page=pageName;selectedPlaylist=null;for(const button of document.querySelectorAll('[data-page]'))button.classList.toggle('active',button.dataset.page===page);
-   $('headerTitle').textContent=({home:'Discover',search:'Search',adult:'18+ videos',library:'Your library',queue:'Queue',rooms:'Listening Rooms',games:'Arcade',settings:'Settings'})[page]||'Music Studio';render();window.scrollTo(0,0);syncBackButton();if(page==='settings'){void refreshPrivateAccess();void refreshAdultAccess()}if(page==='adult')void refreshAdultAccess()}
+  const sections=[{id:'home',label:'Discover',glyph:'home'},{id:'search',label:'Search',glyph:'search'},{id:'ai',label:'AI Studio',glyph:'ai'},{id:'adult',label:'18+ videos',glyph:'adult'},{id:'library',label:'Library',glyph:'library'},{id:'queue',label:'Queue',glyph:'queue'},{id:'rooms',label:'Rooms',glyph:'rooms'},{id:'games',label:'Arcade',glyph:'games'},{id:'settings',label:'Settings',glyph:'settings'}];
+  function closeSectionsMenu(){const s=$('sectionMenu');if(s)s.hidden=true;}
+  function buildSectionsMenu(){
+    const grid=$('sectionGrid');if(!grid)return;
+    grid.replaceChildren();
+    for(const item of sections){const b=el('button',page===item.id?'active':'');b.setAttribute('data-page',item.id);b.append(icon(item.glyph),document.createTextNode(item.label));grid.append(b);}
+  }
+  function openSectionsMenu(){const s=$('sectionMenu');if(s)s.hidden=false;}
+  function show(pageName){closeSectionsMenu();if($('modalBody').querySelector('.provider-embed')||$('modalBody').querySelector('.private-area'))closeModal();if(pageName==='games'&&page!=='games'&&!gameChallenge)gameData=null;page=pageName;selectedPlaylist=null;for(const button of document.querySelectorAll('[data-page]'))button.classList.toggle('active',button.dataset.page===page);
+   $('headerTitle').textContent=({home:'Discover',search:'Search',ai:'AI Studio',adult:'18+ videos',library:'Your library',queue:'Queue',rooms:'Listening Rooms',games:'Arcade',settings:'Settings'})[page]||'Music Studio';render();window.scrollTo(0,0);syncBackButton();if(page==='settings'){void refreshPrivateAccess();void refreshAdultAccess()}if(page==='adult')void refreshAdultAccess();if(page==='ai')void refreshAiStatus()}
  function heading(title,description){return add(el('div'),el('h1','view-title',title),el('p','subheading',description))}
  function renderHome(){
    const hero=el('section','hero'),intro=add(el('div'),el('div','eyebrow','VYNOX • STUDIO'),el('h1','',dashboard.tracks.length?'Make it sound good.':'Your sound starts here.'),
@@ -817,10 +826,127 @@
     view.append(line(title),listbox);
    }
   }
-  function render(){if(!session)return;view.replaceChildren();if(page==='home')renderHome();if(page==='search')renderSearch();if(page==='adult')renderAdult();if(page==='library')renderLibrary();if(page==='queue')renderQueue();if(page==='settings')renderSettings();if(page==='rooms')renderRooms();if(page==='games')renderGames();renderRail();updateDock()}
- paint();
+  async function refreshAiStatus(){try{aiStatus=await json('/api/ai/status')}catch{aiStatus={chat:false,vision:false,asr:false,tts:false,image:false,model:'',imageModel:''}}if(page==='ai')render()}
+  function aiBubble(role,text){return add(el('div','ai-msg '+role),el('span','ai-role',role==='user'?'You':'Venom'),el('p','',text))}
+  async function aiAsk(text){
+    text=String(text||'').trim();if(!text||aiBusy)return;aiBusy=true;aiMessages.push({role:'user',text});render();
+    try{const data=await json('/api/ai/chat',{message:text});aiMessages.push({role:'assistant',text:data.reply||'No answer.'})}
+    catch(e){aiMessages.push({role:'assistant',text:e.message||'AI is unavailable.'})}
+    finally{aiBusy=false;if(page==='ai')render()}
+  }
+  async function aiGenerateImage(prompt){
+    prompt=String(prompt||'').trim();if(!prompt||aiBusy)return;aiBusy=true;render();
+    try{
+      await json('/api/ai/image/start',{prompt});aiImageJob={status:'queued',progress:0};aiImageUrl='';await aiPollImage();
+    }catch(e){toast(e.message||'Image generation failed.')}
+    finally{aiBusy=false;if(page==='ai')render()}
+  }
+  async function aiPollImage(){
+    for(let i=0;i<90;i++){
+      try{
+        const job=await json('/api/ai/image/status',{});aiImageJob=job;
+        if(job.status==='done'){try{const res=await api('/api/ai/image/preview',{body:{}});if(res.ok){if(aiImageUrl.startsWith('blob:'))URL.revokeObjectURL(aiImageUrl);aiImageUrl=URL.createObjectURL(await res.blob())}}catch{}return;}
+        if(job.status==='failed'||job.status==='cancelled'){toast(job.error||'Image job '+job.status);return;}
+      }catch{return;}
+      await new Promise(r=>setTimeout(r,2000));
+    }
+  }
+  async function aiAnalyze(file,question){
+    if(!file||aiBusy)return;aiBusy=true;render();
+    try{
+      const raw=await file.arrayBuffer();const blob=new Blob([raw],{type:'image/jpeg'});
+      const bitmap=await createImageBitmap(blob);const scale=Math.min(1,1024/Math.max(bitmap.width,bitmap.height));
+      const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+      canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height);bitmap.close?.();
+      const dataUrl=canvas.toDataURL('image/jpeg',.75);const base64=String(dataUrl).split(',')[1]||'';
+      aiMessages.push({role:'user',text:'[Image] '+(question||'What is in this image?')});
+      const result=await json('/api/ai/analyze',{image:base64,question:question||'What is in this image?'});
+      aiMessages.push({role:'assistant',text:result.reply||'No answer.'});
+    }catch(e){aiMessages.push({role:'assistant',text:e.message||'Could not analyze image.'})}
+    finally{aiBusy=false;if(page==='ai')render()}
+  }
+  async function aiPcmFromFile(file){
+    const ctx=new (window.AudioContext||window.webkitAudioContext)();
+    const buf=await ctx.decodeAudioData(await file.arrayBuffer());
+    const ch=buf.getChannelData(0),rate=buf.sampleRate,out=[];
+    for(let i=0;i<Math.floor(buf.duration*16000);i++){
+      const t=i*rate/16000,j=Math.min(ch.length-1,Math.floor(t)),f=t-j;
+      const s=Math.max(-1,Math.min(1,ch[j]*(1-f)+(ch[j+1]??ch[j])*f));out.push(Math.round(s*32767));
+    }
+    await ctx.close();return new Int16Array(out);
+  }
+  async function aiTranscribe(file){
+    if(!file||aiBusy)return;aiBusy=true;render();
+    try{
+      const pcm=await aiPcmFromFile(file);
+      const data=await api('/api/ai/transcribe',{raw:pcm,headers:{'content-type':'application/octet-stream'}}).then(r=>r.json());
+      aiMessages.push({role:'user',text:'[Voice] '+(data.text||'(silent)')});
+    }catch(e){toast(e.message||'Could not transcribe audio.')}
+    finally{aiBusy=false;if(page==='ai')render()}
+  }
+  async function aiSpeak(text,language){
+    text=String(text||'').trim();if(!text||aiBusy)return;aiBusy=true;render();
+    try{
+      const res=await api('/api/ai/tts',{body:{text,language:language||'na'}});
+      if(aiImageUrl.startsWith('blob:'))URL.revokeObjectURL(aiImageUrl);
+      aiImageUrl=URL.createObjectURL(await res.blob());toast('Speech ready');
+    }catch(e){toast(e.message||'Speech synthesis failed.')}
+    finally{aiBusy=false;if(page==='ai')render()}
+  }
+  async function aiGenerateFile(prompt){
+    prompt=String(prompt||'').trim();if(!prompt||aiBusy)return;aiBusy=true;render();
+    try{
+      const data=await json('/api/ai/file',{prompt});
+      const url=URL.createObjectURL(new Blob([data.content],{type:'text/plain'}));
+      const a=document.createElement('a');a.href=url;a.download=data.filename;a.click();
+      aiMessages.push({role:'assistant',text:'Generated '+data.filename+' ('+data.content.length+' chars).'});
+    }catch(e){toast(e.message||'File generation failed.')}
+    finally{aiBusy=false;if(page==='ai')render()}
+  }
+  function renderAi(){
+    const wrap=add(el('div'),heading('AI Studio','Private chat, image generation, vision, voice and code — on your own hardware.'));
+    const status=aiStatus||{};
+    wrap.append(add(el('div','chip-row'),el('span','chip','Chat '+(status.chat?'on':'off')),el('span','chip','Image '+(status.image?'on':'off')),el('span','chip','Vision '+(status.vision?'on':'off')),el('span','chip','Voice '+(status.asr&&status.tts?'on':'off'))));
+    const tabs=el('div','tabs');for(const [id,label,glyph] of [['chat','Chat','ai'],['image','Image','image'],['vision','Vision','image'],['voice','Voice','mic'],['file','File','code']]){
+      const b=click(label,()=>{aiMode=id;aiMessages=[];render()},'chip'+(aiMode===id?' active':''),glyph);tabs.append(b);}
+    wrap.append(tabs);
+    const box=el('div','ai-panel');
+    if(aiMode==='chat'||aiMode==='vision'){
+      const log=el('div','ai-log');for(const m of aiMessages)log.append(aiBubble(m.role,m.text));if(!aiMessages.length)log.append(empty('Ask Venom anything','Your conversations stay on this device.'));
+      box.append(log);
+      const form=el('div','ai-form');const input=el('input');input.placeholder=aiMode==='vision'?'What is in this image?':'Ask anything…';input.setAttribute('aria-label','AI message');
+      if(aiMode==='vision'){const file=el('input');file.type='file';file.accept='image/jpeg,image/png,image/webp';file.setAttribute('aria-label','Choose image');form.append(file);}
+      const send=click('Send',()=>aiMode==='vision'?aiAnalyze(form.querySelector('input[type=file]')?.files?.[0],input.value):aiAsk(input.value),'primary','ai');
+      send.disabled=aiBusy;form.append(input,send);box.append(form);
+    }else if(aiMode==='image'){
+      const note=status.image?'Generate with '+status.imageModel:'Connect VM_AI_IMAGE_URL and VM_AI_IMAGE_TOKEN to enable image generation.';
+      box.append(el('p','notice',note));
+      const form=el('div','ai-form');const input=el('input');input.placeholder='Describe the image…';input.setAttribute('aria-label','Image prompt');
+      const go=click('Generate',()=>aiGenerateImage(input.value),'primary','image');go.disabled=aiBusy;form.append(input,go);box.append(form);
+      if(aiImageJob)box.append(el('p','notice','Job '+aiImageJob.status+(aiImageJob.progress?' · '+aiImageJob.progress+'%':'')));
+      if(aiImageUrl&&!aiImageUrl.startsWith('blob:'))box.append(el('img','ai-preview'));
+      if(aiImageUrl?.startsWith('blob:')){const img=el('img','ai-preview');img.src=aiImageUrl;img.alt='Generated image';box.append(img);}
+      if(aiImageJob?.status==='running'||aiImageJob?.status==='queued')box.append(click('Cancel image',async()=>{await json('/api/ai/image/cancel',{}).catch(()=>{});aiImageJob={status:'cancelled'};render()},'secondary','close'));
+      if(aiImageJob?.status==='done')box.append(click('Download image',async()=>{const res=await api('/api/ai/image/download',{body:{}});const url=URL.createObjectURL(await res.blob());const a=document.createElement('a');a.href=url;a.download='Venom-Image.jpg';a.click();},'primary','down'));
+    }else if(aiMode==='voice'){
+      box.append(el('p','notice','Upload an audio clip for speech-to-text, or speak text aloud.'));
+      const form=el('div','ai-form');const file=el('input');file.type='file';file.accept='audio/*';file.setAttribute('aria-label','Choose audio');
+      form.append(file,click('Transcribe',()=>aiTranscribe(file.files?.[0]),'secondary','mic'));box.append(form);
+      const form2=el('div','ai-form');const input=el('input');input.placeholder='Text to speak…';input.setAttribute('aria-label','Speech text');
+      const lang=el('select');for(const [v,label] of [['na','Auto'],['en','English'],['hi','Hindi']]){const o=el('option','',label);o.value=v;lang.append(o);}
+      form2.append(input,lang,click('Speak',()=>aiSpeak(input.value,lang.value),'primary','volume'));box.append(form2);
+      if(aiImageUrl?.startsWith('blob:')){const a=el('audio');a.controls=true;a.src=aiImageUrl;box.append(a);}
+    }else{
+      const form=el('div','ai-form');const input=el('input');input.placeholder='Describe a file to generate…';input.setAttribute('aria-label','File prompt');
+      form.append(input,click('Generate file',()=>aiGenerateFile(input.value),'primary','code'));box.append(form);
+    }
+    wrap.append(box);view.append(wrap);
+  }
+  function render(){if(!session)return;view.replaceChildren();if(page==='home')renderHome();if(page==='search')renderSearch();if(page==='adult')renderAdult();if(page==='library')renderLibrary();if(page==='queue')renderQueue();if(page==='settings')renderSettings();if(page==='rooms')renderRooms();if(page==='games')renderGames();if(page==='ai')renderAi();renderRail();updateDock()}
+ buildSectionsMenu();paint();
  document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>show(b.dataset.page));document.querySelectorAll('[data-nav]').forEach(b=>b.onclick=()=>show(b.dataset.nav));
    $('headerExplore').onclick=()=>show('search');$('settingsButton').onclick=()=>show('settings');$('profileButton').onclick=profileDialog;$('closeModal').onclick=closeModal;$('modal').onclick=e=>{if(e.target===$('modal'))closeModal()};
+  document.querySelectorAll('[data-menu="sections"]').forEach(b=>b.onclick=openSectionsMenu);$('closeSectionMenu').onclick=closeSectionsMenu;$('sectionMenu').onclick=e=>{if(e.target===$('sectionMenu'))closeSectionsMenu()};
  $('nowArtwork').onclick=fullPlayer;$('expandPlayer').onclick=fullPlayer;
  $('togglePlay').onclick=()=>roomToken&&roomState?(roomState.host?roomAction('/api/control',{action:roomState.playing?'pause':'play'}):show('rooms')):togglePersonal();
  $('prev').onclick=()=>roomToken&&roomState?roomAction('/api/control',{action:'previous'}):previousPersonal();

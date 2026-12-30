@@ -194,6 +194,8 @@ function createApp(initData='',options={}){
       assert.equal(opts.headers['x-vynox-private-session'],privateSession);
       if(parsed.pathname==='/api/private-player/library')return response({tracks:[privateFixture]});
     }
+    if(parsed.pathname==='/api/ai/status')return response({chat:true,vision:true,asr:true,tts:true,image:true,model:'glm-5.3-flash',imageModel:'FLUX.2-klein'});
+    if(parsed.pathname==='/api/ai/chat')return response({reply:'Namaste from fixture'});
     throw new Error('Unexpected mock request: '+path);
   };
   const delay=(map,fn,ms)=>{const id=nextTimer++;map.set(id,{fn,at:tick+Number(ms||0)});return id};
@@ -566,4 +568,25 @@ test('listening room polling stops when a room expires or is denied',async()=>{
   await poll[1].fn();await turn();
   assert.equal(app.intervals.has(poll[0]),false);
   assert.match(app.id('view').textContent,/Room not found|expired|closed|denied/i);
+});
+
+test('Mini App shows five one-line navigation items, an all-sections menu and AI Studio',async()=>{
+  const app=createApp(signed());await turn();
+  assert.equal(app.id('mobileNav').querySelectorAll('button').length,5);
+  assert.equal(app.id('railNav').querySelectorAll('button').length,5);
+  assert.equal(app.id('sectionGrid').querySelectorAll('button').length,9);
+  for(const btn of app.id('mobileNav').querySelectorAll('button'))assert.ok(btn.querySelector('i[data-icon]'));
+  app.id('mobileNav').querySelector('[data-menu="sections"]').click();await turn();
+  assert.equal(app.id('sectionMenu').hidden,false);
+  await app.navigate('settings');
+  assert.equal(app.id('sectionMenu').hidden,true);
+  assert.equal(app.id('headerTitle').textContent,'Settings');
+  await app.navigate('ai');
+  assert.equal(app.requests.some(r=>r.path==='/api/ai/status'),true);
+  assert.match(app.id('view').textContent,/AI Studio|Chat|Image|Vision|Voice|File/);
+  const input=app.id('view').querySelectorAll('input').find(i=>i.getAttribute('aria-label')==='AI message');
+  assert.ok(input,'AI message input');input.value='Hello';
+  await app.click(app.named('Send',app.id('view')));
+  assert.equal(app.requests.some(r=>r.path==='/api/ai/chat'),true);
+  assert.match(app.id('view').textContent,/Namaste from fixture/);
 });
