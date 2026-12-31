@@ -79,8 +79,15 @@ test('read-only library media range, queue, playlist/favorite/history ownership,
   rs=await(await post('/api/room/queue?room='+r.token,10,sid,{ids:[id],rights:true})).json();assert.equal(rs.queue.length,1);
   assert.equal((await post('/api/room/approve?room='+r.token,10,sid,{user:11,allow:false})).status,200);
   assert.equal((await get('/api/media?room='+r.token,11,gsid)).status,403);
-  assert.equal((await post('/api/room/close?room='+r.token,10,sid,{})).status,200);
-  // New app session invalidates prior headers and prior media cookie.
+   assert.equal((await post('/api/room/close?room='+r.token,10,sid,{})).status,200);
+   const open=await(await post('/api/room/create',10,sid,{id,rights:true,open:true})).json();
+   const listed=await(await get('/api/room/list',11,gsid)).json();assert.equal(listed.public.some(x=>x.token===open.token),true);
+   assert.equal((await get('/api/state?room='+open.token,11,gsid)).status,200);
+   assert.equal((await post('/api/control?room='+open.token,10,sid,{action:'open',position:false})).status,200);
+   const gsid2=(await(await get('/api/player/bootstrap',12)).json()).session;
+   assert.equal((await get('/api/state?room='+open.token,12,gsid2)).status,403);
+   assert.equal((await post('/api/room/close?room='+open.token,10,sid,{})).status,200);
+   // New app session invalidates prior headers and prior media cookie.
   const oldSid=sid;const fresh=await get('/api/player/bootstrap',10);sid=(await fresh.json()).session;
   assert.equal((await fetch(base+'/api/player/media?id='+id,{headers:{cookie}})).status,401);
   assert.equal((await get('/api/player/library',10,oldSid)).status,409);

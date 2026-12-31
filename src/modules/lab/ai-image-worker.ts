@@ -182,6 +182,7 @@ export class LocalImageWorker {
         ...(selected.zimage ? { ZIMAGE_MODEL_DIR: this.modelDir } : {}),
         IMAGE_THREADS: process.env.IMAGE_THREADS || '16',
         HF_HUB_DISABLE_PROGRESS_BARS: '1',
+        HF_HUB_OFFLINE: '1',
         HF_HOME: (this.env.HF_HOME ?? '').trim() || defaultHfHome,
         PYTHONHOME: (this.env.PYTHONHOME ?? '').trim() || join(repoRoot, 'models', 'cpython'),
         PYTHONPATH: (this.env.PYTHONPATH ?? '').trim() || join(repoRoot, 'models', 'image-venv', 'lib', 'python3.14', 'site-packages'),

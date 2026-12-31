@@ -2,7 +2,6 @@ import { createHmac, randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isIP } from 'node:net';
 import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { LabError } from './jobs.js';
 
 export type ApiSection = 'youtube' | 'adult';
@@ -12,6 +11,7 @@ export type ApiResult = {
   seconds?: number; thumbnail?: string; section: ApiSection; modes: ApiMode[]; videoId?: string;
 };
 type StreamToken = { url: string; user: number; session: string; adult: boolean; mode: ApiMode; expires: number };
+type ShareLink = { url: string; title: string; seconds?: number; thumbnail?: string; section: ApiSection; expires: number };
 type CacheItem<T> = { value: T; expires: number };
 const videoId = /^[A-Za-z0-9_-]{11}$/;
 const sessionPattern = /^[a-f0-9]{48}$/;
@@ -118,6 +118,7 @@ export class ApiPlayer {
   private readonly results = new Map<string, CacheItem<ApiResult>>();
   private readonly images = new Map<string, { value: string; expires: number }>();
   private readonly tokens = new Map<string, StreamToken>();
+  private readonly links = new Map<string, ShareLink>();
   private readonly consent = new Map<string, number>();
   private readonly quota = new Map<number, { start: number; count: number }>();
   private globalCalls: number[] = [];
@@ -182,6 +183,7 @@ export class ApiPlayer {
     for (const [id, item] of this.queries) if (item.expires <= now) this.queries.delete(id);
     for (const [id, item] of this.results) if (item.expires <= now) this.results.delete(id);
     for (const [id, token] of this.tokens) if (token.expires + 60 * 60_000 <= now) this.tokens.delete(id);
+    for (const [id, entry] of this.links) if (entry.expires <= now) this.links.delete(id);
     for (const [key, expires] of this.consent) if (expires <= now) this.consent.delete(key);
     for (const [id, entry] of this.quota) if (now - entry.start >= minute) this.quota.delete(id);
     for (const [id, entry] of this.images) if (entry.expires <= now) this.images.delete(id);
@@ -347,40 +349,54 @@ export class ApiPlayer {
       if (oldest !== undefined) this.tokens.delete(oldest);
     }
     const token = randomBytes(16).toString('hex');
-    this.tokens.set(token, { url: upstream.href, user, session, adult: item.section === 'adult', mode, expires: this.now() + tokenTtl });
-    const permalink = /^\/stream\/[A-Za-z0-9_-]{6,32}$/.test(upstream.pathname) ? upstream.pathname : undefined;
+    const title = cleanText(raw.title, 160) || item.title;
+    const seconds = secondsOf(raw.duration) ?? item.seconds;
+    const upstreamSlug = /^\/stream\/([A-Za-z0-9_-]{6,32})$/.exec(upstream.pathname)?.[1];
+    const existing = upstreamSlug ? this.links.get(upstreamSlug) : undefined;
+    const slug = upstreamSlug && (!existing || existing.url === upstream.href && existing.section === item.section && existing.title === title)
+      ? upstreamSlug : randomBytes(9).toString('base64url');
+    const expires = this.now() + tokenTtl;
+    this.tokens.set(token, { url: upstream.href, user, session, adult: item.section === 'adult', mode, expires });
+    if (this.links.size >= 512) {
+      const oldest = this.links.keys().next().value;
+      if (oldest !== undefined) this.links.delete(oldest);
+    }
+    this.links.set(slug, { url: upstream.href, title, seconds, thumbnail: item.thumbnail, section: item.section, expires });
     return {
-      id: item.id, title: cleanText(raw.title, 160) || item.title, mode,
-      stream: '/api/stream/t/' + token, seconds: secondsOf(raw.duration) ?? item.seconds,
+      id: item.id, title, mode,
+      stream: '/api/stream/t/' + token, seconds,
       quality: cleanText(raw.quality, 20), thumbnail: item.thumbnail, section: item.section,
-      ...(permalink ? { permalink, share: '/?api=' + item.id } : {}),
+      permalink: '/stream/' + slug, share: '/?api=' + slug,
     };
   }
   async linkPermalink(user: number, session: string, raw: unknown, requested: unknown, fallback?: unknown) {
     if (!Number.isSafeInteger(user) || user < 1) throw new LabError('Invalid user.');
     if (requested !== 'audio' && requested !== 'video') throw new LabError('Choose audio or video.');
     if (typeof raw !== 'string' || !/^\/(?:stream\/)?[A-Za-z0-9_-]{6,32}$/.test(raw)) throw new LabError('Invalid permalink.');
+    this.prune();
     const path = raw.startsWith('/stream/') ? raw : '/stream/' + raw;
-    const target = safeStreamUrl(path, this.base);
-    if (!target || target.origin !== this.base?.origin) throw new LabError('Invalid permalink.');
-    const saved = this.findHistoryForPermalink(path, fallback);
+    const slug = path.slice('/stream/'.length);
+    const saved = this.findHistoryForPermalink(path, fallback) ?? this.findHistoryForPermalink('/?api=' + slug, fallback);
     const savedId = typeof saved?.id === 'string' && saved.id.startsWith('ext:') ? saved.id.slice(4) : undefined;
     const item = (savedId ? this.resultFromHistory(savedId, saved) : undefined) ?? this.getResult(savedId);
-    if (item?.section === 'adult') {
+    const entry = this.links.get(slug);
+    const target = safeStreamUrl(entry?.url ?? path, this.base);
+    if (!target || (!entry && target.origin !== this.base?.origin)) throw new LabError('Invalid or expired permalink.');
+    const section = entry?.section ?? item?.section ?? 'youtube';
+    if (section === 'adult') {
       this.requireAdult(user, session);
       if (requested !== 'video') throw new LabError('Adult videos are video-only with audio.');
     }
-    this.prune();
     if (this.tokens.size >= 512) {
       const oldest = this.tokens.keys().next().value;
       if (oldest !== undefined) this.tokens.delete(oldest);
     }
     const token = randomBytes(16).toString('hex');
-    this.tokens.set(token, { url: target.href, user, session, adult: item?.section === 'adult', mode: requested as ApiMode, expires: this.now() + tokenTtl });
+    this.tokens.set(token, { url: target.href, user, session, adult: section === 'adult', mode: requested as ApiMode, expires: this.now() + tokenTtl });
     return {
-      id: item?.id ?? 'permalink', title: item?.title ?? 'Permalink stream', mode: requested,
-      stream: '/api/stream/t/' + token, seconds: item?.seconds, thumbnail: item?.thumbnail,
-      section: item?.section ?? 'youtube', permalink: path, share: item ? '/?api=' + item.id : undefined,
+      id: item?.id ?? 'permalink', title: entry?.title ?? item?.title ?? 'Permalink stream', mode: requested,
+      stream: '/api/stream/t/' + token, seconds: entry?.seconds ?? item?.seconds, thumbnail: entry?.thumbnail ?? item?.thumbnail,
+      section, permalink: path, share: '/?api=' + slug,
     };
   }
   private findHistoryForPermalink(path: string, fallback: unknown) {
@@ -409,8 +425,8 @@ export class ApiPlayer {
     const range = typeof req.headers.range === 'string' && /^bytes=\d*-\d*$/.test(req.headers.range) ? req.headers.range : undefined;
     const controller = new AbortController();
     res.on('close', () => { if (!res.writableEnded) controller.abort(); });
-    let idle = setTimeout(() => controller.abort(), 45_000);
-    const bump = () => { clearTimeout(idle); idle = setTimeout(() => controller.abort(), 45_000); };
+    let idle = setTimeout(() => controller.abort(), 180_000);
+    const bump = () => { clearTimeout(idle); idle = setTimeout(() => controller.abort(), 180_000); };
     const finish = () => clearTimeout(idle);
     try {
       let target = new URL(token.url), method = req.method === 'HEAD' ? 'HEAD' : 'GET';
@@ -460,18 +476,26 @@ export class ApiPlayer {
       res.writeHead(upstream.status, headers);
       if (method === 'HEAD' || !upstream.body) { finish(); await upstream.body?.cancel().catch(() => {}); res.end(); return; }
       const source = upstream.body;
-      await pipeline(Readable.from((async function* () {
-        const reader = source.getReader();
-        try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            bump();
-            yield value;
+      const expected = Number(length ?? 0);
+      let sent = 0;
+      const reader = source.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          bump();
+          sent += value.byteLength;
+          if (!res.write(value)) {
+            await new Promise<void>(resolve => {
+              const done = () => { res.off('drain', done); res.off('close', done); resolve(); };
+              res.once('drain', done); res.once('close', done);
+            });
           }
-        } finally { reader.releaseLock(); }
-      })()), res).catch(() => {});
+        }
+      } catch {} finally { reader.releaseLock(); }
       finish();
+      if (Number.isFinite(expected) && expected > 0 && sent < expected) { if (!res.destroyed) res.destroy(); return; }
+      if (!res.destroyed) res.end();
     } catch {
       finish();
       if (!res.headersSent) { res.writeHead(502, { 'Cache-Control': 'private, no-store' }); res.end(); }

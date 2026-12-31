@@ -130,7 +130,8 @@ function createApp(initData='',options={}){
     if(!verified)return response({error:'No session'},401);
     if(parsed.pathname==='/api/player/bootstrap')return response(snapshot());
     assert.equal(opts.headers['x-vynox-session'],'fixture-session');
-    if(parsed.pathname==='/api/room/list')return response({own:null,shareBase:null,launch:options.roomLaunch||null});
+    if(parsed.pathname==='/api/room/list')return response({own:null,shareBase:null,public:options.roomList||[],launch:options.roomLaunch||null});
+    if(parsed.pathname==='/api/room/create')return response(options.createdRoom||{token:'c'.repeat(32),title:'New room',duration:42,position:0,playing:false,host:true,guests:1,kind:'private',open:!!body?.open,track:'t',repeat:'off',chatEnabled:true,slow:2,messages:[],members:[],requests:[],reactions:[],most:null,queue:[]},201);
     if(parsed.pathname==='/api/state'){
      if(options.roomStateCalls){
       const calls=options.roomStateCalls.shift();
@@ -154,7 +155,12 @@ function createApp(initData='',options={}){
       const item=[...apiResults,...adultResults].find(x=>x.id===body.id);
       if(!item)return response({error:'Search again'},404);
       if(item.section==='adult'&&body.mode!=='video')return response({error:'Adult videos are video-only with audio.'},400);
-      return response({id:item.id,title:item.title,mode:body.mode,stream:'/api/stream/t/'+(body.mode==='video'?'b'.repeat(32):'a'.repeat(32)),seconds:item.seconds,quality:body.mode==='video'?'360p':undefined,section:item.section});
+       const slug=item.id.slice(0,12);
+       return response({id:item.id,title:item.title,mode:body.mode,stream:'/api/stream/t/'+(body.mode==='video'?'b'.repeat(32):'a'.repeat(32)),seconds:item.seconds,quality:body.mode==='video'?'360p':undefined,section:item.section,permalink:'/stream/'+slug,share:'/?api='+slug});
+    }
+    if(parsed.pathname==='/api/player/api-permalink'){
+      const item=(options.permalinkResult)||adultResults[0];
+      return response({id:item.id,title:item.title,mode:body?.mode||'video',stream:'/api/stream/t/'+'b'.repeat(32),seconds:item.seconds,thumbnail:item.thumbnail,section:item.section,permalink:body?.permalink,share:'/?api=shared123'});
     }
     if(parsed.pathname==='/api/player/api-lyrics')return response(options.lyrics??{lines:[{time:0,text:'Line one'},{time:10,text:'Line two'}]});
     if(parsed.pathname.startsWith('/api/player/games')){
@@ -212,7 +218,7 @@ function createApp(initData='',options={}){
     tick=end;await turn();
   }
   const win={Telegram:initData?{WebApp:{initData,ready(){ready=true},expand(){},openLink(url){opened.push(url)}}}:undefined,scrollTo(){},addEventListener(){},open(url){opened.push(url)}};
-    runInNewContext(script,{window:win,document:doc,location:{origin:'https://fixture.invalid'},navigator:{},URL:MockURL,URLSearchParams,Blob,AbortController,performance:{now:()=>tick},fetch,
+    runInNewContext(script,{window:win,document:doc,location:{origin:'https://fixture.invalid'},navigator:{clipboard:options.clipboard},URL:MockURL,URLSearchParams,Blob,AbortController,performance:{now:()=>tick},fetch,
     setTimeout:(fn,ms)=>delay(timers,fn,ms),clearTimeout:id=>timers.delete(id),setInterval:(fn,ms)=>delay(intervals,fn,ms),clearInterval:id=>intervals.delete(id)},
     {filename:'web/listening-room/app.js'});
   const id=id=>doc.getElementById(id);
@@ -483,6 +489,23 @@ test('first gesture unlocks autoplay with a CSP-allowed blob preview and ignores
   assert.equal(app.requests.filter(r=>r.path==='/api/player/api-link').length,0);
 });
 
+test('first-gesture unlock never clears a video source that started during unlock and 18+ stalls recover without request storms',async()=>{
+  const app=createApp(signed());await turn();
+  app.doc.root.dispatch('pointerdown');
+  await app.navigate('adult');await app.advance(600);
+  const gate=app.id('view').querySelectorAll('input').find(e=>e.type==='checkbox');gate.checked=true;
+  await app.click(app.named('Enter 18+ section'));await app.advance(600);
+  const search=app.byLabel('Search 18+ videos');search.value='neon';search.dispatch('input');await app.advance(600);
+  await app.click(app.named('Watch',app.id('view')));await app.advance(20);
+  const stream='/api/stream/t/'+'b'.repeat(32);
+  assert.equal(app.id('personalVideo').src,stream,'real video source survives unlock restore');
+  const linksBefore=app.requests.filter(r=>r.path==='/api/player/api-link').length;
+  app.id('personalVideo').dispatch('waiting');await app.advance(9500);
+  assert.equal(app.requests.filter(r=>r.path==='/api/player/api-link').length,linksBefore+1,'prolonged waiting re-resolves the stream');
+  app.id('personalVideo').dispatch('waiting');await app.advance(6000);
+  assert.equal(app.requests.filter(r=>r.path==='/api/player/api-link').length,linksBefore+1,'recovery is throttled');
+});
+
 const externalHistoryEntry={
   id:'ext:api-aaa111',title:'API Track One',artist:'Fixture Channel',kind:'audio',audio:true,
   thumb:'/api/stream/thumb/api-aaa111',seconds:120,section:'youtube',resultId:'api-aaa111',
@@ -571,8 +594,50 @@ test('listening room polling stops when a room expires or is denied',async()=>{
   await app.navigate('rooms');
   await poll[1].fn();await turn();
   assert.equal(app.intervals.has(poll[0]),false);
-  assert.match(app.id('view').textContent,/Room not found|expired|closed|denied/i);
+   assert.match(app.id('view').textContent,/Room not found|expired|closed|denied/i);
+ });
+
+test('Rooms lobby lists active rooms and joins another host directly',async()=>{
+  const token='d'.repeat(32);
+  const app=createApp(signed(),{roomList:[{token,kind:'private',title:'Friday Vinyl',guests:3,hostName:'Asha',playing:true,expires:Date.now()+60000}],
+    roomState:{title:'Friday Vinyl',guests:3,host:false,kind:'private',playing:true,duration:60,position:0,open:true,
+      repeat:'off',chatEnabled:true,messages:[],members:[],requests:[],reactions:[],most:null,queue:[]}});await turn();
+  await app.navigate('rooms');
+  assert.match(app.id('view').textContent,/Friday Vinyl/);
+  const join=[...app.id('view').querySelectorAll('button')].find(b=>/Join/.test(b.textContent));
+  assert.ok(join,'active room join button is rendered');join.click();await turn();
+  assert.equal(app.requests.some(r=>r.path==='/api/state?room='+token),true);
+  assert.equal(app.id('headerTitle').textContent,'Listening Rooms');
 });
+
+test('Create room stays in Rooms and forwards the public-room flag',async()=>{
+  const app=createApp(signed(),{createdRoom:{token:'e'.repeat(32),title:'My room',guests:1,host:true,kind:'private',playing:false,
+    duration:42,position:0,open:true,track:'t',repeat:'off',chatEnabled:true,slow:2,messages:[],members:[],requests:[],reactions:[],most:null,queue:[]},
+    roomState:{title:'My room',guests:1,host:true,kind:'private',playing:false,duration:42,position:0,open:true,
+      queue:[],repeat:'off',chatEnabled:true,messages:[],members:[],requests:[],reactions:[],most:null,queue:[]}});await turn();
+  await app.navigate('rooms');
+  await app.click(app.named('Create a room'));
+  const checks=[...app.id('modalBody').querySelectorAll('input')].filter(i=>i.type==='checkbox');
+  assert.equal(checks.length,2);checks[0].checked=true;checks[1].checked=true;
+  await app.click(app.named('Create room'));await turn();
+  const created=app.requests.find(r=>r.path==='/api/room/create');
+  assert.equal(created.body.rights,true);assert.equal(created.body.open,true);
+  assert.equal(app.id('headerTitle').textContent,'Listening Rooms');
+});
+
+test('18+ result copies a shareable permalink that works for other sessions',async()=>{
+  const copied=[];
+  const app=createApp(signed({permitsAdult:true}),{clipboard:{writeText:async value=>copied.push(value)}});await turn();
+  await app.navigate('adult');await app.advance(600);
+  const gate=app.id('view').querySelectorAll('input').find(e=>e.type==='checkbox');gate.checked=true;
+  await app.click(app.named('Enter 18+ section'));await app.advance(600);
+  const search=app.byLabel('Search 18+ videos');search.value='neon';search.dispatch('input');await app.advance(600);
+  await app.click(app.byLabel('Copy permalink'));await app.advance(20);
+  const link=app.requests.find(r=>r.path==='/api/player/api-link');
+  assert.equal(link.body.mode,'video');
+  assert.deepEqual(copied,['https://fixture.invalid/?api='+adultResults[0].id.slice(0,12)]);
+});
+
 
 test('Mini App shows six one-line navigation items, an all-sections menu and AI Studio with dotted image card',async()=>{
   const app=createApp(signed());await turn();

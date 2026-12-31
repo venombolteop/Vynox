@@ -57,7 +57,7 @@ type Room = {token:string;kind:'group'|'private';chat:number;host:number;title:s
   queue:RoomTrack[];history:RoomTrack[];repeat:'off'|'one'|'all';expires:number;playing:boolean;position:number;changed:number;lastSeen:number;
   reactions:Reaction[];serial:number;fires:Map<number,Set<number>>;guests:Map<number,number>;names:Map<number,string>;
   reactionAt:Map<number,number>;controlAt:number;approved:Set<number>;requests:Map<number,string>;blocked:Set<number>;
-  messages:ChatMessage[];chatSerial:number;chatEnabled:boolean;slow:number;messageAt:Map<number,number>};
+  messages:ChatMessage[];chatSerial:number;chatEnabled:boolean;slow:number;messageAt:Map<number,number>;open:boolean};
 export class ListeningRooms {
   private rooms = new Map<string,Room>();
   private timer:NodeJS.Timeout;
@@ -82,7 +82,7 @@ export class ListeningRooms {
     copyFileSync(source,file,constants.COPYFILE_EXCL);
     return {id,title:title.slice(0,120),seconds:Math.min(seconds,300),file,bytes};
   }
-  private create(kind:'group'|'private',chat:number,host:number,title:string,seconds:number,source:string){
+  private create(kind:'group'|'private',chat:number,host:number,title:string,seconds:number,source:string,open=false){
     this.expire();
     if(!Number.isSafeInteger(host)||host<=0)throw new LabError('Invalid host.');
     if(this.rooms.size>=8||[...this.rooms.values()].some(r=>kind==='group'?r.kind==='group'&&r.chat===chat:r.kind==='private'&&r.host===host))
@@ -91,14 +91,15 @@ export class ListeningRooms {
     const r:Room={token,kind,chat,host,title:current.title,seconds:current.seconds,file:current.file,current,queue:[],history:[],repeat:'off',
       expires:this.now()+lifetime,playing:false,position:0,changed:this.now(),lastSeen:this.now(),reactions:[],serial:0,fires:new Map(),guests:new Map(),
       names:new Map(),reactionAt:new Map(),controlAt:-Infinity,approved:new Set([host]),requests:new Map(),blocked:new Set(),
-      messages:[],chatSerial:0,chatEnabled:true,slow:2,messageAt:new Map()};
+      messages:[],chatSerial:0,chatEnabled:true,slow:2,messageAt:new Map(),open};
     this.rooms.set(token,r);return r;
   }
   open(chat:number,host:number,title:string,seconds:number,source:string){
     if(!Number.isSafeInteger(chat)||chat>=0)throw new LabError('Invalid group.');
     return this.create('group',chat,host,title,seconds,source);
   }
-  openPrivate(host:number,title:string,seconds:number,source:string){return this.create('private',0,host,title,seconds,source);}
+  openPrivate(host:number,title:string,seconds:number,source:string,open=false){return this.create('private',0,host,title,seconds,source,open);}
+  discover(){this.expire();return [...this.rooms.values()].filter(r=>r.open||r.kind==='group').map(r=>({token:r.token,kind:r.kind,title:r.title,guests:r.guests.size,hostName:r.names.get(r.host)||'Listener '+String(r.host).slice(-4),playing:r.playing,expires:r.expires})).sort((a,b)=>b.guests-a.guests);}
   get(token:string){this.expire();return this.rooms.get(token);}
   find(chat:number){this.expire();return [...this.rooms.values()].find(r=>r.kind==='group'&&r.chat===chat);}
   ownPrivate(host:number){this.expire();return [...this.rooms.values()].find(r=>r.kind==='private'&&r.host===host);}
@@ -151,7 +152,7 @@ export class ListeningRooms {
     else {if(!r.requests.has(id)&&!r.approved.has(id))return false;r.approved.delete(id);r.guests.delete(id);r.names.delete(id);if(r.blocked.size<256)r.blocked.add(id);}
     r.requests.delete(id);return true;
   }
-  permitted(r:Room,user:number){return r.kind==='group'||r.approved.has(user);}
+  permitted(r:Room,user:number){return r.kind==='group'||r.open||r.approved.has(user);}
   join(r:Room,user:number,name?:string){
     if(!this.permitted(r,user))return false;
     for(const [id,time] of r.guests)if(this.now()-time>40_000){r.guests.delete(id);r.names.delete(id);}
@@ -175,6 +176,7 @@ export class ListeningRooms {
       const i=Number(pos);[r.queue[i-1],r.queue[i]]=[r.queue[i]!,r.queue[i-1]!];}
     else if(action==='clear'){for(const t of r.queue)rmSync(t.file,{force:true});r.queue=[];}
     else if(action==='chatEnabled'&&typeof pos==='boolean')r.chatEnabled=pos;
+    else if(action==='open'&&typeof pos==='boolean'&&r.kind==='private')r.open=pos;
     else if(action==='slow'&&Number.isInteger(pos)&&Number(pos)>=2&&Number(pos)<=60)r.slow=Number(pos);
     else return false;
     if(!['next','previous'].includes(String(action))&&['repeat','remove','up','clear','chatEnabled','slow'].includes(String(action)))r.position=position;
@@ -204,7 +206,7 @@ export class ListeningRooms {
     return {token:r.token,kind:r.kind,track:r.current.id,title:r.title,duration:r.seconds,position,playing:r.playing&&position<r.seconds,
       host:r.host===user,guests:r.guests.size,serverTime:this.now(),reactions:r.reactions.filter(x=>this.now()-x.at<10_000),most,
       queue:r.queue.map(t=>({id:t.id,title:t.title,duration:t.seconds})),repeat:r.repeat,chatEnabled:r.chatEnabled,slow:r.slow,
-      messages:r.messages,members:[...r.guests.keys()].map(id=>({id,name:r.names.get(id),host:r.host===id})),
+      messages:r.messages,open:r.open,members:[...r.guests.keys()].map(id=>({id,name:r.names.get(id),host:r.host===id})),
       requests:r.host===user?[...r.requests].map(([id,name])=>({id,name})):[],expires:r.expires};
   }
   close(){clearInterval(this.timer);for(const r of this.rooms.values())this.remove(r);}
@@ -396,8 +398,8 @@ export function makeRoomServer(options:ServerOptions) {
     }
     if(path.startsWith('/api/player/')&&player){await player.handle(req,res,url,auth.user,origin.startsWith('https:'));return;}
     if(path==='/api/room/list'&&req.method==='GET'){
-      const r=rooms.ownPrivate(auth.user);json(res,200,{own:r?{token:r.token,title:r.title,expires:r.expires}:null,
-        launch:auth.room??null,shareBase:options.shareBase??null});return;
+      const r=rooms.ownPrivate(auth.user);json(res,200,{own:r?{token:r.token,title:r.title,expires:r.expires,open:r.open}:null,
+        public:rooms.discover(),launch:auth.room??null,shareBase:options.shareBase??null});return;
     }
     if(path==='/api/room/create'&&req.method==='POST'&&player){
       if(!player.active(auth.user,req.headers['x-vynox-session'])){json(res,409,{error:'Reopen in Telegram.'});return;}
@@ -405,7 +407,7 @@ export function makeRoomServer(options:ServerOptions) {
       const item=player.library.get(auth.user,data?.id),source=player.library.media(auth.user,data?.id);
       if(!item||!source||data?.rights!==true){json(res,400,{error:'Choose your own track and confirm sharing rights.'});return;}
       if(await options.updating?.()){json(res,503,{error:'Bot updating.'});return;}
-      try{const r=rooms.openPrivate(auth.user,item.title,item.seconds,source);json(res,201,rooms.snapshot(r,auth.user));}
+       try{const r=rooms.openPrivate(auth.user,item.title,item.seconds,source,data?.open===true);json(res,201,rooms.snapshot(r,auth.user));}
       catch(e){json(res,400,{error:e instanceof LabError?e.message:'Could not create room.'});}return;
     }
     const token=url.searchParams.get('room')??auth.room??'';

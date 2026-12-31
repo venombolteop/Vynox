@@ -147,7 +147,7 @@
   if(!same){player.current=id;player.position=0;lastHeard=null}
   else if(loadedTrack===id&&audio.readyState>=1&&Number.isFinite(audio.currentTime))player.position=audio.currentTime;
   player.mode=mode;
-  if(loadedTrack!==id||audio!==target||audio.getAttribute('src')!==mediaUrl){if(audio!==target){audio.pause();audio.removeAttribute('src');audio.load();audio=target}loadedTrack=id;audio.src=mediaUrl;audio.volume=player.volume;audio.playbackRate=player.speed;
+    if(loadedTrack!==id||audio!==target||audio.getAttribute('src')!==mediaUrl){if(audio!==target){audio.pause();audio.removeAttribute('src');audio.load();audio=target}if(loadedTrack!==id)for(const m of [personalAudio,personalVideo]){delete m.dataset.unlock;m.dataset.recoveries='0';m.dataset.lastRecover='0'}loadedTrack=id;audio.src=mediaUrl;audio.volume=player.volume;audio.playbackRate=player.speed;
    const offset=player.position,source=audio;source.addEventListener('loadedmetadata',()=>{if(audio===source&&loadedTrack===id&&offset>0)source.currentTime=Math.min(offset,source.duration||offset)},{once:true});audio.load();}
   bufferedMedia=nextBuffer;if(previousBuffer&&previousBuffer!==nextBuffer)URL.revokeObjectURL(previousBuffer.url);
   return true;
@@ -283,8 +283,11 @@
    catch(e){toast(e.message)}
   }
   async function recoverApiMedia(media){
-   const t=own(player.current);if(!t?.resultId||audio!==media||media.dataset.recovering==='1')return false;
-   media.dataset.recovering='1';const at=media.currentTime||player.position||0,wasPlaying=!media.paused;
+    const t=own(player.current);if(!t?.resultId||audio!==media||media.dataset.recovering==='1')return false;
+    const now=Date.now(),attempts=Number(media.dataset.recoveries||0);
+    if(attempts>=3||now-Number(media.dataset.lastRecover||0)<5000)return false;
+    media.dataset.lastRecover=String(now);media.dataset.recoveries=String(attempts+1);
+    media.dataset.recovering='1';const at=media.currentTime||player.position||0,wasPlaying=!media.paused;
    try{
     const link=await json('/api/player/api-link',{id:t.resultId,mode:player.mode,...(player.mode==='video'&&apiQuality?{height:apiQuality}:{})});
     t.streams[player.mode]=link.stream;if(link.seconds)t.seconds=link.seconds;
@@ -302,7 +305,7 @@
    function unlockMedia(){if(mediaUnlocked||player.current)return;mediaUnlocked=true;const url=silentPreviewUrl();
     for(const media of [personalAudio,personalVideo]){
      if(!media||media.getAttribute('src'))continue;
-     const wasMuted=media.muted,restore=()=>{media.muted=wasMuted;if(media.dataset.unlock==='1'){delete media.dataset.unlock;media.removeAttribute('src');media.load()}};
+      const wasMuted=media.muted,restore=()=>{media.muted=wasMuted;if(media.dataset.unlock==='1'){delete media.dataset.unlock;if(media.src===url){media.removeAttribute('src');media.load()}}};
      media.dataset.unlock='1';media.muted=true;media.src=url;Promise.resolve(media.play()).then(restore,restore);
     }
    }
@@ -377,15 +380,20 @@
      ib('queue','Add to queue',()=>enqueueApiResult(r),'icon-button','queue'));
      if(r.url)actions.append(ib('arrow','Open on YouTube',()=>openProvider(r.url),'icon-button','arrow'));
     }
-    if(r.id)actions.append(ib('share','Copy permalink',()=>copyPermalink({id:r.id,resultId:r.resultId||r.id,share:r.share}),'icon-button','share'));
+     if(r.id)actions.append(ib('share','Copy permalink',()=>copyPermalink({id:r.id,resultId:r.resultId||r.id,share:r.share,adult}),'icon-button','share'));
     row.append(meta,actions);return row;
    }
    function permalinkPath(value){const text=String(value||'').trim();const m=/(?:^|\/)stream\/([A-Za-z0-9_-]{6,32})(?:[/?#].*)?$/.exec(text);return m?'/stream/'+m[1]:/^\/[A-Za-z0-9_-]{6,32}$/.test(text)?'/stream/'+text.slice(1):undefined}
-   async function copyPermalink(t){const url=t.share||location.origin+'/?api='+encodeURIComponent(t.resultId||String(t.id).replace(/^ext:./,''));try{await navigator.clipboard.writeText(url);toast('Permalink copied')}catch{openProvider(url)}}
-   async function playPermalink(value){const link=await json('/api/player/api-permalink',{permalink:value,mode:player.mode==='video'?'video':'audio'});
-     const id='ext:'+String(link.id),t={id,title:link.title,artist:'Permalink',kind:link.mode,audio:true,seconds:link.seconds,thumb:link.thumbnail,section:link.section,resultId:link.id,url:'',modes:[],streams:{},streamsReady:false,permalink:link.permalink,share:link.share};
-     externalTracks.set(id,t);playTrack(id,[id],false,link.mode);
-   }
+    async function copyPermalink(t){let url=/^\/\?api=[A-Za-z0-9_-]{6,32}$/.test(String(t.share||''))?location.origin+t.share:null;
+      if(!url&&t.id&&!/^ext:/.test(String(t.id))){try{const link=await json('/api/player/api-link',{id:t.id,mode:t.adult?'video':player.mode==='video'?'video':'audio'});if(link.share)url=location.origin+link.share}catch{}}
+      if(!url)url=t.share||location.origin+'/?api='+encodeURIComponent(t.resultId||String(t.id).replace(/^ext:./,''));
+      try{await navigator.clipboard.writeText(url);toast('Permalink copied')}catch{openProvider(url)}}
+    async function playPermalink(value){const mode=player.mode==='video'?'video':'audio';let link;
+      try{link=await json('/api/player/api-permalink',{permalink:value,mode})}catch(e){if(mode!=='video'&&/video-only/i.test(e.message||''))link=await json('/api/player/api-permalink',{permalink:value,mode:'video'});else throw e}
+      if(link.section==='adult'){if(!adultAccess.consent){show('adult');toast('Confirm 18+ access to open this link');return}if(link.mode!=='video')link=await json('/api/player/api-permalink',{permalink:value,mode:'video'})}
+      const id='ext:'+String(link.id),t={id,title:link.title,artist:'Permalink',kind:link.mode,audio:true,seconds:link.seconds,thumb:link.thumbnail,section:link.section,resultId:link.id,url:'',modes:[],streams:{},streamsReady:false,permalink:link.permalink,share:link.share};
+      externalTracks.set(id,t);playTrack(id,[id],false,link.mode);
+    }
   async function refreshAdultAccess(){
    const serial=++adultAccessSerial;
    try{const data=await json('/api/player/adult/access');if(serial!==adultAccessSerial)return;adultAccess=data;}
@@ -644,12 +652,15 @@
     click(adultAccess.consent?'Disable 18+ access':'Open 18+ section',()=>adultAccess.consent?changeAdultAccess(false):show('adult'),adultAccess.consent?'secondary danger':'primary full','adult')));
  }
  async function fetchRoomInfo(){roomInfo=await json('/api/room/list');if(page==='rooms'&&!roomToken)render();}
-  function createRoomDialog(trackId){if(!dashboard.tracks.some(t=>t.audio!==false)){toast('No audio in your library yet. Search Venom Media API to play tracks.');show('search');return}
-  const select=document.createElement('select');for(const t of dashboard.tracks.filter(t=>t.audio!==false)){const op=document.createElement('option');op.value=t.id;op.textContent=t.title;select.append(op)}if(trackId)select.value=trackId;
-  const rights=document.createElement('input');rights.type='checkbox';
-  modal('Create private room',add(el('div','stack'),el('p','subheading','Invite people with a link. You approve each request before anyone can listen.'),formField('Starting track',select),
-   add(el('label','check'),rights,el('span','','I have permission to share this audio with invited listeners.')),
-   click('Create room',async()=>{if(!rights.checked)return toast('Confirm your sharing rights.');const r=await json('/api/room/create',{id:select.value,rights:true});closeModal();await openRoom(r.token)},'primary full','rooms')));
+  function createRoomDialog(trackId){const audio=dashboard.tracks.filter(t=>t.audio!==false);
+   if(!audio.length){modal('Create a Listening Room',add(el('div','stack'),el('p','subheading','Rooms start with authorized audio from your library. Find a track first, then come back here to host.'),click('Find music',()=>{closeModal();show('search')},'primary full','search')));return}
+   const select=document.createElement('select');for(const t of audio){const op=document.createElement('option');op.value=t.id;op.textContent=t.title;select.append(op)}if(trackId&&audio.some(t=>t.id===trackId))select.value=trackId;
+   const rights=document.createElement('input');rights.type='checkbox';
+   const open=document.createElement('input');open.type='checkbox';
+   modal('Create a Listening Room',add(el('div','stack'),el('p','subheading','Start a synchronized room with chat and reactions. Share an invite link, or let anyone discover and join.'),formField('Starting track',select),
+    add(el('label','check'),rights,el('span','','I have permission to share this audio with listeners.')),
+    add(el('label','check'),open,el('span','','Show in Active rooms so other users can join directly.')),
+    click('Create room',async()=>{if(!rights.checked)return toast('Confirm your sharing rights.');const r=await json('/api/room/create',{id:select.value,rights:true,open:open.checked});closeModal();await openRoom(r.token)},'primary full','rooms')));
  }
  const roomPath=(path,extra='')=>path+'?room='+encodeURIComponent(roomToken||'')+extra;
   async function openRoom(token){if(!/^[a-f0-9]{32}$/.test(token))return toast('Invalid room code.');if(roomToken&&roomToken!==token)leaveRoom(false);
@@ -694,13 +705,26 @@
   const rights=document.createElement('input');rights.type='checkbox';wrap.append(add(el('label','check'),rights,el('span','','I have permission to share the selected audio in this room.')),
    click('Queue selected',async()=>{const ids=checks.filter(c=>c.checked).map(c=>c.value);if(!rights.checked||!ids.length)return toast('Select audio and confirm sharing rights.');if(ids.length>12)return toast('Maximum 12 upcoming tracks.');await roomAction('/api/room/queue',{ids,rights:true});closeModal()},'primary full','queue'));modal('Queue your audio in room',wrap)
  }
- function renderRooms(){
-  if(!roomToken){view.append(heading('Listen together','A private synchronized experience, with room chat and reactions.'),add(el('div','card stack'),el('strong','','Host a Listening Room'),el('p','subheading','Choose authorized audio from your library. Approve invited guests and control playback in sync.'),
-   click(roomInfo.own?'Reopen my room':'Create room',()=>roomInfo.own?openRoom(roomInfo.own.token):createRoomDialog(),'primary full','rooms')));
-   const code=input('Room code or Telegram invite link');code.maxLength=200;
-   view.append(line('Join a room'),add(el('div','card stack'),formField('Invite link or room code',code),click('Join room',()=>{const found=code.value.match(/[a-f0-9]{32}/)?.[0];return found?openRoom(found):toast('Enter a valid room code.')},'secondary full','arrow')),
-    line('Group room'),el('p','notice','Use /room own as a reply to your authorized audio in a Telegram group. Group listeners must be verified members.'));return}
-  view.append(add(el('div','button-row'),click('Rooms',()=>leaveRoom(),'secondary','back'),...(roomState?[click('Invite',shareRoom,'secondary','share')]:[])));
+  function renderRooms(){
+   if(!roomToken){
+    const hero=add(el('section','card stack room-lobby-hero'),el('div','eyebrow','SYNCED LISTENING'),el('h1','view-title','Same beat, same moment'),
+     el('p','subheading','Host a room from your authorized audio, invite friends or let others join from Active rooms. Chat, react and stay in sync.'),
+     add(el('div','button-row'),click('Create a room',createRoomDialog,'primary','plus'),...(roomInfo.own?[click('Reopen my room',()=>openRoom(roomInfo.own.token),'secondary','rooms')]:[])));
+    view.append(hero);
+    const publicRooms=Array.isArray(roomInfo.public)?roomInfo.public:[];
+    view.append(line('Active rooms · '+publicRooms.length,click('Refresh',()=>fetchRoomInfo().then(()=>toast('Rooms refreshed')).catch(e=>toast(e.message)),'','shuffle')));
+    if(publicRooms.length){const grid=el('div','room-discover');
+     for(const r of publicRooms){const card=add(el('button','room-discover-card'),
+       add(el('div','room-discover-top'),el('span','room-live-dot'+(r.playing?' live':'')),el('span','pill',r.kind==='group'?'GROUP':'OPEN'),...(r.token===roomInfo.own?.token?[el('span','pill','YOURS')]:[])),
+       el('strong','',r.title),el('small','',r.hostName+' · '+r.guests+' listening · '+(r.playing?'Playing':'Paused')),
+       add(el('span','room-join-btn'),icon('arrow'),'Join'));card.onclick=()=>openRoom(r.token);grid.append(card)}
+     view.append(grid)}
+    else view.append(empty('No open rooms right now','Create a room and make it public, or join one with an invite code.',null,'rooms'));
+    const code=input('Room code or Telegram invite link');code.maxLength=200;
+    view.append(line('Join by code'),add(el('div','card stack'),formField('Invite link or room code',code),click('Join room',()=>{const found=code.value.match(/[a-f0-9]{32}/)?.[0];return found?openRoom(found):toast('Enter a valid room code.')},'secondary full','arrow')),
+     line('Group room'),el('p','notice','Use /room own as a reply to your authorized audio in a Telegram group. Group listeners must be verified members.'));return}
+   const openToggle=click(roomState?.open?'Make invite only':'Open to everyone',()=>roomAction('/api/control',{action:'open',position:!roomState.open}),'secondary','user');openToggle.id='roomOpenToggle';
+   view.append(add(el('div','button-row'),click('Rooms',()=>leaveRoom(),'secondary','back'),...(roomState?[openToggle,click('Invite',shareRoom,'secondary','share')]:[])));
   if(!roomState){view.append(empty(roomError?.needsApproval?'Private invitation':roomError?'Room unavailable':'Connecting to room',roomError?.message||'Verifying access…',
     roomError?.needsApproval&&!roomError.pending?click('Request access',()=>roomAction('/api/room/request',{}),'primary','user'):roomError?.pending?click('Approval pending',()=>pollRoom(),'secondary','clock'):null,'rooms'));return}
   const cover=add(el('div','room-cover'),art(null,true),add(el('div'),el('div','eyebrow','LIVE LISTENING ROOM'),el('h2','',''),el('small','','')));cover.querySelector('h2').id='roomTitle';cover.querySelector('small').id='roomPresence';view.append(cover);
@@ -727,7 +751,8 @@
   $('roomTitle').textContent=r.title;$('roomPresence').textContent=r.guests+' listening · '+(r.host?'You are host':r.kind==='private'?'Private room':'Group room');
   $('roomStatus').textContent=r.playing?'● Playing in sync':'Ⅱ Paused';$('enableRoom').textContent=roomLoading?'Loading audio…':roomEnabled?'Audio enabled ✓':'Enable audio';$('enableRoom').disabled=roomLoading||roomEnabled;
   $('roomSeek').disabled=!r.host;$('roomControls').querySelectorAll('button').forEach(b=>b.disabled=!r.host);setIcon($('roomControls').children[1],r.playing?'pause':'play');
-  $('roomHostQueue').hidden=!r.host;$('roomChatSettings').hidden=!r.host;$('roomClose').hidden=!r.host;
+   $('roomHostQueue').hidden=!r.host;$('roomChatSettings').hidden=!r.host;$('roomClose').hidden=!r.host;
+   if($('roomOpenToggle')){$('roomOpenToggle').hidden=!r.host;$('roomOpenToggle').textContent=r.open?'Make invite only':'Open to everyone';}
   $('roomMessage').disabled=!r.chatEnabled;$('roomSend').disabled=!r.chatEnabled;
   $('roomFire').textContent=r.most?time(r.most.at)+' · '+r.most.count+' 🔥':'No reactions';
   for(const x of r.reactions||[])if(x.id>roomReactionId){const n=el('span','',x.emoji);$('roomReactions').append(n);setTimeout(()=>n.remove(),3000);roomReactionId=x.id;}
@@ -1016,15 +1041,15 @@
  $('next').onclick=()=>roomToken&&roomState?roomAction('/api/control',{action:'next'}):nextPersonal();
   $('volume').oninput=e=>setVolume(e.target.value);$('mute').onclick=toggleMute;$('progress').onpointerdown=()=>dragging=true;
   $('progress').onchange=e=>{dragging=false;const pos=Number(e.target.value);if(roomToken&&roomState)void roomAction('/api/control',{action:'seek',position:pos});else seekPersonal(pos)};
-       for(const media of [personalAudio,personalVideo]){let stallTimer;const clearStall=()=>{clearTimeout(stallTimer);stallTimer=undefined};
+        for(const media of [personalAudio,personalVideo]){let stallTimer,waitTimer;const clearStall=()=>{clearTimeout(stallTimer);stallTimer=undefined};const clearWait=()=>{clearTimeout(waitTimer);waitTimer=undefined};
          media.addEventListener('play',()=>{if(audio!==media||media.dataset.unlock==='1')return;clearBuffer();updateDock();if(player.current&&lastHeard!==player.current){lastHeard=player.current;const track=own(player.current);
     try{if('mediaSession' in navigator&&track&&typeof MediaMetadata==='function')navigator.mediaSession.metadata=new MediaMetadata({title:track.title,artist:track.artist||'Vynox',artwork:track.thumb?[{src:new URL(track.thumb,location.href||location.origin||'https://localhost').href}]:[]})}catch{};
     if(track)void json('/api/player/heard',localTrack(player.current)?{id:player.current}:{track:{id:track.id,title:track.title,artist:track.artist||'',kind:track.kind,thumb:track.thumb||'',seconds:track.seconds||0,section:track.section||'',resultId:track.resultId,url:track.url||'',modes:track.modes||[],permalink:track.permalink||''}}).then(apply).catch(()=>{})}});
    media.addEventListener('pause',()=>{if(audio===media){clearBuffer();updateDock();scheduleSave()}});media.addEventListener('ended',()=>{if(audio===media)nextPersonal(true)});media.addEventListener('timeupdate',()=>{if(audio===media)nowProgress()});
-    media.addEventListener('waiting',()=>{if(audio===media)delayBuffer('Buffering…')});
-    media.addEventListener('stalled',()=>{if(audio!==media)return;delayBuffer('Reconnecting…');clearStall();stallTimer=setTimeout(()=>{if(audio===media&&!media.paused&&media.readyState<3)void recoverApiMedia(media)},8000)});
-    media.addEventListener('playing',()=>{if(audio===media){clearStall();clearBuffer();updateDock()}});media.addEventListener('canplay',()=>{if(audio===media){clearStall();clearBuffer()}});
-         media.addEventListener('error',()=>{if(audio!==media||!media.getAttribute('src')||media.dataset.unlock==='1')return;clearStall();clearBuffer();void recoverApiMedia(media).then(ok=>{if(!ok)toast('Could not load media. Try again or search once more.')})});}
+     media.addEventListener('waiting',()=>{if(audio!==media)return;delayBuffer('Buffering…');clearWait();waitTimer=setTimeout(()=>{if(audio===media&&!media.paused&&media.readyState<3)void recoverApiMedia(media)},9000)});
+     media.addEventListener('stalled',()=>{if(audio!==media)return;delayBuffer('Reconnecting…');clearWait();clearStall();stallTimer=setTimeout(()=>{if(audio===media&&!media.paused&&media.readyState<3)void recoverApiMedia(media)},8000)});
+     media.addEventListener('playing',()=>{if(audio===media){clearWait();clearStall();clearBuffer();updateDock()}});media.addEventListener('canplay',()=>{if(audio===media){clearWait();clearStall();clearBuffer()}});
+          media.addEventListener('error',()=>{if(audio!==media||!media.getAttribute('src')||media.dataset.unlock==='1')return;clearWait();clearStall();clearBuffer();void recoverApiMedia(media).then(ok=>{if(!ok&&Number(media.dataset.recoveries||0)<3)toast('Could not load media. Try again or search once more.')})});}
    if('mediaSession' in navigator){try{navigator.mediaSession.setActionHandler('play',togglePersonal);navigator.mediaSession.setActionHandler('pause',()=>audio.pause());navigator.mediaSession.setActionHandler('nexttrack',()=>nextPersonal());navigator.mediaSession.setActionHandler('previoustrack',previousPersonal);
     navigator.mediaSession.setActionHandler('seekto',e=>{if(Number.isFinite(e?.seekTime))seekPersonal(e.seekTime)});
     navigator.mediaSession.setActionHandler('seekforward',e=>seekPersonal((audio.currentTime||0)+(e?.seekOffset||10)));
@@ -1048,10 +1073,12 @@
      try{webapp.ready();try{webapp.expand()}catch{};document.addEventListener('pointerdown',unlockMedia,{capture:true,once:true});document.addEventListener('keydown',unlockMedia,{capture:true,once:true});const data=await json('/api/player/bootstrap');session=data.session;dashboard=data;player=data.player;registerHistory();setTheme();setVolume(player.volume);personalAudio.playbackRate=personalVideo.playbackRate=player.speed;
      const initial=$('profileInitials');if(initial)initial.textContent=profileInfo().initials;void refreshGames();
      $('gate').hidden=true;$('app').hidden=false;void refreshAdultAccess();show('home');await fetchRoomInfo();if(roomInfo.launch)await openRoom(roomInfo.launch);
-     const shared=new URL(String(location.href||location.origin+'/?'),location.origin).searchParams.get('api');const sharedTrack=shared&&dashboard.history.find(h=>h.id==='ext:'+shared);
-     if(sharedTrack&&/^[a-f0-9]{24}$/.test(shared))void playTrack(sharedTrack.id,[sharedTrack.id],false,sharedTrack.modes?.includes('audio')?'audio':'video');
+      const shared=new URL(String(location.href||location.origin+'/?'),location.origin).searchParams.get('api');
+      const sharedTrack=shared&&dashboard.history.find(h=>h.id==='ext:'+shared);
+      if(sharedTrack&&/^[a-f0-9]{24}$/.test(shared))void playTrack(sharedTrack.id,[sharedTrack.id],false,sharedTrack.modes?.includes('audio')?'audio':'video');
+      else if(shared&&/^[A-Za-z0-9_-]{6,32}$/.test(shared))void playPermalink('/stream/'+shared).catch(e=>toast(e.message));
    setInterval(()=>{if(session&&!audio.paused)scheduleSave(0);},12000);
-    setInterval(()=>{if(session)void json('/api/player/library').catch(()=>{});},30000);setInterval(()=>{if(session&&!document.hidden)void keepAlive()},20*60_000);setInterval(nowProgress,250);
+     setInterval(()=>{if(session)void json('/api/player/library').catch(()=>{});},30000);setInterval(()=>{if(session&&page==='rooms'&&!roomToken&&!document.hidden)void fetchRoomInfo().catch(()=>{})},8000);setInterval(()=>{if(session&&!document.hidden)void keepAlive()},20*60_000);setInterval(nowProgress,250);
   }catch(e){gate('Access denied — open in Telegram','Telegram verification failed. Close this page and launch the Mini App again.',true)}
  }
  void start();

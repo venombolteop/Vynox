@@ -112,7 +112,7 @@ test('API player serves signed YouTube/adult streams, enforces 18+ consent, Rang
     const audio = await (await req('/api/player/api-link', 10, sid, { id: yt.results[0].id, mode: 'audio' })).json();
     assert.match(audio.stream, /^\/api\/stream\/t\/[a-f0-9]{32}$/);
     assert.match(audio.permalink, /^\/stream\/[A-Za-z0-9_-]{6,32}$/);
-    assert.equal(audio.share, '/?api=' + yt.results[0].id);
+    assert.equal(audio.share, '/?api=' + audio.permalink.slice('/stream/'.length));
     const fromPermalink = await (await req('/api/player/api-permalink', 10, sid, { permalink: audio.permalink, mode: 'audio' })).json();
     assert.equal((await fetch(root + fromPermalink.stream, { headers: { cookie } })).status, 200);
     assert.equal((await fetch(root + audio.stream, { headers: { cookie } })).status, 200);
@@ -164,7 +164,22 @@ test('API player serves signed YouTube/adult streams, enforces 18+ consent, Rang
     assert.deepEqual(adult.results[0].modes, ['video']);
     assert.equal((await req('/api/player/api-link', 10, sid, { id: adult.results[0].id, mode: 'audio' })).status, 400);
     const adultStream = await (await req('/api/player/api-link', 10, sid, { id: adult.results[0].id, mode: 'video' })).json();
+    assert.equal(adultStream.section, 'adult');
+    assert.match(adultStream.permalink, /^\/stream\/[A-Za-z0-9_-]{6,32}$/);
+    assert.equal(adultStream.share, '/?api=' + adultStream.permalink.slice('/stream/'.length));
     assert.equal((await fetch(root + adultStream.stream, { headers: { cookie } })).status, 200);
+
+    const guestSid = (await (await req('/api/player/bootstrap', 11)).json()).session;
+    const guestCookie = 'vynox_api_media=' + guestSid;
+    const guestYt = await (await req('/api/player/api-permalink', 11, guestSid, { permalink: audio.permalink, mode: 'audio' })).json();
+    assert.ok(guestYt.stream, JSON.stringify(guestYt));
+    assert.equal((await fetch(root + guestYt.stream, { headers: { cookie: guestCookie } })).status, 200);
+    assert.equal((await req('/api/player/api-permalink', 11, guestSid, { permalink: adultStream.permalink, mode: 'video' })).status, 400);
+    assert.equal((await req('/api/player/adult/access', 11, guestSid, { enabled: true, confirmed: true })).status, 200);
+    const guestAdult = await (await req('/api/player/api-permalink', 11, guestSid, { permalink: adultStream.permalink, mode: 'video' })).json();
+    assert.equal(guestAdult.section, 'adult');
+    assert.equal((await fetch(root + guestAdult.stream, { headers: { cookie: guestCookie } })).status, 200);
+
     assert.equal((await req('/api/player/adult/access', 10, sid, { enabled: false })).status, 200);
     assert.equal((await fetch(root + adultStream.stream, { headers: { cookie } })).status, 403);
 
@@ -285,5 +300,31 @@ test('API player accepts relative and CDN redirect stream URLs, normalizes YouTu
     cdn.closeAllConnections(); if (cdn.listening) await new Promise(r => cdn.close(r));
     upstream.closeAllConnections(); if (upstream.listening) await new Promise(r => upstream.close(r));
     rooms.close(); apiPlayer.close(); await jobs.close(); player.close(); await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('API stream proxy destroys a truncated upstream response instead of letting video stop silently', async () => {
+  const base = 'http://127.0.0.1:9';
+  const user = 42, session = 'a'.repeat(48);
+  const fetcher = async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/v1/search') return new Response(JSON.stringify({ results: [
+      { id: 'aqz-KE-bpKQ', title: 'Truncated Clip', channel: 'Fixture', duration: 120, thumbnail: 'https://img.example.com/clip.jpg' },
+    ] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (url.pathname === '/v1/link') return new Response(JSON.stringify({ stream_url: '/short' }), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (url.pathname === '/short') return new Response('ABCD', { status: 200, headers: { 'content-type': 'video/mp4', 'content-length': '100' } });
+    return new Response('', { status: 404 });
+  };
+  const apiPlayer = new ApiPlayer({ base, adultEnabled: false, active: () => true, fetcher });
+  const found = await apiPlayer.search(user, session, 'youtube', 'truncated');
+  const link = await apiPlayer.link(user, session, found.results[0].id, 'video', undefined, found.results[0]);
+  const token = link.stream.split('/').pop();
+  const server = createServer((req, res) => void apiPlayer.stream(req, res, token, session, () => true));
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  try {
+    await assert.rejects(() => fetch('http://127.0.0.1:' + server.address().port + link.stream));
+  } finally {
+    server.closeAllConnections(); if (server.listening) await new Promise(r => server.close(r));
+    apiPlayer.close();
   }
 });
