@@ -26,8 +26,8 @@
   let adultAccess={enabled:true,consent:false},adultAccessSerial=0,adultQuery='',apiMode='audio',apiQuality=0,apiSerial=0;
   const externalTracks=new Map(),externalLinks=new Map();let externalQueue=[];
   let loadedTrack=null,fullDragging=false,dragging=false,lastHeard=null,sleepUntil=0,sleepTimer,mediaUnlocked=false;
- let roomToken=null,roomState=null,roomError=null,roomInfo={own:null,shareBase:null},roomPoll=null,roomBusy=false,roomEnabled=false,roomLoaded=null,roomLoading=false,roomBlob=null,roomReactionId=0,roomDrag=false,roomSample=0,roomChatSerial=-1,roomQueueSignature='',roomMemberSignature='';
-  const personalAudio=$('audio'),personalVideo=$('personalVideo'),roomAudio=$('roomAudio'),view=$('view');let audio=personalAudio;
+ let roomToken=null,roomState=null,roomError=null,roomInfo={own:null,shareBase:null},roomPoll=null,roomBusy=false,roomEnabled=false,roomLoaded=null,roomLoading=false,roomBlob=null,roomReactionId=0,roomDrag=false,roomSample=0,roomChatSerial=-1,roomQueueSignature='',roomMemberSignature='',roomAdultNeeded=false,roomCoverSignature='';
+  const personalAudio=$('audio'),personalVideo=$('personalVideo'),roomAudio=$('roomAudio'),roomVideo=$('roomVideo'),view=$('view');let audio=personalAudio;
   let bufferTimer=null,lastVolume=.85,lyricCache=new Map(),lyricTimer=null,lyricAbort=null,recentSearches=[],backHandler=null;
   let aiStatus=null,aiMessages=[],aiImageJob=null,aiImageUrl='',aiImagePrompt='',aiImageModel='',aiImageRatio='1:1',aiMode='chat',aiBusy=false,aiPollTimer=null;
   function toast(text){const n=$('toast');n.textContent=text;n.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>n.hidden=true,3600)}
@@ -43,7 +43,7 @@
    const visible=!$('modal').hidden||page!=='home';
    try{if(visible){if(!backHandler){backHandler=()=>{if(!$('modal').hidden)closeModal();else show('home')};back.onClick?.(backHandler)}back.show();}
     else{back.hide();if(backHandler){back.offClick?.(backHandler);backHandler=null}}}catch{}}
- function gate(title,text,denied=false){closeModal();clearBufferedMedia();$('gate').hidden=false;$('app').hidden=true;$('gateTitle').textContent=title;$('gateText').textContent=text;$('gate').classList.toggle('denied',denied);audio.pause();roomAudio.pause()}
+ function gate(title,text,denied=false){closeModal();clearBufferedMedia();$('gate').hidden=false;$('app').hidden=true;$('gateTitle').textContent=title;$('gateText').textContent=text;$('gate').classList.toggle('denied',denied);audio.pause();roomAudio.pause();roomVideo.pause()}
   async function api(path,opts={},retried=false){
    const {body,raw,headers={},...rest}=opts;
    const res=await fetch(path,{method:body!==undefined||raw!==undefined?'POST':'GET',cache:'no-store',
@@ -115,7 +115,8 @@
     click('Add to queue',()=>{local?enqueue([t.id]):enqueueApiResult(t);closeModal();toast('Added to queue')},'secondary','queue'));
    if(local)body.append(click('Add to playlist',()=>playlistPicker(t),'secondary','plus'),
     click(t.favorite?'Remove from favorites':'Add to favorites',async()=>{await favorite(t);closeModal()},'secondary','heart'),
-    ...(t.audio!==false?[click('Make a Listening Room',()=>{closeModal();show('rooms');createRoomDialog(t.id)},'secondary','rooms')]:[]));
+    ...(t.audio!==false?[click('Make a Listening Room',()=>{closeModal();show('rooms');createRoomDialog()},'secondary','rooms')]:[]),
+    ...(roomToken&&roomState?.host?[click('Play in room',()=>roomPlayLocal(t.id),'secondary','rooms')]:[]));
    if(playlist)body.append(click('Remove from this playlist',async()=>{apply(await json('/api/player/playlist',{action:'remove',id:playlist,track:t.id}));closeModal();render()},'secondary','close'));
    if(history)body.append(click('Remove from history',async()=>{apply(await json('/api/player/history',{id:t.id}));closeModal();render()},'secondary','clock'));
    if(local)body.append(click('Delete from my library',()=>confirmDialog('Delete this media?','Removes this track, its queue entries, favorites and playlist references.',async()=>{apply(await json('/api/player/delete',{id:t.id}));closeModal();render();toast('Removed from your library') }),'secondary danger','trash'));
@@ -171,7 +172,7 @@
  }
   function previousPersonal(){if(audio.currentTime>3){audio.currentTime=0;return}const queue=activeQueue(),i=queue.indexOf(player.current);if(i>0)playTrack(queue[i-1]);else if(player.repeat==='all')playTrack(queue.at(-1));else if(player.current)audio.currentTime=0}
   function setVolume(v){player.volume=Math.max(0,Math.min(1,Number(v)));if(player.volume>0)lastVolume=player.volume;
-   personalAudio.volume=personalVideo.volume=audio.volume=roomAudio.volume=player.volume;
+    personalAudio.volume=personalVideo.volume=audio.volume=roomAudio.volume=roomVideo.volume=player.volume;
    scheduleSave();$('volume').value=player.volume;const full=$('fullVolume');if(full)full.value=player.volume;
    const mute=$('mute');if(mute){setIcon(mute,player.volume?'volume':'mute');mute.setAttribute('aria-label',player.volume?'Mute':'Unmute');mute.title=player.volume?'Mute':'Unmute';}}
   function toggleMute(){haptic();setVolume(player.volume?0:lastVolume||.85)}
@@ -380,7 +381,8 @@
      ib('queue','Add to queue',()=>enqueueApiResult(r),'icon-button','queue'));
      if(r.url)actions.append(ib('arrow','Open on YouTube',()=>openProvider(r.url),'icon-button','arrow'));
     }
-     if(r.id)actions.append(ib('share','Copy permalink',()=>copyPermalink({id:r.id,resultId:r.resultId||r.id,share:r.share,adult}),'icon-button','share'));
+      if(roomToken&&roomState?.host&&r.id)actions.append(ib('rooms','Play in room',()=>roomPlayApi(r,adult?'video':apiMode==='video'?'video':'audio'),'icon-button','rooms'));
+      if(r.id)actions.append(ib('share','Copy permalink',()=>copyPermalink({id:r.id,resultId:r.resultId||r.id,share:r.share,adult}),'icon-button','share'));
     row.append(meta,actions);return row;
    }
    function permalinkPath(value){const text=String(value||'').trim();const m=/(?:^|\/)stream\/([A-Za-z0-9_-]{6,32})(?:[/?#].*)?$/.exec(text);return m?'/stream/'+m[1]:/^\/[A-Za-z0-9_-]{6,32}$/.test(text)?'/stream/'+text.slice(1):undefined}
@@ -536,7 +538,7 @@
   }
  function setting(label,description,control){return add(el('div','setting-row'),add(el('div'),el('b','',label),el('small','',description)),control)}
  function choose(values,value,change){const select=document.createElement('select');for(const [key,label]of values){const op=document.createElement('option');op.value=key;op.textContent=label;op.selected=String(value)===String(key);select.append(op)}select.onchange=()=>change(select.value);return select}
- function sleep(minutes){clearTimeout(sleepTimer);sleepUntil=0;if(minutes){sleepUntil=Date.now()+minutes*60000;sleepTimer=setTimeout(()=>{audio.pause();roomAudio.pause();roomEnabled=false;sleepUntil=0;updateDock();if(page==='settings')render();toast('Sleep timer finished')},minutes*60000);toast('Sleep timer set for '+minutes+' min')}else toast('Sleep timer cancelled');render()}
+ function sleep(minutes){clearTimeout(sleepTimer);sleepUntil=0;   if(minutes){sleepUntil=Date.now()+minutes*60000;sleepTimer=setTimeout(()=>{audio.pause();roomAudio.pause();roomVideo.pause();roomEnabled=false;sleepUntil=0;updateDock();if(page==='settings')render();toast('Sleep timer finished')},minutes*60000);toast('Sleep timer set for '+minutes+' min')}else toast('Sleep timer cancelled');render()}
  async function providerStatus(){const card=el('div','stack');card.append(el('p','notice','Checking providers…'));modal('Provider status',card);
   try{const data=await json('/api/player/providers');if(!card.isConnected)return;card.replaceChildren(el('p','subheading','Only sanitized readiness and available features are shown. Media API credentials remain server-side.'));
    for(const [name,key,desc] of [['Venom Media API','media','YouTube metadata search'],['YouTube Data API','youtube','Optional metadata fallback (key configuration, not live test)'],['Private library','local','Audio/video playback, search, playlists and queue']]){
@@ -651,53 +653,82 @@
    if(adultAccess.enabled)view.append(line('18+ section'),add(el('section','card stack adult-settings'),el('strong','','Adult video streaming'),el('p','subheading','Explicit 18+ search and video-with-audio playback from Venom Media API, gated by your explicit confirmation.'),
     click(adultAccess.consent?'Disable 18+ access':'Open 18+ section',()=>adultAccess.consent?changeAdultAccess(false):show('adult'),adultAccess.consent?'secondary danger':'primary full','adult')));
  }
- async function fetchRoomInfo(){roomInfo=await json('/api/room/list');if(page==='rooms'&&!roomToken)render();}
-  function createRoomDialog(trackId){const audio=dashboard.tracks.filter(t=>t.audio!==false);
-   if(!audio.length){modal('Create a Listening Room',add(el('div','stack'),el('p','subheading','Rooms start with authorized audio from your library. Find a track first, then come back here to host.'),click('Find music',()=>{closeModal();show('search')},'primary full','search')));return}
-   const select=document.createElement('select');for(const t of audio){const op=document.createElement('option');op.value=t.id;op.textContent=t.title;select.append(op)}if(trackId&&audio.some(t=>t.id===trackId))select.value=trackId;
-   const rights=document.createElement('input');rights.type='checkbox';
-   const open=document.createElement('input');open.type='checkbox';
-   modal('Create a Listening Room',add(el('div','stack'),el('p','subheading','Start a synchronized room with chat and reactions. Share an invite link, or let anyone discover and join.'),formField('Starting track',select),
-    add(el('label','check'),rights,el('span','','I have permission to share this audio with listeners.')),
-    add(el('label','check'),open,el('span','','Show in Active rooms so other users can join directly.')),
-    click('Create room',async()=>{if(!rights.checked)return toast('Confirm your sharing rights.');const r=await json('/api/room/create',{id:select.value,rights:true,open:open.checked});closeModal();await openRoom(r.token)},'primary full','rooms')));
- }
+  async function fetchRoomInfo(){roomInfo=await json('/api/room/list');if(page==='rooms'&&!roomToken)render();}
+   function createRoomDialog(){
+    const title=input('Room name (optional)');title.maxLength=60;
+    const open=document.createElement('input');open.type='checkbox';
+    modal('Create a Listening Room',add(el('div','stack'),el('p','subheading','Start an empty room right away. Once inside, play audio, video or 18+ from your library or search — everyone watches and listens together.'),formField('Room name',title),
+     add(el('label','check'),open,el('span','','Show in Active rooms so other users can join directly.')),
+     click('Create room',async()=>{const r=await json('/api/room/create',{title:title.value.trim(),open:open.checked});closeModal();await openRoom(r.token)},'primary full','rooms')));
+  }
+   async function roomPlayLocal(id){if(!roomState?.host)return toast('Only the host can play in this room.');const r=await json(roomPath('/api/room/play'),{kind:'library',id,rights:true});roomState=r;roomSample=performance.now();closeModal();show('rooms');updateRoom();syncRoomAudio();toast('Playing in room');}
+   async function roomPlayApi(result,mode){if(!roomState?.host)return toast('Only the host can play in this room.');const r=await json(roomPath('/api/room/play'),{kind:'api',id:result.id,mode,rights:true});roomState=r;roomSample=performance.now();closeModal();show('rooms');updateRoom();syncRoomAudio();toast('Playing in room');}
+  function roomAddDialog(){
+    const wrap=el('div','stack');const checks=[];
+    const audio=dashboard.tracks.filter(t=>t.audio!==false);
+    wrap.append(el('p','subheading','Pick from your library, or open Search / 18+ and tap Play in room on any song, video or 18+ title.'));
+    if(audio.length){
+      const list=el('div','stack');for(const t of audio.slice(0,60)){const c=document.createElement('input');c.type='checkbox';c.value=t.id;checks.push(c);list.append(add(el('label','check'),c,el('span','',t.title)))}
+      const rights=document.createElement('input');rights.type='checkbox';
+      wrap.append(line('Your library'),list,add(el('label','check'),rights,el('span','','I have permission to share the selected audio in this room.')),
+       add(el('div','button-row'),
+         click('Play selected now',async()=>{const id=checks.find(c=>c.checked)?.value;if(!id)return toast('Select one track.');if(!rights.checked)return toast('Confirm sharing rights.');await roomPlayLocal(id)},'primary','play'),
+         click('Queue selected',async()=>{const ids=checks.filter(c=>c.checked).map(c=>c.value);if(!rights.checked||!ids.length)return toast('Select audio and confirm sharing rights.');if(ids.length>12)return toast('Maximum 12 upcoming tracks.');await roomAction('/api/room/queue',{ids,rights:true});closeModal()},'secondary','queue')));
+    }
+    wrap.append(line('Search & 18+'),add(el('div','button-row'),
+      click('Open Search',()=>{closeModal();show('search');toast('Tap Play in room on any result')},'secondary','search'),
+      click('Open 18+',()=>{closeModal();show('adult');toast('Tap Play in room on any result')},'secondary','adult')));
+    modal('Add anything to your room',wrap);
+  }
  const roomPath=(path,extra='')=>path+'?room='+encodeURIComponent(roomToken||'')+extra;
   async function openRoom(token){if(!/^[a-f0-9]{32}$/.test(token))return toast('Invalid room code.');if(roomToken&&roomToken!==token)leaveRoom(false);
-   roomToken=token;roomState=null;roomError=null;roomEnabled=false;roomLoaded=null;roomReactionId=0;roomChatSerial=-1;roomQueueSignature='';roomMemberSignature='';
+    roomToken=token;roomState=null;roomError=null;roomEnabled=false;roomLoaded=null;roomAdultNeeded=false;roomCoverSignature='';roomReactionId=0;roomChatSerial=-1;roomQueueSignature='';roomMemberSignature='';
    audio.pause();show('rooms');clearInterval(roomPoll);roomPoll=null;
    const ok=await pollRoom();if(ok&&token===roomToken&&!roomPoll)roomPoll=setInterval(pollRoom,1300);}
   async function pollRoom(){if(!roomToken||roomBusy||!session)return false;const token=roomToken;roomBusy=true;
-   try{const state=await json(roomPath('/api/state'));if(token!==roomToken)return false;const newPage=!roomState;roomError=null;roomState=state;roomSample=performance.now();if(newPage&&page==='rooms')render();updateRoom();syncRoomAudio();return true;}
-   catch(e){if(token!==roomToken)return false;const first=!roomError||roomError.message!==e.message||!!roomState;roomState=null;roomError={message:e.message,...e.data};roomAudio.pause();if(first&&page==='rooms')render();
+       try{const state=await json(roomPath('/api/state'));if(token!==roomToken)return false;const newPage=!roomState;roomError=null;if(roomState&&state.track!==roomState.track)roomAdultNeeded=false;roomState=state;roomSample=performance.now();if(newPage&&page==='rooms')render();updateRoom();syncRoomAudio();return true;}
+   catch(e){if(token!==roomToken)return false;const first=!roomError||roomError.message!==e.message||!!roomState;roomState=null;roomError={message:e.message,...e.data};roomAudio.pause();roomVideo.pause();if(first&&page==='rooms')render();
     if(e.status===404||e.status===401){clearInterval(roomPoll);roomPoll=null;if(e.status===401)gate('Access denied — open in Telegram','Your Telegram session expired.',true)}
     return false;}
    finally{roomBusy=false;updateDock();}
   }
- function leaveRoom(navigate=true){const old=roomToken;roomToken=null;roomState=null;roomError=null;roomEnabled=false;roomLoading=false;clearInterval(roomPoll);roomAudio.pause();roomAudio.removeAttribute('src');roomAudio.load();if(roomBlob)URL.revokeObjectURL(roomBlob);roomBlob=null;roomLoaded=null;
+  function leaveRoom(navigate=true){const old=roomToken;roomToken=null;roomState=null;roomError=null;roomEnabled=false;roomLoading=false;roomAdultNeeded=false;roomLoaded=null;clearInterval(roomPoll);roomAudio.pause();roomAudio.removeAttribute('src');roomAudio.load();roomVideo.pause();roomVideo.removeAttribute('src');roomVideo.load();if(roomBlob)URL.revokeObjectURL(roomBlob);roomBlob=null;
   if(old)void json('/api/room/leave?room='+old,{}).catch(()=>{});updateDock();if(navigate){show('rooms');void fetchRoomInfo().catch(e=>toast(e.message))}}
  async function roomAction(path,data){try{const token=roomToken,r=await json(roomPath(path),data);if(token!==roomToken)return;if(r.closed){leaveRoom();toast('Room closed');return;}if(r.pending){if(roomError)roomError.pending=true;render();return;}if(r.token){roomState=r;roomSample=performance.now();updateRoom();syncRoomAudio();updateDock();}}
   catch(e){toast(e.message)}}
  async function enableRoom(){
   if(!roomState)return;roomEnabled=true;await syncRoomAudio(true);updateRoom();
  }
- async function syncRoomAudio(gesture=false){
-  const r=roomState;if(!r||!roomToken||!roomEnabled)return;
-  const token=roomToken,version=r.track;
-  if(roomLoaded!==version){
-   if(roomLoading)return;roomLoading=true;roomAudio.pause();updateRoom();
-   try{const response=await api(roomPath('/api/media','&track='+encodeURIComponent(version)));const blob=await response.blob();
-    if(token!==roomToken||roomState?.track!==version)return;
-    if(roomBlob)URL.revokeObjectURL(roomBlob);roomBlob=URL.createObjectURL(blob);roomAudio.src=roomBlob;roomLoaded=version;roomAudio.volume=player.volume;
-    await new Promise(resolve=>{if(roomAudio.readyState>=1)resolve();else{roomAudio.addEventListener('loadedmetadata',resolve,{once:true});setTimeout(resolve,4000)}});
-   }catch(e){if(token===roomToken)toast(e.message);return}finally{roomLoading=false;updateRoom()}
+  function roomMedia(){return roomState?.mode==='video'?roomVideo:roomAudio}
+  async function syncRoomAudio(gesture=false){
+   const r=roomState;if(!r||!roomToken||!roomEnabled)return;
+   if(r.empty){roomAudio.pause();roomVideo.pause();updateRoom();return;}
+   const token=roomToken,version=r.track,media=roomMedia(),other=media===roomVideo?roomAudio:roomVideo;
+   other.pause();
+   if(roomLoaded!==version||media.dataset.version!==version||!!r.external!==!!media.dataset.external){
+    if(roomLoading)return;roomLoading=true;media.pause();updateRoom();
+    try{
+     if(r.external){
+      if(roomBlob)URL.revokeObjectURL(roomBlob);roomBlob=null;
+      const src=roomPath('/api/media','&track='+encodeURIComponent(version));
+      media.src=src;media.dataset.version=version;media.dataset.external='1';roomLoaded=version;media.volume=player.volume;
+      await new Promise(resolve=>{if(media.readyState>=1)resolve();else{media.addEventListener('loadedmetadata',resolve,{once:true});media.addEventListener('error',resolve,{once:true});setTimeout(resolve,6000)}});
+      if(media.error){roomLoaded=null;if(r.section==='adult'){roomAdultNeeded=true;toast('Confirm 18+ access to watch this room video')}else toast('This room stream is unavailable');updateRoom();return}
+     }else{
+      if(roomBlob)URL.revokeObjectURL(roomBlob);
+      const response=await api(roomPath('/api/media','&track='+encodeURIComponent(version)));const blob=await response.blob();
+      if(token!==roomToken||roomState?.track!==version)return;
+      roomBlob=URL.createObjectURL(blob);roomAudio.src=roomBlob;roomAudio.dataset.version=version;delete roomAudio.dataset.external;roomLoaded=version;roomAudio.volume=player.volume;
+      await new Promise(resolve=>{if(roomAudio.readyState>=1)resolve();else{roomAudio.addEventListener('loadedmetadata',resolve,{once:true});setTimeout(resolve,4000)}});
+     }
+    }catch(e){if(token===roomToken)toast(e.message);return}finally{roomLoading=false;updateRoom()}
+   }
+   if(token!==roomToken||!roomState||roomLoaded!==roomState.track||roomAdultNeeded)return;
+   const s=roomState,position=Math.min(s.duration,s.position+(s.playing?(performance.now()-roomSample)/1000:0));
+   if(Number.isFinite(media.duration)&&media.duration>0&&Math.abs(media.currentTime-position)>.65)media.currentTime=position;
+   if(s.playing||gesture){try{media.muted=!s.playing;await media.play();if(!s.playing)media.pause();media.muted=false}catch{media.muted=false;roomEnabled=false;updateRoom();toast('Tap Enable audio again')}}
+   else media.pause();
   }
-  if(token!==roomToken||!roomState||roomLoaded!==roomState.track)return;
-  const s=roomState,position=Math.min(s.duration,s.position+(s.playing?(performance.now()-roomSample)/1000:0));
-  if(Number.isFinite(roomAudio.duration)&&Math.abs(roomAudio.currentTime-position)>.65)roomAudio.currentTime=position;
-  if(s.playing||gesture){try{roomAudio.muted=!s.playing;await roomAudio.play();if(!s.playing)roomAudio.pause();roomAudio.muted=false}catch{roomAudio.muted=false;roomEnabled=false;updateRoom();toast('Tap Enable audio again')}}
-  else roomAudio.pause();
- }
  function shareRoom(){const link=roomInfo.shareBase?roomInfo.shareBase+'?startapp='+roomToken:null;if(!link){toast('Copy the room code instead');return}
   const share='https://t.me/share/url?url='+encodeURIComponent(link)+'&text='+encodeURIComponent('Join my Vynox Listening Room');
   try{if(webapp?.openTelegramLink)webapp.openTelegramLink(share);else void navigator.clipboard.writeText(link).then(()=>toast('Invite copied'));}catch{void navigator.clipboard.writeText(link).then(()=>toast('Invite copied'))}}
@@ -708,7 +739,7 @@
   function renderRooms(){
    if(!roomToken){
     const hero=add(el('section','card stack room-lobby-hero'),el('div','eyebrow','SYNCED LISTENING'),el('h1','view-title','Same beat, same moment'),
-     el('p','subheading','Host a room from your authorized audio, invite friends or let others join from Active rooms. Chat, react and stay in sync.'),
+      el('p','subheading','Create an empty room instantly, then play audio, video or 18+ together. Invite friends or let others join from Active rooms.'),
      add(el('div','button-row'),click('Create a room',createRoomDialog,'primary','plus'),...(roomInfo.own?[click('Reopen my room',()=>openRoom(roomInfo.own.token),'secondary','rooms')]:[])));
     view.append(hero);
     const publicRooms=Array.isArray(roomInfo.public)?roomInfo.public:[];
@@ -729,15 +760,18 @@
     roomError?.needsApproval&&!roomError.pending?click('Request access',()=>roomAction('/api/room/request',{}),'primary','user'):roomError?.pending?click('Approval pending',()=>pollRoom(),'secondary','clock'):null,'rooms'));return}
   const cover=add(el('div','room-cover'),art(null,true),add(el('div'),el('div','eyebrow','LIVE LISTENING ROOM'),el('h2','',''),el('small','','')));cover.querySelector('h2').id='roomTitle';cover.querySelector('small').id='roomPresence';view.append(cover);
   const panel=el('div','room-panel'),transport=el('div','card stack');
-  transport.append(el('div','pill',''));transport.firstChild.id='roomStatus';
-  const enable=click('Enable audio',enableRoom,'primary full','volume');enable.id='enableRoom';transport.append(enable);
+   transport.append(el('div','pill',''));transport.firstChild.id='roomStatus';
+   const videoWrap=el('div','room-video-wrap');videoWrap.id='roomVideoWrap';videoWrap.append(roomVideo);transport.append(videoWrap);
+   const enable=click('Enable audio',enableRoom,'primary full','volume');enable.id='enableRoom';transport.append(enable);
+   const adultConfirm=click('Confirm 18+ to watch',async()=>{await changeAdultAccess(true);roomAdultNeeded=false;await enableRoom()},'secondary full','adult');adultConfirm.id='roomAdultConfirm';adultConfirm.hidden=true;transport.append(adultConfirm);
+   const addRow=add(el('div','button-row'),click('Add anything to play',roomAddDialog,'primary','plus'),click('Search',()=>{closeModal();show('search');toast('Tap Play in room on any result')},'secondary','search'),click('18+',()=>{closeModal();show('adult');toast('Tap Play in room on any result')},'secondary','adult'));addRow.id='roomAddRow';transport.append(addRow);
   const roomSeek=input('','range');roomSeek.id='roomSeek';roomSeek.min=0;roomSeek.step='.1';roomSeek.onpointerdown=()=>roomDrag=true;roomSeek.onchange=()=>{roomDrag=false;void roomAction('/api/control',{action:'seek',position:Number(roomSeek.value)})};
   const timeline=el('div','time-row');const roomTime=el('span','','0:00');roomTime.id='roomTime';timeline.append(roomTime,el('span','','SYNCED'));
   const controls=add(el('div','big-transport'),ib('prev','Room previous',()=>roomAction('/api/control',{action:'previous'})),ib('play','Room play or pause',()=>roomAction('/api/control',{action:roomState.playing?'pause':'play'}),'play-btn'),ib('next','Room next',()=>roomAction('/api/control',{action:'next'})));controls.id='roomControls';
   transport.append(roomSeek,timeline,controls);panel.append(transport);
   const reactions=el('div','card');reactions.append(el('h3','','Live reactions'));const stream=el('div','reaction-stream');stream.id='roomReactions';reactions.append(stream);const emoji=el('div','emoji-row');for(const e of ['🔥','❤️','👏','🎶','😍','⚡'])emoji.append(click(e,()=>roomAction('/api/react',{emoji:e}),''));reactions.append(emoji,add(el('div','setting-row'),el('strong','','Most 🔥 moment'),(()=>{const n=el('span','pill','No reactions');n.id='roomFire';return n})()));panel.append(reactions);
   const queue=el('div','card');queue.append(el('h3','','Shared queue'));const queueList=el('div');queueList.id='roomQueue';queue.append(queueList);
-  const hostQueue=add(el('div','button-row'),click('Add audio',queueRoomDialog,'secondary','plus'),click('Clear queue',()=>roomAction('/api/control',{action:'clear'}),'secondary','trash'),
+  const hostQueue=add(el('div','button-row'),click('Add from library',queueRoomDialog,'secondary','plus'),click('Clear queue',()=>roomAction('/api/control',{action:'clear'}),'secondary','trash'),
     click('Repeat',()=>roomAction('/api/control',{action:'repeat',position:roomState.repeat==='off'?'all':roomState.repeat==='all'?'one':'off'}),'secondary','repeat'));hostQueue.id='roomHostQueue';queue.append(hostQueue);panel.append(queue);
   const chat=el('div','card');chat.append(el('h3','','Room chat'));const history=el('div','chat-log');history.id='roomChatLog';chat.append(history);
   const message=input('Message this room');message.maxLength=500;message.id='roomMessage';const send=click('Send',async()=>{if(!message.value.trim())return;const text=message.value;message.value='';await roomAction('/api/room/chat',{text})},'primary');send.id='roomSend';message.addEventListener('keydown',e=>{if(e.key==='Enter')send.click()});
@@ -746,12 +780,19 @@
   const members=el('div','card');members.append(el('h3','','Listeners & access'));const memberList=el('div','room-members');memberList.id='roomMembers';members.append(memberList);panel.append(members);
   panel.append(click('Close room',()=>confirmDialog('Close Listening Room?','All listeners will disconnect.',async()=>{await roomAction('/api/room/close',{});closeModal()}),'secondary danger','close'));panel.children.at(-1).id='roomClose';view.append(panel);roomQueueSignature='';roomMemberSignature='';roomChatSerial=-1;roomReactionId=0;updateRoom();
  }
- function updateRoom(){
-  if(page!=='rooms'||!roomState||!$('roomTitle'))return;const r=roomState;
-  $('roomTitle').textContent=r.title;$('roomPresence').textContent=r.guests+' listening · '+(r.host?'You are host':r.kind==='private'?'Private room':'Group room');
-  $('roomStatus').textContent=r.playing?'● Playing in sync':'Ⅱ Paused';$('enableRoom').textContent=roomLoading?'Loading audio…':roomEnabled?'Audio enabled ✓':'Enable audio';$('enableRoom').disabled=roomLoading||roomEnabled;
-  $('roomSeek').disabled=!r.host;$('roomControls').querySelectorAll('button').forEach(b=>b.disabled=!r.host);setIcon($('roomControls').children[1],r.playing?'pause':'play');
-   $('roomHostQueue').hidden=!r.host;$('roomChatSettings').hidden=!r.host;$('roomClose').hidden=!r.host;
+  function updateRoom(){
+   if(page!=='rooms'||!roomState||!$('roomTitle'))return;const r=roomState;
+   $('roomTitle').textContent=r.title;$('roomPresence').textContent=r.guests+' listening · '+(r.host?'You are host':r.kind==='private'?'Private room':'Group room');
+   const coverSig=JSON.stringify([r.title,r.thumbnail]);if(coverSig!==roomCoverSignature){roomCoverSignature=coverSig;const cover=$('roomTitle')?.closest('.room-cover');const slot=cover?.querySelector('.art');if(slot)slot.replaceWith(art({title:r.title,thumb:r.thumbnail},true));}
+   const tag=r.empty?'ROOM READY':r.section==='adult'?'18+ VIDEO':r.mode==='video'?'VIDEO':'AUDIO';
+   $('roomStatus').textContent=r.empty?tag+' · add audio, video or 18+':tag+' · '+(r.playing?'Playing in sync':'Paused');
+   $('roomVideoWrap').hidden=r.mode!=='video';roomVideo.hidden=r.mode!=='video';roomAudio.hidden=r.mode==='video';
+   $('enableRoom').textContent=roomLoading?'Loading media…':roomEnabled?'Audio enabled ✓':r.empty?'Waiting for media':'Enable audio';
+   $('enableRoom').disabled=roomLoading||roomEnabled||!!r.empty||roomAdultNeeded;
+   const addRow=$('roomAddRow');if(addRow){addRow.hidden=!r.host;addRow.querySelector('button').textContent=r.empty?'Add anything to play':'Add more media';}
+   const confirmAdult=$('roomAdultConfirm');if(confirmAdult)confirmAdult.hidden=!(r.section==='adult'&&roomAdultNeeded&&roomEnabled);
+   $('roomSeek').disabled=!r.host||!!r.empty;$('roomControls').querySelectorAll('button').forEach(b=>b.disabled=!r.host||!!r.empty);setIcon($('roomControls').children[1],r.playing?'pause':'play');
+    $('roomHostQueue').hidden=!r.host;$('roomChatSettings').hidden=!r.host;$('roomClose').hidden=!r.host;
    if($('roomOpenToggle')){$('roomOpenToggle').hidden=!r.host;$('roomOpenToggle').textContent=r.open?'Make invite only':'Open to everyone';}
   $('roomMessage').disabled=!r.chatEnabled;$('roomSend').disabled=!r.chatEnabled;
   $('roomFire').textContent=r.most?time(r.most.at)+' · '+r.most.count+' 🔥':'No reactions';

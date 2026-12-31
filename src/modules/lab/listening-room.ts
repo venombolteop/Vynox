@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { isIP } from 'node:net';
-import { createReadStream, mkdirSync, chmodSync, lstatSync, copyFileSync, readdirSync, rmSync, statSync, readFileSync, constants } from 'node:fs';
+import { createReadStream, mkdirSync, chmodSync, lstatSync, copyFileSync, readdirSync, rmSync, statSync, readFileSync, writeFileSync, constants } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { join, resolve } from 'node:path';
 import { BotKeyboard, type Message } from '@mtcute/node';
@@ -51,9 +51,12 @@ export function validateInitData(raw: string, token: string, now = Date.now()): 
 }
 
 type Reaction = { id:number; emoji:string; at:number };
-type RoomTrack = {id:string;title:string;seconds:number;file:string;bytes:number};
+type RoomMode = 'audio'|'video';
+type RoomSection = 'local'|'youtube'|'adult';
+type RoomTrack = {id:string;title:string;seconds:number;file?:string;bytes:number;empty?:boolean;url?:string;mode?:RoomMode;section?:RoomSection;thumbnail?:string;artist?:string};
+type RoomInput = {title:string;seconds:number;source?:string;url?:string;mode?:RoomMode;section?:RoomSection;thumbnail?:string;artist?:string};
 type ChatMessage = {id:number;name:string;host:boolean;text:string;at:number};
-type Room = {token:string;kind:'group'|'private';chat:number;host:number;title:string;seconds:number;file:string;current:RoomTrack;
+type Room = {token:string;kind:'group'|'private';chat:number;host:number;title:string;seconds:number;file:string|null;current:RoomTrack;
   queue:RoomTrack[];history:RoomTrack[];repeat:'off'|'one'|'all';expires:number;playing:boolean;position:number;changed:number;lastSeen:number;
   reactions:Reaction[];serial:number;fires:Map<number,Set<number>>;guests:Map<number,number>;names:Map<number,string>;
   reactionAt:Map<number,number>;controlAt:number;approved:Set<number>;requests:Map<number,string>;blocked:Set<number>;
@@ -72,7 +75,7 @@ export class ListeningRooms {
     if(r.playing&&!r.guests.size&&this.now()-r.lastSeen>40_000){r.position=this.rawPosition(r);r.changed=this.now();r.playing=false;}
   }}
   private tracks(r:Room){return [r.current,...r.queue,...r.history];}
-  private remove(r:Room){this.rooms.delete(r.token);for(const t of this.tracks(r))rmSync(t.file,{force:true});}
+  private remove(r:Room){this.rooms.delete(r.token);for(const t of this.tracks(r))if(t.file)rmSync(t.file,{force:true});}
   private copy(token:string,title:string,seconds:number,source:string):RoomTrack{
     if(!Number.isFinite(seconds)||seconds<1||seconds>300.3)throw new LabError('Invalid room audio.');
     const bytes=statSync(source).size;
@@ -80,15 +83,30 @@ export class ListeningRooms {
     if(bytes<1||bytes>8*1024*1024||total+bytes>256*1024*1024)throw new LabError('Room audio storage limit reached.');
     const id=randomBytes(8).toString('hex'),file=join(this.directory,'room-'+token+'-'+id+'.mp3');
     copyFileSync(source,file,constants.COPYFILE_EXCL);
-    return {id,title:title.slice(0,120),seconds:Math.min(seconds,300),file,bytes};
+    return {id,title:title.slice(0,120),seconds:Math.min(seconds,300),file,bytes,mode:'audio',section:'local'};
+  }
+  private silent(token:string):RoomTrack{
+    const id='0000000000000000',file=join(this.directory,'room-'+token+'-'+id+'.mp3');
+    const frame=Buffer.alloc(417);frame[0]=0xff;frame[1]=0xfb;frame[2]=0x90;
+    const bytes=Buffer.concat(Array.from({length:38},()=>frame));
+    writeFileSync(file,bytes,{mode:0o600,flag:'wx'});
+    return {id,title:'Nothing playing yet',seconds:1,file,bytes:bytes.length,empty:true,mode:'audio',section:'local'};
+  }
+  private item(token:string,input:RoomInput):RoomTrack{
+    if(input.source)return this.copy(token,input.title,input.seconds,input.source);
+    if(typeof input.url!=='string'||!input.url.startsWith('http'))throw new LabError('Invalid room source.');
+    const seconds=Number.isFinite(input.seconds)&&input.seconds>=1?Math.min(input.seconds,36000):600;
+    return {id:randomBytes(8).toString('hex'),title:input.title.slice(0,120),seconds,url:input.url,
+      mode:input.mode==='video'?'video':'audio',section:input.section==='adult'?'adult':input.section==='youtube'?'youtube':'local',
+      ...(input.thumbnail?{thumbnail:input.thumbnail.slice(0,500)}:{}),...(input.artist?{artist:input.artist.slice(0,120)}:{}),bytes:0};
   }
   private create(kind:'group'|'private',chat:number,host:number,title:string,seconds:number,source:string,open=false){
     this.expire();
     if(!Number.isSafeInteger(host)||host<=0)throw new LabError('Invalid host.');
     if(this.rooms.size>=8||[...this.rooms.values()].some(r=>kind==='group'?r.kind==='group'&&r.chat===chat:r.kind==='private'&&r.host===host))
       throw new LabError('A room already exists, or all eight rooms are full.');
-    const token=randomBytes(16).toString('hex'),current=this.copy(token,title,seconds,source);
-    const r:Room={token,kind,chat,host,title:current.title,seconds:current.seconds,file:current.file,current,queue:[],history:[],repeat:'off',
+    const token=randomBytes(16).toString('hex'),current=source?this.copy(token,title,seconds,source):this.silent(token);
+    const r:Room={token,kind,chat,host,title:current.title,seconds:current.seconds,file:current.file??null,current,queue:[],history:[],repeat:'off',
       expires:this.now()+lifetime,playing:false,position:0,changed:this.now(),lastSeen:this.now(),reactions:[],serial:0,fires:new Map(),guests:new Map(),
       names:new Map(),reactionAt:new Map(),controlAt:-Infinity,approved:new Set([host]),requests:new Map(),blocked:new Set(),
       messages:[],chatSerial:0,chatEnabled:true,slow:2,messageAt:new Map(),open};
@@ -99,6 +117,10 @@ export class ListeningRooms {
     return this.create('group',chat,host,title,seconds,source);
   }
   openPrivate(host:number,title:string,seconds:number,source:string,open=false){return this.create('private',0,host,title,seconds,source,open);}
+  openEmptyPrivate(host:number,title='Listening Room',open=false){
+    if(!Number.isSafeInteger(host)||host<=0)throw new LabError('Invalid host.');
+    return this.create('private',0,host,title.trim().slice(0,60)||'Listening Room',1,'',open);
+  }
   discover(){this.expire();return [...this.rooms.values()].filter(r=>r.open||r.kind==='group').map(r=>({token:r.token,kind:r.kind,title:r.title,guests:r.guests.size,hostName:r.names.get(r.host)||'Listener '+String(r.host).slice(-4),playing:r.playing,expires:r.expires})).sort((a,b)=>b.guests-a.guests);}
   get(token:string){this.expire();return this.rooms.get(token);}
   find(chat:number){this.expire();return [...this.rooms.values()].find(r=>r.kind==='group'&&r.chat===chat);}
@@ -108,7 +130,7 @@ export class ListeningRooms {
   closeToken(r:Room,actor:number){if(r.host!==actor)return false;this.remove(r);return true;}
   rawPosition(r:Room){return Math.min(r.seconds,Math.max(0,r.position+(r.playing?(this.now()-r.changed)/1000:0)));}
   private switch(r:Room,t:RoomTrack,playing:boolean){
-    r.current=t;r.file=t.file;r.title=t.title;r.seconds=t.seconds;r.position=0;r.changed=this.now();r.playing=playing;
+    r.current=t;r.file=t.file??null;r.title=t.title;r.seconds=t.seconds;r.position=0;r.changed=this.now();r.playing=playing;
     r.fires.clear();r.reactions=[];
   }
   private advance(r:Room,automatic=false){
@@ -116,27 +138,34 @@ export class ListeningRooms {
     const next=r.queue.shift();
     if(!next){
       if(r.repeat==='all'&&r.history.length){
-        r.queue.push(...r.history,r.current);r.history=[];this.switch(r,r.queue.shift()!,r.playing);return true;
+        r.queue.push(...r.history.filter(t=>!t.empty),...(!r.current.empty?[r.current]:[]));r.history=[];this.switch(r,r.queue.shift()!,r.playing);return true;
       }
       if(automatic&&r.repeat==='all'){r.position=0;r.changed=this.now();return true;}
       r.position=r.seconds;r.changed=this.now();r.playing=false;return false;
     }
-    r.history.push(r.current);
-    if(r.history.length>12){const old=r.history.shift()!;rmSync(old.file,{force:true});}
+    if(!r.current.empty)r.history.push(r.current);
+    if(r.history.length>12){const old=r.history.shift()!;if(old.file)rmSync(old.file,{force:true});}
     this.switch(r,next,r.playing);return true;
   }
   position(r:Room){
+    if(r.playing&&r.current.empty){r.playing=false;r.changed=this.now();}
     if(r.playing&&this.rawPosition(r)>=r.seconds)this.advance(r,true);
     return this.rawPosition(r);
   }
-  enqueue(r:Room,actor:number,items:{title:string;seconds:number;source:string}[]){
+  enqueue(r:Room,actor:number,items:RoomInput[]){
     if(r.host!==actor||!items.length||items.length+r.queue.length>12)throw new LabError('Only the host may queue up to 12 tracks.');
     const made:RoomTrack[]=[];
     try{
-      for(const item of items){const t=this.copy(r.token,item.title,item.seconds,item.source);r.queue.push(t);made.push(t);}
+      for(const item of items){const t=this.item(r.token,item);r.queue.push(t);made.push(t);}
     }catch(error){
-      for(const t of made){const at=r.queue.indexOf(t);if(at>=0)r.queue.splice(at,1);rmSync(t.file,{force:true});}throw error;
+      for(const t of made){const at=r.queue.indexOf(t);if(at>=0)r.queue.splice(at,1);if(t.file)rmSync(t.file,{force:true});}throw error;
     }
+  }
+  play(r:Room,actor:number,input:RoomInput){
+    if(r.host!==actor)throw new LabError('Only the host may play in this room.');
+    const t=this.item(r.token,input);
+    if(!r.current.empty){r.history.push(r.current);if(r.history.length>12){const old=r.history.shift()!;if(old.file)rmSync(old.file,{force:true});}}
+    this.switch(r,t,true);r.changed=this.now();r.controlAt=this.now();
   }
   private label(user:number,name?:string){return name||'Listener '+String(user).slice(-4);}
   request(r:Room,user:number,name?:string){
@@ -169,12 +198,12 @@ export class ListeningRooms {
     else if(action==='seek'&&typeof pos==='number'&&Number.isFinite(pos)&&pos>=0&&pos<=r.seconds){r.position=pos;}
     else if(action==='next'){this.advance(r);}
     else if(action==='previous'){
-      if(r.history.length&&r.queue.length<12){r.queue.unshift(r.current);this.switch(r,r.history.pop()!,r.playing);}else r.position=0;
+      if(r.history.length&&r.queue.length<12){if(!r.current.empty)r.queue.unshift(r.current);this.switch(r,r.history.pop()!,r.playing);}else r.position=0;
     }else if(action==='repeat'&&(pos==='off'||pos==='one'||pos==='all'))r.repeat=pos;
-    else if(action==='remove'&&Number.isInteger(pos)&&Number(pos)>=0&&Number(pos)<r.queue.length){rmSync(r.queue.splice(Number(pos),1)[0]!.file,{force:true});}
+    else if(action==='remove'&&Number.isInteger(pos)&&Number(pos)>=0&&Number(pos)<r.queue.length){const t=r.queue.splice(Number(pos),1)[0]!;if(t.file)rmSync(t.file,{force:true});}
     else if(action==='up'&&Number.isInteger(pos)&&Number(pos)>0&&Number(pos)<r.queue.length){
       const i=Number(pos);[r.queue[i-1],r.queue[i]]=[r.queue[i]!,r.queue[i-1]!];}
-    else if(action==='clear'){for(const t of r.queue)rmSync(t.file,{force:true});r.queue=[];}
+    else if(action==='clear'){for(const t of r.queue)if(t.file)rmSync(t.file,{force:true});r.queue=[];}
     else if(action==='chatEnabled'&&typeof pos==='boolean')r.chatEnabled=pos;
     else if(action==='open'&&typeof pos==='boolean'&&r.kind==='private')r.open=pos;
     else if(action==='slow'&&Number.isInteger(pos)&&Number(pos)>=2&&Number(pos)<=60)r.slow=Number(pos);
@@ -204,8 +233,10 @@ export class ListeningRooms {
     const position=this.position(r);let most:{at:number;count:number}|null=null;
     for(const [at,users] of r.fires)if(!most||users.size>most.count||users.size===most.count&&at<most.at)most={at,count:users.size};
     return {token:r.token,kind:r.kind,track:r.current.id,title:r.title,duration:r.seconds,position,playing:r.playing&&position<r.seconds,
+      ...(r.current.empty?{empty:true}:{}),external:!!r.current.url,mode:r.current.mode??'audio',section:r.current.section??'local',
+      ...(r.current.thumbnail?{thumbnail:r.current.thumbnail}:{}),...(r.current.artist?{artist:r.current.artist}:{}),
       host:r.host===user,guests:r.guests.size,serverTime:this.now(),reactions:r.reactions.filter(x=>this.now()-x.at<10_000),most,
-      queue:r.queue.map(t=>({id:t.id,title:t.title,duration:t.seconds})),repeat:r.repeat,chatEnabled:r.chatEnabled,slow:r.slow,
+      queue:r.queue.map(t=>({id:t.id,title:t.title,duration:t.seconds,mode:t.mode??'audio',section:t.section??'local',...(t.thumbnail?{thumbnail:t.thumbnail}:{})})),repeat:r.repeat,chatEnabled:r.chatEnabled,slow:r.slow,
       messages:r.messages,open:r.open,members:[...r.guests.keys()].map(id=>({id,name:r.names.get(id),host:r.host===id})),
       requests:r.host===user?[...r.requests].map(([id,name])=>({id,name})):[],expires:r.expires};
   }
@@ -357,7 +388,10 @@ export function makeRoomServer(options:ServerOptions) {
           if(req.method!=='POST'){json(res,405,{error:'Method not allowed.'});return;}
           const data=await body(req).catch(()=>{throw new LabError('Invalid request.');});
           const status=apiPlayer.setAdultConsent(auth.user,main,data.enabled,data.confirmed);
-          if(status.consent)res.setHeader('Set-Cookie','vynox_api_media='+main+'; Path=/api/stream; Max-Age=3600; HttpOnly; SameSite=Strict'+secureCookie);
+          if(status.consent)res.setHeader('Set-Cookie',[
+            'vynox_api_media='+main+'; Path=/api/stream; Max-Age=3600; HttpOnly; SameSite=Strict'+secureCookie,
+            'vynox_api_media_room='+main+'; Path=/api/media; Max-Age=3600; HttpOnly; SameSite=Strict'+secureCookie,
+          ]);
           json(res,200,status);return;
         }
         if(path==='/api/player/api-search'&&req.method==='GET'){json(res,200,await apiPlayer.search(auth.user,main,url.searchParams.get('section'),url.searchParams.get('q')));return;}
@@ -379,7 +413,10 @@ export function makeRoomServer(options:ServerOptions) {
     }
     if(path==='/api/player/bootstrap'&&req.method==='GET'&&player){
       const session=player.bootstrap(auth.user,req.headers['x-vynox-session']);
-      res.setHeader('Set-Cookie','vynox_api_media='+session.id+'; Path=/api/stream; Max-Age=3600; HttpOnly; SameSite=Strict'+secureCookie);
+      res.setHeader('Set-Cookie',[
+        'vynox_api_media='+session.id+'; Path=/api/stream; Max-Age=3600; HttpOnly; SameSite=Strict'+secureCookie,
+        'vynox_api_media_room='+session.id+'; Path=/api/media; Max-Age=3600; HttpOnly; SameSite=Strict'+secureCookie,
+      ]);
     }
     if(player&&(path==='/api/player/search'||path==='/api/player/providers'||path==='/api/player/games'||path.startsWith('/api/player/games/'))){
       if(!player.active(auth.user,req.headers['x-vynox-session'])){json(res,409,{error:'Reopen in Telegram.'});return;}
@@ -401,14 +438,18 @@ export function makeRoomServer(options:ServerOptions) {
       const r=rooms.ownPrivate(auth.user);json(res,200,{own:r?{token:r.token,title:r.title,expires:r.expires,open:r.open}:null,
         public:rooms.discover(),launch:auth.room??null,shareBase:options.shareBase??null});return;
     }
-    if(path==='/api/room/create'&&req.method==='POST'&&player){
-      if(!player.active(auth.user,req.headers['x-vynox-session'])){json(res,409,{error:'Reopen in Telegram.'});return;}
+    if(path==='/api/room/create'&&req.method==='POST'){
+      if(!player||!player.active(auth.user,req.headers['x-vynox-session'])){json(res,409,{error:'Reopen in Telegram.'});return;}
       const data=await body(req).catch(()=>undefined);
-      const item=player.library.get(auth.user,data?.id),source=player.library.media(auth.user,data?.id);
-      if(!item||!source||data?.rights!==true){json(res,400,{error:'Choose your own track and confirm sharing rights.'});return;}
       if(await options.updating?.()){json(res,503,{error:'Bot updating.'});return;}
-       try{const r=rooms.openPrivate(auth.user,item.title,item.seconds,source,data?.open===true);json(res,201,rooms.snapshot(r,auth.user));}
-      catch(e){json(res,400,{error:e instanceof LabError?e.message:'Could not create room.'});}return;
+      try{
+        const r=data?.id
+          ? (()=>{const item=player.library.get(auth.user,data.id),source=player.library.media(auth.user,data.id);
+              if(!item||!source||data.rights!==true)throw new LabError('Choose your own track and confirm sharing rights.');
+              return rooms.openPrivate(auth.user,item.title,item.seconds,source,data.open===true);})()
+          : rooms.openEmptyPrivate(auth.user,typeof data?.title==='string'?data.title:'Listening Room',data?.open===true);
+        json(res,201,rooms.snapshot(r,auth.user));
+      }catch(e){json(res,400,{error:e instanceof LabError?e.message:'Could not create room.'});}return;
     }
     const token=url.searchParams.get('room')??auth.room??'';
     if(!tokenPattern.test(token)){json(res,404,{error:'Choose or create a Listening Room.'});return;}
@@ -433,17 +474,40 @@ export function makeRoomServer(options:ServerOptions) {
     }
     if(!rooms.join(room,auth.user,auth.name)){json(res,429,{error:'Room is full'});return;}
     if(req.method==='GET'&&path==='/api/state'){json(res,200,rooms.snapshot(room,auth.user));return;}
-    if(req.method==='GET'&&path==='/api/media'){
+    if((req.method==='GET'||req.method==='HEAD')&&path==='/api/media'){
       rooms.position(room);
       const version=url.searchParams.get('track');if(version&&version!==room.current.id){json(res,409,{error:'Track changed.'});return;}
+      const current=room.current;
+      if(current.url&&apiPlayer&&player){
+        const main=typeof req.headers['x-vynox-session']==='string'?req.headers['x-vynox-session']:player.sessionFromToken(readCookie('vynox_api_media_room'))??'';
+        if(!player.active(auth.user,main)){json(res,409,{error:'Reopen in Telegram.'});return;}
+        if(current.section==='adult'&&!apiPlayer.consented(auth.user,main)){json(res,403,{error:'Confirm 18+ access to watch this room video.',needsAdultConsent:true});return;}
+        await apiPlayer.proxy(req,res,current.url,auth.user,main,current.section==='adult',current.mode??'audio');return;
+      }
+      if(!room.file){json(res,404,{error:'Nothing playing.'});return;}
       res.writeHead(200,{'Content-Type':'audio/mpeg','Content-Length':statSync(room.file).size});
       await pipeline(createReadStream(room.file),res).catch(()=>{});return;
     }
-    if(req.method==='POST'&&['/api/control','/api/react','/api/room/chat','/api/room/approve','/api/room/queue','/api/room/close','/api/room/leave'].includes(path)){
+    if(req.method==='POST'&&['/api/control','/api/react','/api/room/chat','/api/room/approve','/api/room/play','/api/room/queue','/api/room/close','/api/room/leave'].includes(path)){
       const data=await body(req).catch(()=>undefined);
       if(!data){json(res,400,{error:'Invalid JSON'});return;}
       if(rooms.get(token)!==room){json(res,404,{error:'Room closed'});return;}
       let accepted=false;
+      const main=typeof req.headers['x-vynox-session']==='string'?req.headers['x-vynox-session']:'';
+      const sessionOk=!!player&&player.active(auth.user,main);
+      const resolve=async(raw:unknown):Promise<RoomInput|undefined>=>{
+        if(!raw||typeof raw!=='object')return;
+        const row=raw as Record<string,unknown>;
+        if(row.kind==='api'){
+          if(!apiPlayer||!sessionOk)return;
+          const saved=player!.library.history(auth.user).find(h=>h.id==='ext:'+String(row.id));
+          const item=await apiPlayer.roomItem(auth.user,main,row.id,row.mode==='video'?'video':'audio',row.height,saved);
+          return {title:item.title,seconds:item.seconds??600,url:item.url,mode:item.mode,section:item.section,thumbnail:item.thumbnail};
+        }
+        if(!sessionOk)return;
+        const item=player!.library.get(auth.user,row.id),source=player!.library.media(auth.user,row.id);
+        return item&&source?{title:item.title,seconds:item.seconds,source,artist:item.artist,mode:item.kind==='video'?'video':'audio',section:'local'}:undefined;
+      };
       if(path==='/api/control')accepted=rooms.control(room,auth.user,data.action,data.position);
       if(path==='/api/react')accepted=rooms.react(room,auth.user,data.emoji);
       if(path==='/api/room/chat')accepted=rooms.message(room,auth.user,data.text);
@@ -452,12 +516,21 @@ export function makeRoomServer(options:ServerOptions) {
       if(path==='/api/room/close'){
         if(rooms.closeToken(room,auth.user)){json(res,200,{closed:true});return;}
       }
-      if(path==='/api/room/queue'&&player&&player.active(auth.user,req.headers['x-vynox-session'])&&room.host===auth.user&&data.rights===true&&Array.isArray(data.ids)&&data.ids.length<=12){
-        const entries=data.ids.map(id=>({item:player.library.get(auth.user,id),source:player.library.media(auth.user,id)}));
-        if(entries.every(e=>e.item&&e.source)){
-          try{rooms.enqueue(room,auth.user,entries.map(e=>({title:e.item!.title,seconds:e.item!.seconds,source:e.source!})));accepted=true;}
-          catch(e){json(res,400,{error:e instanceof LabError?e.message:'Could not queue tracks.'});return;}
-        }
+      if(path==='/api/room/play'&&room.host===auth.user&&data.rights===true&&sessionOk){
+        try{
+          const input=await resolve(data);
+          if(input){rooms.play(room,auth.user,input);accepted=true;}
+        }catch(e){json(res,400,{error:e instanceof LabError?e.message:'Could not play this item.'});return;}
+      }
+      if(path==='/api/room/queue'&&room.host===auth.user&&data.rights===true&&sessionOk){
+        try{
+          const list:unknown[]=Array.isArray(data.items)?data.items:(Array.isArray(data.ids)?data.ids.map(id=>({id})):[]);
+          if(list.length<=12){
+            const inputs:RoomInput[]=[];
+            for(const row of list){const input=await resolve(row);if(!input)throw new LabError('Item unavailable in your library or search.');inputs.push(input);}
+            if(inputs.length){rooms.enqueue(room,auth.user,inputs);accepted=true;}
+          }
+        }catch(e){json(res,400,{error:e instanceof LabError?e.message:'Could not queue tracks.'});return;}
       }
       if(!accepted){json(res,403,{error:'Action not allowed or rate limited.'});return;}
       json(res,200,rooms.snapshot(room,auth.user));return;

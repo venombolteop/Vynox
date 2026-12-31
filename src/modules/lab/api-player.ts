@@ -174,9 +174,9 @@ export class ApiPlayer {
     this.consent.set(this.consentKey(user, session), this.now() + 60 * 60_000);
     return this.adultStatus(user, session);
   }
-  private requireAdult(user: number, session: string) {
+  private requireAdult(user: number, session: unknown) {
     if (!this.adultEnabled) throw new LabError('Adult section is disabled on this server.');
-    if (!this.hasConsent(user, session)) throw new LabError('Confirm 18+ access before viewing adult videos.');
+    if (!this.consented(user, session)) throw new LabError('Confirm 18+ access before viewing adult videos.');
   }
   private prune() {
     const now = this.now();
@@ -415,6 +415,27 @@ export class ApiPlayer {
     if (token.expires <= this.now()) token.expires = this.now() + tokenTtl;
     return token;
   }
+  consented(user: number, session: unknown) { return typeof session === 'string' && this.hasConsent(user, session); }
+  async roomItem(user: number, session: unknown, id: unknown, requested: unknown, rawHeight: unknown, fallback?: unknown) {
+    if (!Number.isSafeInteger(user) || user < 1) throw new LabError('Invalid user.');
+    if (!this.configured) throw new LabError('Player API is unavailable.');
+    const item = this.getResult(id) ?? this.resultFromHistory(id, fallback);
+    if (!item) throw new LabError('Search again and choose a result.');
+    const mode: ApiMode = item.section === 'adult' ? 'video' : requested === 'video' ? 'video' : 'audio';
+    if (item.section === 'adult') this.requireAdult(user, session);
+    const height = typeof rawHeight === 'number' && heights.has(rawHeight) ? rawHeight : undefined;
+    const payload: Record<string, unknown> = { url: item.url, type: mode };
+    if (mode === 'video' && height) payload.height = height;
+    this.permit(user);
+    const raw = await this.api('/v1/link', payload, 45_000) as Record<string, unknown>;
+    const upstream = safeStreamUrl(raw.stream_url ?? raw.url, this.base);
+    if (!upstream) throw new LabError('Stream unavailable.');
+    return {
+      url: upstream.href, title: cleanText(raw.title, 160) || item.title,
+      seconds: secondsOf(raw.duration) ?? item.seconds, thumbnail: item.thumbnail,
+      section: item.section, mode,
+    };
+  }
   async stream(req: IncomingMessage, res: ServerResponse, raw: unknown, session: unknown, active: (user: number, session: string) => boolean) {
     const token = this.tokenFor(raw, session, active);
     if (!token) { res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify({ error: 'Playback session expired. Tap play again.' })); return; }
@@ -422,6 +443,9 @@ export class ApiPlayer {
       res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify({ error: '18+ access is required.' })); return;
     }
+    await this.proxy(req, res, token.url, token.user, token.session, token.adult, token.mode);
+  }
+  async proxy(req: IncomingMessage, res: ServerResponse, url: string, user: number, session: unknown, adult: boolean, mode: ApiMode) {
     const range = typeof req.headers.range === 'string' && /^bytes=\d*-\d*$/.test(req.headers.range) ? req.headers.range : undefined;
     const controller = new AbortController();
     res.on('close', () => { if (!res.writableEnded) controller.abort(); });
@@ -429,7 +453,7 @@ export class ApiPlayer {
     const bump = () => { clearTimeout(idle); idle = setTimeout(() => controller.abort(), 180_000); };
     const finish = () => clearTimeout(idle);
     try {
-      let target = new URL(token.url), method = req.method === 'HEAD' ? 'HEAD' : 'GET';
+      let target = new URL(url), method = req.method === 'HEAD' ? 'HEAD' : 'GET';
       let upstream: Response | undefined;
       for (let hop = 0; hop <= 3; hop++) {
         for (let attempt = 0; attempt < 2 && !controller.signal.aborted; attempt++) {
@@ -465,7 +489,7 @@ export class ApiPlayer {
         res.writeHead(upstream?.status === 416 ? 416 : 502, { 'Cache-Control': 'private, no-store' });
         res.end(); return;
       }
-      const type = upstream.headers.get('content-type') ?? (token.mode === 'video' ? 'video/mp4' : 'audio/mpeg');
+      const type = upstream.headers.get('content-type') ?? (mode === 'video' ? 'video/mp4' : 'audio/mpeg');
       const headers: Record<string, string> = {
         'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-store',
       };
