@@ -1150,7 +1150,7 @@
     if(!roomToken||!roomState?.host)return toast('Create a room first to watch together.');
     const item={kind:'moviebox',detailPath:meta.detailPath,subjectId:meta.subjectId,se:meta.se||0,ep:meta.ep||1,rights:true};
     if(queue)await roomAction('/api/room/queue',{items:[item],rights:true});
-    else await roomAction('/api/room/play',item);
+    else{await roomAction('/api/room/play',item);await enableRoom();}
     closeModal();show('rooms');toast(queue?'Added to room queue':'Playing in room');
   }
   function renderMovieBox(){
