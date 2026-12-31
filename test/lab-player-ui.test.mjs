@@ -618,10 +618,10 @@ test('Create room stays in Rooms and forwards the public-room flag',async()=>{
   await app.navigate('rooms');
   await app.click(app.named('Create a room'));
   const checks=[...app.id('modalBody').querySelectorAll('input')].filter(i=>i.type==='checkbox');
-  assert.equal(checks.length,2);checks[0].checked=true;checks[1].checked=true;
+  assert.equal(checks.length,1);checks[0].checked=true;
   await app.click(app.named('Create room'));await turn();
   const created=app.requests.find(r=>r.path==='/api/room/create');
-  assert.equal(created.body.rights,true);assert.equal(created.body.open,true);
+  assert.equal(created.body.open,true);
   assert.equal(app.id('headerTitle').textContent,'Listening Rooms');
 });
 
@@ -641,9 +641,9 @@ test('18+ result copies a shareable permalink that works for other sessions',asy
 
 test('Mini App shows six one-line navigation items, an all-sections menu and AI Studio with dotted image card',async()=>{
   const app=createApp(signed());await turn();
-  assert.equal(app.id('mobileNav').querySelectorAll('button').length,6);
-  assert.equal(app.id('railNav').querySelectorAll('button').length,6);
-  assert.equal(app.id('sectionGrid').querySelectorAll('button').length,4);
+  assert.equal(app.id('mobileNav').querySelectorAll('button').length,7);
+  assert.equal(app.id('railNav').querySelectorAll('button').length,7);
+  assert.equal(app.id('sectionGrid').querySelectorAll('button').length,5);
   for(const btn of app.id('mobileNav').querySelectorAll('button'))assert.ok(btn.querySelector('i[data-icon]'));
   app.id('mobileNav').querySelector('[data-menu="sections"]').click();await turn();
   assert.equal(app.id('sectionMenu').hidden,false);

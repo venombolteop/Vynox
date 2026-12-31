@@ -793,7 +793,7 @@
   function updateRoom(){
    if(page!=='rooms'||!roomState||!$('roomTitle'))return;const r=roomState;
    $('roomTitle').textContent=r.title;$('roomPresence').textContent=r.guests+' listening · '+(r.host?'You are host':r.kind==='private'?'Private room':'Group room');
-    const coverSig=JSON.stringify([r.title,r.thumbnail]);if(coverSig!==roomCoverSignature){roomCoverSignature=coverSig;const cover=$('roomTitle')?.closest('.room-cover');const slot=cover?.querySelector('.art');if(slot)slot.replaceWith(art({title:r.title,thumb:r.section==='moviebox'?(mbCover(r.thumbnail)||undefined):r.thumbnail},true));}
+    const coverSig=JSON.stringify([r.title,r.thumbnail]);if(coverSig!==roomCoverSignature){roomCoverSignature=coverSig;const cover=$('roomTitle')?.closest?.('.room-cover');const slot=cover?.querySelector('.art');if(slot)slot.replaceWith(art({title:r.title,thumb:r.section==='moviebox'?(mbCover(r.thumbnail)||undefined):r.thumbnail},true));}
    const tag=r.empty?'ROOM READY':r.section==='adult'?'18+ VIDEO':r.mode==='video'?'VIDEO':'AUDIO';
    $('roomStatus').textContent=r.empty?tag+' · add audio, video or 18+':tag+' · '+(r.playing?'Playing in sync':'Paused');
    $('roomVideoWrap').hidden=r.mode!=='video';roomVideo.hidden=r.mode!=='video';roomAudio.hidden=r.mode==='video';
