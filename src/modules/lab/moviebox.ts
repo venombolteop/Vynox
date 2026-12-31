@@ -645,9 +645,13 @@ export class MovieBox {
   }
   async manifest(req: IncomingMessage, res: ServerResponse, user: number, rawToken: unknown, allowPublic = false) {
     const session = this.session(user, rawToken, allowPublic);
-    if (!session || session.stream.format !== 'DASH' || !session.stream.cookie) { res.writeHead(403, { 'Cache-Control': 'no-store' }); res.end(); return; }
+    if (!session || session.stream.format !== 'DASH' || !session.stream.cookie) {
+      console.error('MB_MANIFEST_403', { hasSession: !!session, format: session?.stream.format, hasCookie: !!session?.stream.cookie });
+      res.writeHead(403, { 'Cache-Control': 'no-store' }); res.end(); return;
+    }
     try {
       const upstream = await this.fetchUpstream(session.stream.url, session.stream.cookie, undefined, 'GET');
+      console.error('MB_MANIFEST_UPSTREAM_STATUS', upstream.status);
       const mpd = await upstream.text();
       const out = mpd.replace(/(initialization|media)="([^"]+)"/g, (_all, attr: string, file: string) => {
         const clean = file.split('/').pop() ?? file;
@@ -655,7 +659,10 @@ export class MovieBox {
       });
       res.writeHead(200, { 'Content-Type': 'application/dash+xml', 'Cache-Control': 'private, no-store' });
       res.end(out);
-    } catch { if (!res.headersSent) { res.writeHead(502, { 'Cache-Control': 'no-store' }); res.end(); } }
+    } catch (e) {
+      console.error('MB_MANIFEST_CATCH', e);
+      if (!res.headersSent) { res.writeHead(502, { 'Cache-Control': 'no-store' }); res.end(); }
+    }
   }
   async segment(req: IncomingMessage, res: ServerResponse, user: number, rawToken: unknown, file: unknown) {
     const session = this.session(user, rawToken);
