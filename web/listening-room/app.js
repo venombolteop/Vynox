@@ -788,7 +788,7 @@
   chat.append(add(el('div','button-row'),message,send));const slow=choose([['2','2 seconds'],['5','5 seconds'],['15','15 seconds'],['30','30 seconds'],['60','60 seconds']],roomState.slow,v=>roomAction('/api/control',{action:'slow',position:Number(v)}));
   const roomChatSettings=add(el('div','setting-row'),el('span','','Host chat controls'),slow,click('Toggle chat',()=>roomAction('/api/control',{action:'chatEnabled',position:!roomState.chatEnabled})));roomChatSettings.id='roomChatSettings';chat.append(roomChatSettings);panel.append(chat);
   const members=el('div','card');members.append(el('h3','','Listeners & access'));const memberList=el('div','room-members');memberList.id='roomMembers';members.append(memberList);panel.append(members);
-  panel.append(click('Close room',()=>confirmDialog('Close Listening Room?','All listeners will disconnect.',async()=>{await roomAction('/api/room/close',{});closeModal()}),'secondary danger','close'));panel.children.at(-1).id='roomClose';view.append(panel);roomQueueSignature='';roomMemberSignature='';roomChatSerial=-1;roomReactionId=0;updateRoom();
+  panel.append(click('Close room',()=>confirmDialog('Close Listening Room?','All listeners will disconnect.',async()=>{await roomAction('/api/room/close',{});closeModal()}),'secondary danger','close'));Array.from(panel.children).at(-1).id='roomClose';view.append(panel);roomQueueSignature='';roomMemberSignature='';roomChatSerial=-1;roomReactionId=0;updateRoom();
  }
   function updateRoom(){
    if(page!=='rooms'||!roomState||!$('roomTitle'))return;const r=roomState;
