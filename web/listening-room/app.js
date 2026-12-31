@@ -7,6 +7,9 @@
   icons.lyrics='<path d="M4 6h16M4 11h12M4 16h14M4 21h9"/>';
   icons.pip='<rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="12" width="7" height="5" rx="1"/>';
   icons.fullscreen='<path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/>';
+  icons.film='<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4m-4 6h4m10-6h4m-4 6h4"/>';
+  icons.fire='<path d="M12 22c4.4 0 7-3 7-7 0-3-2-5-3-7-1 2-2 3-3 3 0-3-1-6-4-9 0 4-2 6-3 8-1 1.5-1 3.5-1 5 0 4 2.6 7 7 7Z"/>';
+  icons.spark='<path d="m12 2 1.8 5.2L19 9l-5.2 1.8L12 16l-1.8-5.2L5 9l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/>';
   icons.speed='<circle cx="12" cy="14" r="7"/><path d="m12 14 4-4M9 3h6"/>';
   icons.mute='<path d="m3 9 5 0 5-5v16l-5-5H3zM17 9l4 6m0-6-4 6"/>';
  const icon=(name)=>{const i=document.createElement('i');i.dataset.icon=name;i.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true">'+(icons[name]||icons.music)+'</svg>';return i};
@@ -30,6 +33,8 @@
   const personalAudio=$('audio'),personalVideo=$('personalVideo'),roomAudio=$('roomAudio'),roomVideo=$('roomVideo'),view=$('view');let audio=personalAudio;
   let bufferTimer=null,lastVolume=.85,lyricCache=new Map(),lyricTimer=null,lyricAbort=null,recentSearches=[],backHandler=null;
   let aiStatus=null,aiMessages=[],aiImageJob=null,aiImageUrl='',aiImagePrompt='',aiImageModel='',aiImageRatio='1:1',aiMode='chat',aiBusy=false,aiPollTimer=null;
+  const mb={tab:'home',home:null,detail:null,query:'',type:0,page:1,genre:'',sort:'',serial:0,banner:0,se:0,ep:1,available:true,loading:false};
+  let dashReady=null;
   function toast(text){const n=$('toast');n.textContent=text;n.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>n.hidden=true,3600)}
   function haptic(style='light'){try{webapp?.HapticFeedback?.impactOccurred?.(style)}catch{}}
   function mediaStatus(text,busy=false){const pill=$('connection');if(!pill)return;const label=pill.querySelectorAll('span')[1];if(label)label.textContent=text||'Connected';pill.classList.toggle('busy',!!busy)}
@@ -381,7 +386,7 @@
      ib('queue','Add to queue',()=>enqueueApiResult(r),'icon-button','queue'));
      if(r.url)actions.append(ib('arrow','Open on YouTube',()=>openProvider(r.url),'icon-button','arrow'));
     }
-      if(roomToken&&roomState?.host&&r.id)actions.append(ib('rooms','Play in room',()=>roomPlayApi(r,adult?'video':apiMode==='video'?'video':'audio'),'icon-button','rooms'));
+      if(roomToken&&roomState?.host&&r.id)actions.append(ib('rooms','Play in room',()=>roomPlayApi(r,adult?'video':apiMode==='video'?'video':'audio',apiQuality),'icon-button','rooms'));
       if(r.id)actions.append(ib('share','Copy permalink',()=>copyPermalink({id:r.id,resultId:r.resultId||r.id,share:r.share,adult}),'icon-button','share'));
     row.append(meta,actions);return row;
    }
@@ -416,7 +421,7 @@
   modal(item?'Rename playlist':'New playlist',body)}
  function playlistPicker(t){const body=el('div','stack');if(!dashboard.playlists.length){body.append(empty('No playlists','Create a playlist first.',click('Create playlist',()=>playlistDialog(),'primary','plus')));}
   for(const p of dashboard.playlists)body.append(click(p.name,async()=>{apply(await json('/api/player/playlist',{action:'add',id:p.id,track:t.id}));closeModal();render();toast('Added to '+p.name)},'secondary full','library'));modal('Add to playlist',body)}
-  const sections=[{id:'queue',label:'Queue',glyph:'queue'},{id:'rooms',label:'Rooms',glyph:'rooms'},{id:'games',label:'Arcade',glyph:'games'},{id:'settings',label:'Settings',glyph:'settings'}];
+  const sections=[{id:'moviebox',label:'MovieBox',glyph:'film'},{id:'queue',label:'Queue',glyph:'queue'},{id:'rooms',label:'Rooms',glyph:'rooms'},{id:'games',label:'Arcade',glyph:'games'},{id:'settings',label:'Settings',glyph:'settings'}];
   function closeSectionsMenu(){const s=$('sectionMenu');if(s)s.hidden=true;}
   function buildSectionsMenu(){
     const grid=$('sectionGrid');if(!grid)return;
@@ -425,7 +430,7 @@
   }
   function openSectionsMenu(){const s=$('sectionMenu');if(s)s.hidden=false;}
   function show(pageName){closeSectionsMenu();if($('modalBody').querySelector('.provider-embed')||$('modalBody').querySelector('.private-area'))closeModal();if(pageName==='games'&&page!=='games'&&!gameChallenge)gameData=null;page=pageName;selectedPlaylist=null;for(const button of document.querySelectorAll('[data-page]'))button.classList.toggle('active',button.dataset.page===page);
-   $('headerTitle').textContent=({home:'Discover',search:'Search',ai:'AI Studio',adult:'18+ videos',library:'Your library',queue:'Queue',rooms:'Listening Rooms',games:'Arcade',settings:'Settings'})[page]||'Music Studio';render();window.scrollTo(0,0);syncBackButton();if(page==='settings'){void refreshPrivateAccess();void refreshAdultAccess()}if(page==='adult')void refreshAdultAccess();if(page==='ai')void refreshAiStatus()}
+   $('headerTitle').textContent=({home:'Discover',search:'Search',ai:'AI Studio',moviebox:'MovieBox',adult:'18+ videos',library:'Your library',queue:'Queue',rooms:'Listening Rooms',games:'Arcade',settings:'Settings'})[page]||'Music Studio';render();window.scrollTo(0,0);syncBackButton();if(page==='settings'){void refreshPrivateAccess();void refreshAdultAccess()}if(page==='adult')void refreshAdultAccess();if(page==='ai')void refreshAiStatus();if(page==='moviebox'&&!mb.home&&!mb.loading&&!mb.error)void mbLoad('home')}
  function heading(title,description){return add(el('div'),el('h1','view-title',title),el('p','subheading',description))}
  function renderHome(){
    const hero=el('section','hero'),intro=add(el('div'),el('div','eyebrow','VYNOX • STUDIO'),el('h1','',dashboard.tracks.length?'Make it sound good.':'Your sound starts here.'),
@@ -662,7 +667,7 @@
      click('Create room',async()=>{const r=await json('/api/room/create',{title:title.value.trim(),open:open.checked});closeModal();await openRoom(r.token)},'primary full','rooms')));
   }
    async function roomPlayLocal(id){if(!roomState?.host)return toast('Only the host can play in this room.');const r=await json(roomPath('/api/room/play'),{kind:'library',id,rights:true});roomState=r;roomSample=performance.now();closeModal();show('rooms');updateRoom();syncRoomAudio();toast('Playing in room');}
-   async function roomPlayApi(result,mode){if(!roomState?.host)return toast('Only the host can play in this room.');const r=await json(roomPath('/api/room/play'),{kind:'api',id:result.id,mode,rights:true});roomState=r;roomSample=performance.now();closeModal();show('rooms');updateRoom();syncRoomAudio();toast('Playing in room');}
+   async function roomPlayApi(result,mode,height=0){if(!roomState?.host)return toast('Only the host can play in this room.');const r=await json(roomPath('/api/room/play'),{kind:'api',id:result.id,mode,height:mode==='video'?height:0,rights:true});roomState=r;roomSample=performance.now();closeModal();show('rooms');updateRoom();syncRoomAudio();toast('Playing in room');}
   function roomAddDialog(){
     const wrap=el('div','stack');const checks=[];
     const audio=dashboard.tracks.filter(t=>t.audio!==false);
@@ -692,7 +697,7 @@
     return false;}
    finally{roomBusy=false;updateDock();}
   }
-  function leaveRoom(navigate=true){const old=roomToken;roomToken=null;roomState=null;roomError=null;roomEnabled=false;roomLoading=false;roomAdultNeeded=false;roomLoaded=null;clearInterval(roomPoll);roomAudio.pause();roomAudio.removeAttribute('src');roomAudio.load();roomVideo.pause();roomVideo.removeAttribute('src');roomVideo.load();if(roomBlob)URL.revokeObjectURL(roomBlob);roomBlob=null;
+   function leaveRoom(navigate=true){const old=roomToken;roomToken=null;roomState=null;roomError=null;roomEnabled=false;roomLoading=false;roomAdultNeeded=false;roomLoaded=null;clearInterval(roomPoll);if(roomVideo.dataset.dash){try{roomVideo.dataset.dash.reset()}catch{}delete roomVideo.dataset.dash}for(const m of [roomAudio,roomVideo]){m.pause();m.removeAttribute('src');delete m.dataset.version;delete m.dataset.external;m.load()}if(roomBlob)URL.revokeObjectURL(roomBlob);roomBlob=null;
   if(old)void json('/api/room/leave?room='+old,{}).catch(()=>{});updateDock();if(navigate){show('rooms');void fetchRoomInfo().catch(e=>toast(e.message))}}
  async function roomAction(path,data){try{const token=roomToken,r=await json(roomPath(path),data);if(token!==roomToken)return;if(r.closed){leaveRoom();toast('Room closed');return;}if(r.pending){if(roomError)roomError.pending=true;render();return;}if(r.token){roomState=r;roomSample=performance.now();updateRoom();syncRoomAudio();updateDock();}}
   catch(e){toast(e.message)}}
@@ -710,16 +715,21 @@
     try{
      if(r.external){
       if(roomBlob)URL.revokeObjectURL(roomBlob);roomBlob=null;
-      const src=roomPath('/api/media','&track='+encodeURIComponent(version));
-      media.src=src;media.dataset.version=version;media.dataset.external='1';roomLoaded=version;media.volume=player.volume;
-      await new Promise(resolve=>{if(media.readyState>=1)resolve();else{media.addEventListener('loadedmetadata',resolve,{once:true});media.addEventListener('error',resolve,{once:true});setTimeout(resolve,6000)}});
+       const src=roomPath('/api/media','&track='+encodeURIComponent(version));
+       if(r.section==='moviebox'&&r.moviebox?.format==='DASH'){
+        const dash=await ensureDash();
+        if(roomVideo.dataset.dash){try{roomVideo.dataset.dash.reset()}catch{}delete roomVideo.dataset.dash}
+        const dashPlayer=dash.MediaPlayer().create();dashPlayer.initialize(roomVideo,src,false);roomVideo.dataset.dash=dashPlayer;
+       }else{media.src=src}
+       media.dataset.version=version;media.dataset.external='1';roomLoaded=version;media.volume=player.volume;
+       await new Promise(resolve=>{if(media.readyState>=1)resolve();else{media.addEventListener('loadedmetadata',resolve,{once:true});media.addEventListener('error',resolve,{once:true});setTimeout(resolve,6000)}});
       if(media.error){roomLoaded=null;if(r.section==='adult'){roomAdultNeeded=true;toast('Confirm 18+ access to watch this room video')}else toast('This room stream is unavailable');updateRoom();return}
      }else{
       if(roomBlob)URL.revokeObjectURL(roomBlob);
       const response=await api(roomPath('/api/media','&track='+encodeURIComponent(version)));const blob=await response.blob();
       if(token!==roomToken||roomState?.track!==version)return;
-      roomBlob=URL.createObjectURL(blob);roomAudio.src=roomBlob;roomAudio.dataset.version=version;delete roomAudio.dataset.external;roomLoaded=version;roomAudio.volume=player.volume;
-      await new Promise(resolve=>{if(roomAudio.readyState>=1)resolve();else{roomAudio.addEventListener('loadedmetadata',resolve,{once:true});setTimeout(resolve,4000)}});
+      roomBlob=URL.createObjectURL(blob);media.src=roomBlob;media.dataset.version=version;delete media.dataset.external;roomLoaded=version;media.volume=player.volume;
+      await new Promise(resolve=>{if(media.readyState>=1)resolve();else{media.addEventListener('loadedmetadata',resolve,{once:true});media.addEventListener('error',resolve,{once:true});setTimeout(resolve,4000)}});
      }
     }catch(e){if(token===roomToken)toast(e.message);return}finally{roomLoading=false;updateRoom()}
    }
@@ -783,7 +793,7 @@
   function updateRoom(){
    if(page!=='rooms'||!roomState||!$('roomTitle'))return;const r=roomState;
    $('roomTitle').textContent=r.title;$('roomPresence').textContent=r.guests+' listening · '+(r.host?'You are host':r.kind==='private'?'Private room':'Group room');
-   const coverSig=JSON.stringify([r.title,r.thumbnail]);if(coverSig!==roomCoverSignature){roomCoverSignature=coverSig;const cover=$('roomTitle')?.closest('.room-cover');const slot=cover?.querySelector('.art');if(slot)slot.replaceWith(art({title:r.title,thumb:r.thumbnail},true));}
+    const coverSig=JSON.stringify([r.title,r.thumbnail]);if(coverSig!==roomCoverSignature){roomCoverSignature=coverSig;const cover=$('roomTitle')?.closest('.room-cover');const slot=cover?.querySelector('.art');if(slot)slot.replaceWith(art({title:r.title,thumb:r.section==='moviebox'?(mbCover(r.thumbnail)||undefined):r.thumbnail},true));}
    const tag=r.empty?'ROOM READY':r.section==='adult'?'18+ VIDEO':r.mode==='video'?'VIDEO':'AUDIO';
    $('roomStatus').textContent=r.empty?tag+' · add audio, video or 18+':tag+' · '+(r.playing?'Playing in sync':'Paused');
    $('roomVideoWrap').hidden=r.mode!=='video';roomVideo.hidden=r.mode!=='video';roomAudio.hidden=r.mode==='video';
@@ -1071,7 +1081,152 @@
     }
     view.append(hero,tabs,card);
   }
-  function render(){if(!session)return;view.replaceChildren();if(page==='home')renderHome();if(page==='search')renderSearch();if(page==='adult')renderAdult();if(page==='library')renderLibrary();if(page==='queue')renderQueue();if(page==='settings')renderSettings();if(page==='rooms')renderRooms();if(page==='games')renderGames();if(page==='ai')renderAi();renderRail();updateDock()}
+  const mbCover=url=>url&&/^https:\/\//.test(url)?'/api/moviebox/cover?u='+encodeURIComponent(url):null;
+  function ensureDash(){if(dashReady)return dashReady;dashReady=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='/dash.min.js';s.onload=()=>resolve(window.dashjs);s.onerror=()=>reject(new Error('Adaptive player unavailable'));document.head.append(s)});return dashReady}
+  function mbImg(url,alt,cls=''){const wrap=el('div','mb-img '+cls);if(url){const img=document.createElement('img');img.src=mbCover(url)||'';img.alt=alt||'';img.loading='lazy';img.onerror=()=>img.remove();wrap.append(img)}else wrap.append(el('span','mb-img-fallback',(alt||'M').slice(0,1).toUpperCase()));return wrap}
+  function mbCard(card,wide=false){
+    const b=el('button',wide?'mb-banner':'mb-card');
+    const img=mbImg(wide?(card.image||card.cover||card.thumb):(card.cover||card.image||card.thumb),card.title,wide?'mb-banner-img':'mb-card-img');
+    const badge=el('div','mb-badges');if(card.corner)badge.append(el('span','mb-tag accent',card.corner));if(card.rating)badge.append(el('span','mb-tag','★ '+card.rating));
+    const meta=add(el('div','mb-card-meta'),el('strong','',card.title),el('small','',[card.year,card.genre,card.type===2?'Series':card.type===7?'Short Drama':'Movie'].filter(Boolean).join(' · ').slice(0,70)));
+    b.append(img,badge,meta);
+    b.addEventListener('click',()=>void mbDetail(card.detailPath||card.id));
+    return b;
+  }
+  function mbRow(title,items,action){
+    if(!items?.length)return null;
+    const rail=el('div','mb-rail');for(const c of items)rail.append(mbCard(c));
+    return add(el('section','mb-section'),line(title,action||null),rail);
+  }
+  function mbGrid(items){const g=el('div','mb-grid');for(const c of items)g.append(mbCard(c));return g}
+  function mbStopVideo(){const v=$('moviePlayer');if(v){v.pause();v.removeAttribute('src');if(window.dashjs&&v.dataset.dash){try{v.dataset.dash.reset()}catch{}delete v.dataset.dash}v.load()}}
+  async function mbLoad(tab,extra={}){
+    const serial=++mb.serial;mb.loading=true;mb.tab=tab;if(extra.page)mb.page=extra.page;render();
+    try{
+      let data;
+      if(tab==='home')data=await json('/api/moviebox/home');
+      else if(tab==='trending')data=await json('/api/moviebox/trending?page='+mb.page);
+      else if(tab==='search')data=await json('/api/moviebox/search',{keyword:mb.query,subjectType:mb.type,page:mb.page});
+      else data=await json('/api/moviebox/browse',{channelId:mb.channelFor(tab),page:mb.page,...(mb.genre?{genre:mb.genre}:{}),...(mb.sort?{sort:mb.sort}:{})});
+      if(serial!==mb.serial||page!=='moviebox')return;
+      if(tab==='home')mb.home=data;
+      else{mb.results=data.items||[];mb.hasMore=!!data.hasMore;mb.counts=data.counts||null}
+      mb.detail=null;
+    }catch(e){if(serial===mb.serial&&page==='moviebox'){mb.error=e.message;if(e.status===404)mb.available=false;toast(e.message)}}
+    finally{if(serial===mb.serial){mb.loading=false;render()}}
+  }
+  mb.channelFor=tab=>({movies:1,series:2,anime:1006,short:7})[tab]||1;
+  async function mbDetail(path){
+    if(!path)return;
+    const serial=++mb.serial;mb.loading=true;mb.detail=null;render();
+    try{
+      const data=await json('/api/moviebox/detail?detailPath='+encodeURIComponent(path));
+      if(serial!==mb.serial||page!=='moviebox')return;
+      mb.detail=data;mb.se=data.seasons.find(s=>s.maxEp>0)?.se||0;mb.ep=1;
+    }catch(e){if(serial===mb.serial)toast(e.message)}
+    finally{if(serial===mb.serial){mb.loading=false;render()}}
+  }
+  async function mbPlay(meta){
+    try{
+      mediaStatus('Loading stream…',true);const data=await json('/api/moviebox/play',meta);
+      if(page!=='moviebox')return;
+      mbStopVideo();const v=$('moviePlayer');v.dataset.title=data.card.title;
+      const body=el('div','stack mb-player-wrap');
+      const host=el('div','mb-video-host');host.append(v);
+      const title=add(el('div','mb-player-head'),el('strong','',data.card.title),el('span','pill',(data.resolution?data.resolution+'p':'HD')+(data.dash?' · DASH':' · MP4')));
+      const actions=add(el('div','button-row'),
+        click('Play in room',()=>mbRoom(meta,false),'primary','rooms'),
+        click('Add to room queue',()=>mbRoom(meta,true),'secondary','queue'));
+      body.append(title,host,actions);
+      modal('MovieBox · '+data.card.title,body,mbStopVideo);
+      if(data.dash){
+        try{await ensureDash();const player=window.dashjs.MediaPlayer().create();player.updateSettings({streaming:{lowLatencyEnabled:false}});player.initialize(v,data.stream,false);v.dataset.dash=player;}
+        catch(e){toast('Adaptive stream failed to load');}
+      }else{v.src=data.stream;v.load();void v.play().catch(()=>{});}
+      clearBuffer();
+    }catch(e){clearBuffer();toast(e.message)}
+  }
+  async function mbRoom(meta,queue){
+    if(!roomToken||!roomState?.host)return toast('Create a room first to watch together.');
+    const item={kind:'moviebox',detailPath:meta.detailPath,subjectId:meta.subjectId,se:meta.se||0,ep:meta.ep||1,rights:true};
+    if(queue)await roomAction('/api/room/queue',{items:[item],rights:true});
+    else await roomAction('/api/room/play',item);
+    closeModal();show('rooms');toast(queue?'Added to room queue':'Playing in room');
+  }
+  function renderMovieBox(){
+    if(!mb.available){view.append(heading('MovieBox','Cinema, series, anime and short dramas.'),empty('MovieBox unavailable','The server could not load the MovieBox catalog.',null,'film'));return}
+    const tabs=el('div','mb-tabs');
+    for(const [key,label,glyph] of [['home','Home','home'],['trending','Trending','fire'],['movies','Movies','film'],['series','TV Series','queue'],['anime','Anime','spark'],['short','Short Dramas','play'],['search','Search','search']])
+      tabs.append(click(label,()=>{mb.genre='';mb.sort='';mb.error=null;mb.detail=null;if(key==='search'){mb.tab='search';render()}else void mbLoad(key,{page:1})},'mb-tab'+(mb.tab===key?' active':''),glyph));
+    view.append(add(el('div','mb-top'),add(el('div','mb-brand'),el('div','mb-logo','MB'),add(el('div'),el('div','eyebrow','VYNOX CINEMA'),el('h1','view-title','MovieBox'))),tabs));
+    if(mb.error)view.append(el('p','notice',mb.error));
+    if(mb.detail){
+      const d=mb.detail,c=d.card;
+      const hero=el('section','mb-detail-hero');
+      hero.append(mbImg(c.image||c.cover,null,'mb-detail-back'),el('div','mb-detail-shade'));
+      const info=add(el('div','mb-detail-info'),el('span','pill','MOVIEBOX'),el('h1','',c.title),
+        el('p','mb-detail-meta',[c.rating?'★ '+c.rating:null,c.year,c.genre,c.duration?time(c.duration):null,c.season?c.season+' season'+(c.season>1?'s':''):null].filter(Boolean).join(' · ')),
+        el('p','mb-detail-desc',d.description||c.description||'No description available.'),
+        add(el('div','button-row'),click('Play',()=>void mbPlay({detailPath:c.detailPath,subjectId:c.id,se:mb.se,ep:mb.ep}),'primary full','play'),
+          click('Watch together',()=>mbRoom({detailPath:c.detailPath,subjectId:c.id,se:mb.se,ep:mb.ep},false),'secondary','rooms'),
+          click('Back',()=>{mb.detail=null;render()},'secondary','back')));
+      hero.append(info);view.append(hero);
+      const season=d.seasons.find(s=>s.se===mb.se)||{maxEp:0};
+      if(d.seasons.length>1){
+        const s=el('div','chips');for(const row of d.seasons)s.append(click('Season '+(row.se+1),()=>{mb.se=row.se;mb.ep=1;render()},'chip'+(row.se===mb.se?' active':'')));
+        view.append(line('Seasons'),s);
+      }
+      if(season.maxEp>0){
+        const episodes=el('div','mb-episodes');
+        for(let n=1;n<=Math.min(season.maxEp,120);n++)episodes.append(click(String(n),()=>{mb.ep=n;void mbPlay({detailPath:c.detailPath,subjectId:c.id,se:mb.se,ep:n})},'mb-ep'+(n===mb.ep?' active':'')));
+        view.append(line('Episodes · Season '+(mb.se+1)),episodes);
+        if(season.maxEp>120)view.append(el('p','subheading','Showing the first 120 episodes. Choose an episode to stream.'));
+      }
+      if(d.recs?.length)view.append(mbRow('More like this',d.recs));
+      return;
+    }
+    if(mb.loading&&!mb.home&&mb.tab==='home'){view.append(el('div','mb-skeleton'),el('div','mb-skeleton'));return}
+    if(mb.tab==='home'&&mb.home){
+      const banners=mb.home.banners||[];
+      if(banners.length){
+        const b=banners[mb.banner%banners.length],hero=el('section','mb-hero');
+        hero.append(mbImg(b.image||b.cover,null,'mb-hero-img'),el('div','mb-hero-shade'));
+        hero.append(add(el('div','mb-hero-info'),el('div','eyebrow','FEATURED ON MOVIEBOX'),el('h2','',b.title),
+          el('p','',[b.rating?'★ '+b.rating:null,b.year,b.genre].filter(Boolean).join(' · ')),
+          add(el('div','button-row'),click('Watch now',()=>void mbPlay({detailPath:b.detailPath,subjectId:b.id,se:0,ep:1}),'primary','play'),
+            click('Details',()=>void mbDetail(b.detailPath),'secondary','arrow'))));
+        if(banners.length>1){
+          const dots=el('div','mb-dots');for(let i=0;i<banners.length;i++)dots.append(click('',()=>{mb.banner=i;render()},'mb-dot'+(i===mb.banner%banners.length?' active':'')));
+          hero.append(dots);
+        }
+        view.append(hero);
+      }
+      for(const row of mb.home.rows||[])view.append(mbRow(row.title,row.items));
+      return;
+    }
+    if(mb.tab==='search'){
+      const bar=input('Search movies, series, anime…','search');bar.value=mb.query;bar.maxLength=100;
+      let timer;bar.oninput=()=>{clearTimeout(timer);timer=setTimeout(()=>{mb.query=bar.value;mb.page=1;if(mb.query.trim().length>=2)void mbLoad('search',{page:1})},400)};
+      bar.addEventListener('keydown',e=>{if(e.key==='Enter'){clearTimeout(timer);mb.query=bar.value;mb.page=1;void mbLoad('search',{page:1})}});
+      const types=el('div','chips');for(const [t,label] of [[0,'All'],[1,'Movies'],[2,'Series'],[5,'Music'],[6,'Education']])
+        types.append(click(label,()=>{mb.type=t;if(mb.query.trim())void mbLoad('search',{page:1});else render()},'chip'+(mb.type===t?' active':'')));
+      view.append(add(el('div','search-box'),icon('search'),bar),types);
+    }else{
+      const filters=el('div','chips');
+      for(const g of ['','Action','Comedy','Drama','Romance','Thriller','Horror','Fantasy','Animation','Sci-Fi'])
+        filters.append(click(g||'All genres',()=>{mb.genre=g;void mbLoad(mb.tab,{page:1})},'chip'+(mb.genre===g?' active':'')));
+      const sorts=el('div','chips');
+      for(const [v,label] of [['','Popular'],['latest','Latest'],['imdb','Top rated']])
+        sorts.append(click(label,()=>{mb.sort=v;void mbLoad(mb.tab,{page:1})},'chip'+(mb.sort===v?' active':'')));
+      view.append(filters,sorts);
+    }
+    const items=mb.results||[];
+    view.append(line((mb.tab==='search'?'Results':mb.tab==='trending'?'Trending now':mb.tab==='movies'?'Movies':mb.tab==='series'?'TV Series':mb.tab==='anime'?'Anime':'Short dramas')+(items.length?' · '+items.length:'')));
+    if(mb.loading)view.append(el('div','mb-skeleton'));
+    else if(!items.length)view.append(empty('Nothing found','Try another search or filter.',null,'film'));
+    else{view.append(mbGrid(items));if(mb.hasMore)view.append(click('Load more',()=>void mbLoad(mb.tab,{page:mb.page+1}),'secondary full','down'))}
+  }
+  function render(){if(!session)return;view.replaceChildren();if(page==='home')renderHome();if(page==='search')renderSearch();if(page==='adult')renderAdult();if(page==='moviebox')renderMovieBox();if(page==='library')renderLibrary();if(page==='queue')renderQueue();if(page==='settings')renderSettings();if(page==='rooms')renderRooms();if(page==='games')renderGames();if(page==='ai')renderAi();renderRail();updateDock()}
  buildSectionsMenu();paint();
  document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>show(b.dataset.page));document.querySelectorAll('[data-nav]').forEach(b=>b.onclick=()=>show(b.dataset.nav));
    $('headerExplore').onclick=()=>show('search');$('settingsButton').onclick=()=>show('settings');$('profileButton').onclick=profileDialog;$('closeModal').onclick=closeModal;$('modal').onclick=e=>{if(e.target===$('modal'))closeModal()};

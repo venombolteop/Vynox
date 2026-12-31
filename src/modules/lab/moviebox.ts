@@ -442,9 +442,8 @@ export class MovieBox {
     const tab = Math.max(0, Math.min(9999, Math.floor(Number(tabId) || 0)));
     const path = `/wefeed-h5api-bff/subject/trending?${tab ? `tabId=${tab}&` : ''}page=${p}&perPage=24`;
     const data = object((await this.webJson<{ data?: unknown }>(path)).data);
-    const group = object(Array.isArray(data.subjectList) ? data.subjectList[0] : undefined);
-    const list = Array.isArray(data.subjectList) ? group.items : data.items;
-    const pager = object(data.pager ?? group.pager);
+    const list = Array.isArray(data.subjectList) ? data.subjectList : data.items;
+    const pager = object(data.pager);
     return { items: normalizeList(list, 24), hasMore: !!pager.hasMore };
   }
   async detail(user: number, detailPath: unknown): Promise<MovieBoxDetail> {
@@ -555,9 +554,9 @@ export class MovieBox {
     this.permit(user);
     const detail = input.detailPath ? await this.detail(user, input.detailPath)
       : await this.detailBySubject(user, input.subjectId);
-    const se = Math.max(0, Math.min(99, Math.floor(Number(input.se) || 0)));
+    const se = Math.max(0, Math.min(99, Math.floor(Number(input.se) || 1)));
     const ep = Math.max(0, Math.min(999, Math.floor(Number(input.ep) || 1)));
-    const stream = await this.resolveMobile(detail.card.id, detail.card.type, detail.card.type === 1 ? 0 : se, detail.card.type === 1 ? 0 : ep - 1);
+    const stream = await this.resolveMobile(detail.card.id, detail.card.type, detail.card.type === 1 ? 0 : se, detail.card.type === 1 ? 0 : ep);
     return { ...detail, stream: { ...stream, title: detail.card.title, ...(detail.card.cover ? { thumbnail: detail.card.cover } : {}) } };
   }
   private async detailBySubject(user: number, subjectId: unknown): Promise<MovieBoxDetail> {
