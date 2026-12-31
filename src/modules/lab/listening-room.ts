@@ -20,6 +20,7 @@ import { PlayerGames } from './player-games.js';
 import { PrivateSources } from './private-sources.js';
 import { ApiPlayer } from './api-player.js';
 import { AiAssistant } from './ai-assistant.js';
+import { MovieBox, MovieBoxError, MovieBoxVipRequired } from './moviebox.js';
 
 const tokenPattern = /^[a-f0-9]{32}$/;
 const emojiSet = new Set(['🔥','❤️','👏','🎶','😍','⚡']);
@@ -52,9 +53,10 @@ export function validateInitData(raw: string, token: string, now = Date.now()): 
 
 type Reaction = { id:number; emoji:string; at:number };
 type RoomMode = 'audio'|'video';
-type RoomSection = 'local'|'youtube'|'adult';
-type RoomTrack = {id:string;title:string;seconds:number;file?:string;bytes:number;empty?:boolean;url?:string;mode?:RoomMode;section?:RoomSection;thumbnail?:string;artist?:string};
-type RoomInput = {title:string;seconds:number;source?:string;url?:string;mode?:RoomMode;section?:RoomSection;thumbnail?:string;artist?:string};
+type RoomSection = 'local'|'youtube'|'adult'|'moviebox';
+type MovieBoxMeta = {detailPath:string;subjectId:string;se:number;ep:number;streamToken:string;format:'MP4'|'DASH'};
+type RoomTrack = {id:string;title:string;seconds:number;file?:string;bytes:number;empty?:boolean;url?:string;mode?:RoomMode;section?:RoomSection;thumbnail?:string;artist?:string;moviebox?:MovieBoxMeta};
+type RoomInput = {title:string;seconds:number;source?:string;url?:string;mode?:RoomMode;section?:RoomSection;thumbnail?:string;artist?:string;moviebox?:MovieBoxMeta};
 type ChatMessage = {id:number;name:string;host:boolean;text:string;at:number};
 type Room = {token:string;kind:'group'|'private';chat:number;host:number;title:string;seconds:number;file:string|null;current:RoomTrack;
   queue:RoomTrack[];history:RoomTrack[];repeat:'off'|'one'|'all';expires:number;playing:boolean;position:number;changed:number;lastSeen:number;
@@ -94,8 +96,14 @@ export class ListeningRooms {
   }
   private item(token:string,input:RoomInput):RoomTrack{
     if(input.source)return this.copy(token,input.title,input.seconds,input.source);
-    if(typeof input.url!=='string'||!input.url.startsWith('http'))throw new LabError('Invalid room source.');
     const seconds=Number.isFinite(input.seconds)&&input.seconds>=1?Math.min(input.seconds,36000):600;
+    if(input.moviebox&&input.section==='moviebox'){
+      const mb=input.moviebox;
+      return {id:randomBytes(8).toString('hex'),title:input.title.slice(0,120),seconds,url:'https://moviebox.ph/',
+        mode:'video',section:'moviebox',moviebox:{...mb},
+        ...(input.thumbnail?{thumbnail:input.thumbnail.slice(0,500)}:{}),bytes:0};
+    }
+    if(typeof input.url!=='string'||!input.url.startsWith('http'))throw new LabError('Invalid room source.');
     return {id:randomBytes(8).toString('hex'),title:input.title.slice(0,120),seconds,url:input.url,
       mode:input.mode==='video'?'video':'audio',section:input.section==='adult'?'adult':input.section==='youtube'?'youtube':'local',
       ...(input.thumbnail?{thumbnail:input.thumbnail.slice(0,500)}:{}),...(input.artist?{artist:input.artist.slice(0,120)}:{}),bytes:0};
@@ -235,6 +243,7 @@ export class ListeningRooms {
     return {token:r.token,kind:r.kind,track:r.current.id,title:r.title,duration:r.seconds,position,playing:r.playing&&position<r.seconds,
       ...(r.current.empty?{empty:true}:{}),external:!!r.current.url,mode:r.current.mode??'audio',section:r.current.section??'local',
       ...(r.current.thumbnail?{thumbnail:r.current.thumbnail}:{}),...(r.current.artist?{artist:r.current.artist}:{}),
+      ...(r.current.moviebox?{moviebox:r.current.moviebox}:{}),
       host:r.host===user,guests:r.guests.size,serverTime:this.now(),reactions:r.reactions.filter(x=>this.now()-x.at<10_000),most,
       queue:r.queue.map(t=>({id:t.id,title:t.title,duration:t.seconds,mode:t.mode??'audio',section:t.section??'local',...(t.thumbnail?{thumbnail:t.thumbnail}:{})})),repeat:r.repeat,chatEnabled:r.chatEnabled,slow:r.slow,
       messages:r.messages,open:r.open,members:[...r.guests.keys()].map(id=>({id,name:r.names.get(id),host:r.host===id})),
@@ -243,10 +252,11 @@ export class ListeningRooms {
   close(){clearInterval(this.timer);for(const r of this.rooms.values())this.remove(r);}
 }
 type ServerOptions = { rooms: ListeningRooms; botToken:string; origin:string; member:(chat:number,user:number)=>Promise<boolean>;
-  now?:()=>number; assets?:string; player?:PlayerApi; privatePlayer?:PlayerApi; privateSources?:PrivateSources; discovery?:PlayerDiscovery; apiPlayer?:ApiPlayer; aiAssistant?:AiAssistant; shareBase?:string; updating?:()=>Promise<boolean> };
+  now?:()=>number; assets?:string; player?:PlayerApi; privatePlayer?:PlayerApi; privateSources?:PrivateSources; discovery?:PlayerDiscovery; apiPlayer?:ApiPlayer; aiAssistant?:AiAssistant; moviebox?:MovieBox; shareBase?:string; updating?:()=>Promise<boolean> };
 const json = (res:ServerResponse,code:number,data:unknown) => {
   res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data));
 };
+const textParam = (value:unknown) => typeof value==='string'?value:undefined;
 async function body(req:IncomingMessage) {
   if(!String(req.headers['content-type']??'').startsWith('application/json'))throw new Error('JSON required');
   let bytes=0;const parts:Buffer[]=[];
@@ -265,11 +275,13 @@ export function makeRoomServer(options:ServerOptions) {
   const privateSources=options.privateSources??new PrivateSources();
   const discovery=options.discovery??new PlayerDiscovery({now}),games=player?new PlayerGames(player.library.db,now):undefined;
   const apiPlayer=options.apiPlayer??new ApiPlayer({now,active:player?(u,s)=>player.active(u,s):undefined});
+  const moviebox=options.moviebox??new MovieBox({now});
   const ai=options.aiAssistant??new AiAssistant();
   const assets=options.assets??resolve(import.meta.dirname,'../../../web/listening-room');
   const files=new Map([
     ['/',{type:'text/html; charset=utf-8',data:readFileSync(join(assets,'index.html'))}],
     ['/app.js',{type:'text/javascript; charset=utf-8',data:readFileSync(join(assets,'app.js'))}],
+    ['/dash.min.js',{type:'text/javascript; charset=utf-8',data:readFileSync(join(assets,'dash.min.js'))}],
     ['/style.css',{type:'text/css; charset=utf-8',data:readFileSync(join(assets,'style.css'))}],
   ]);
   const rate=new Map<number,{start:number;count:number}>();
@@ -301,6 +313,14 @@ export function makeRoomServer(options:ServerOptions) {
     if(req.method==='GET'&&staticFile){res.writeHead(200,{'Content-Type':staticFile.type});res.end(staticFile.data);return;}
     if(!path.startsWith('/api/')){json(res,404,{error:'Not found'});return;}
     if(req.headers.origin&&req.headers.origin!==origin){json(res,403,{error:'Invalid origin'});return;}
+    if(moviebox.configured&&req.method==='GET'&&path==='/api/moviebox/cover'){
+      const peer=String(req.socket.remoteAddress??'');
+      const loopback=peer==='127.0.0.1'||peer==='::1'||peer==='::ffff:127.0.0.1';
+      const forwarded=loopback?(String(req.headers['x-forwarded-for']??'').split(',')[0]??'').trim():'';
+      const key=isIP(forwarded)?forwarded:peer||'anon';
+      if(!thumbThrottle('mb:'+key)){res.setHeader('Retry-After','60');json(res,429,{error:'Slow down'});return;}
+      await moviebox.cover(res,url.searchParams.get('u'));return;
+    }
     if(path==='/api/player/media'&&player&&(req.method==='GET'||req.method==='HEAD')){await player.media(req,res,url);return;}
     if(apiPlayer&&path.startsWith('/api/stream/')&&(req.method==='GET'||req.method==='HEAD')){
       if(path.startsWith('/api/stream/t/')&&player){await apiPlayer.stream(req,res,path.slice('/api/stream/t/'.length),readCookie('vynox_api_media'),(u,s)=>player.active(u,s));return;}
@@ -326,6 +346,27 @@ export function makeRoomServer(options:ServerOptions) {
     if(!auth){json(res,401,{error:'Access denied — open in Telegram.'});return;}
     const time=now();
     if(!throttle(auth.user)){res.setHeader('Retry-After','60');json(res,429,{error:'Slow down'});return;}
+    if(moviebox.configured&&path.startsWith('/api/moviebox/')){
+      const fail=(error:unknown)=>json(res,error instanceof MovieBoxVipRequired?403:error instanceof MovieBoxError?400:502,{error:error instanceof Error?error.message:'MovieBox unavailable.'});
+      try{
+        if(req.method==='GET'&&path==='/api/moviebox/home'){json(res,200,await moviebox.home(auth.user));return;}
+        if(req.method==='GET'&&path==='/api/moviebox/tabs'){json(res,200,{tabs:await moviebox.tabs(auth.user)});return;}
+        if(req.method==='GET'&&path==='/api/moviebox/trending'){json(res,200,await moviebox.trending(auth.user,url.searchParams.get('tabId'),url.searchParams.get('page')));return;}
+        if(req.method==='GET'&&path==='/api/moviebox/detail'){json(res,200,await moviebox.detail(auth.user,url.searchParams.get('detailPath')));return;}
+        if(req.method==='GET'&&path==='/api/moviebox/recs'){json(res,200,{items:await moviebox.recommendations(auth.user,url.searchParams.get('subjectId'),url.searchParams.get('page'))});return;}
+        if(req.method==='POST'&&(path==='/api/moviebox/search'||path==='/api/moviebox/browse'||path==='/api/moviebox/play')){
+          const payload=await body(req).catch(()=>undefined);
+          if(!payload){json(res,400,{error:'Invalid JSON'});return;}
+          if(path==='/api/moviebox/search'){json(res,200,await moviebox.search(auth.user,payload.keyword,payload.subjectType,payload.page));return;}
+          if(path==='/api/moviebox/browse'){json(res,200,await moviebox.browse(auth.user,payload.channelId,payload.page,payload));return;}
+          json(res,200,await moviebox.play(auth.user,payload));return;
+        }
+        if((req.method==='GET'||req.method==='HEAD')&&path==='/api/moviebox/stream'){await moviebox.stream(req,res,auth.user,url.searchParams.get('t'));return;}
+        if((req.method==='GET'||req.method==='HEAD')&&path==='/api/moviebox/manifest'){await moviebox.manifest(req,res,auth.user,url.searchParams.get('t'));return;}
+        if((req.method==='GET'||req.method==='HEAD')&&path==='/api/moviebox/segment'){await moviebox.segment(req,res,auth.user,url.searchParams.get('t'),url.searchParams.get('f'));return;}
+        json(res,404,{error:'Not found'});return;
+      }catch(error){fail(error);return;}
+    }
     if(path.startsWith('/api/private-player/')){
       if(!privateSources.available||!privatePlayer||!player){json(res,404,{error:'Not found'});return;}
       const main=req.headers['x-vynox-session'];
@@ -478,6 +519,11 @@ export function makeRoomServer(options:ServerOptions) {
       rooms.position(room);
       const version=url.searchParams.get('track');if(version&&version!==room.current.id){json(res,409,{error:'Track changed.'});return;}
       const current=room.current;
+      if(current.section==='moviebox'&&moviebox.configured&&current.moviebox){
+        if(current.moviebox.format==='DASH')await moviebox.manifest(req,res,auth.user,current.moviebox.streamToken,true);
+        else await moviebox.stream(req,res,auth.user,current.moviebox.streamToken,true);
+        return;
+      }
       if(current.url&&apiPlayer&&player){
         const main=typeof req.headers['x-vynox-session']==='string'?req.headers['x-vynox-session']:player.sessionFromToken(readCookie('vynox_api_media_room'))??'';
         if(!player.active(auth.user,main)){json(res,409,{error:'Reopen in Telegram.'});return;}
@@ -485,7 +531,7 @@ export function makeRoomServer(options:ServerOptions) {
         await apiPlayer.proxy(req,res,current.url,auth.user,main,current.section==='adult',current.mode??'audio');return;
       }
       if(!room.file){json(res,404,{error:'Nothing playing.'});return;}
-      res.writeHead(200,{'Content-Type':'audio/mpeg','Content-Length':statSync(room.file).size});
+      res.writeHead(200,{'Content-Type':current.mode==='video'?'video/mp4':'audio/mpeg','Content-Length':statSync(room.file).size});
       await pipeline(createReadStream(room.file),res).catch(()=>{});return;
     }
     if(req.method==='POST'&&['/api/control','/api/react','/api/room/chat','/api/room/approve','/api/room/play','/api/room/queue','/api/room/close','/api/room/leave'].includes(path)){
@@ -504,9 +550,16 @@ export function makeRoomServer(options:ServerOptions) {
           const item=await apiPlayer.roomItem(auth.user,main,row.id,row.mode==='video'?'video':'audio',row.height,saved);
           return {title:item.title,seconds:item.seconds??600,url:item.url,mode:item.mode,section:item.section,thumbnail:item.thumbnail};
         }
+        if(row.kind==='moviebox'){
+          if(!moviebox.configured)return;
+          const item=await moviebox.roomItem(auth.user,{detailPath:textParam(row.detailPath),subjectId:textParam(row.subjectId),se:Number(row.se),ep:Number(row.ep)});
+          return item;
+        }
         if(!sessionOk)return;
-        const item=player!.library.get(auth.user,row.id),source=player!.library.media(auth.user,row.id);
-        return item&&source?{title:item.title,seconds:item.seconds,source,artist:item.artist,mode:item.kind==='video'?'video':'audio',section:'local'}:undefined;
+        const item=player!.library.get(auth.user,row.id);
+        const mode=item?.kind==='video'?'video':'audio';
+        const source=item?player!.library.media(auth.user,row.id,mode==='video'?'mp4':'mp3'):undefined;
+        return item&&source?{title:item.title,seconds:item.seconds,source,artist:item.artist,mode,section:'local'}:undefined;
       };
       if(path==='/api/control')accepted=rooms.control(room,auth.user,data.action,data.position);
       if(path==='/api/react')accepted=rooms.react(room,auth.user,data.emoji);
@@ -520,7 +573,7 @@ export function makeRoomServer(options:ServerOptions) {
         try{
           const input=await resolve(data);
           if(input){rooms.play(room,auth.user,input);accepted=true;}
-        }catch(e){json(res,400,{error:e instanceof LabError?e.message:'Could not play this item.'});return;}
+        }catch(e){json(res,400,{error:e instanceof LabError||e instanceof MovieBoxError?e.message:'Could not play this item.'});return;}
       }
       if(path==='/api/room/queue'&&room.host===auth.user&&data.rights===true&&sessionOk){
         try{
@@ -530,7 +583,7 @@ export function makeRoomServer(options:ServerOptions) {
             for(const row of list){const input=await resolve(row);if(!input)throw new LabError('Item unavailable in your library or search.');inputs.push(input);}
             if(inputs.length){rooms.enqueue(room,auth.user,inputs);accepted=true;}
           }
-        }catch(e){json(res,400,{error:e instanceof LabError?e.message:'Could not queue tracks.'});return;}
+        }catch(e){json(res,400,{error:e instanceof LabError||e instanceof MovieBoxError?e.message:'Could not queue tracks.'});return;}
       }
       if(!accepted){json(res,403,{error:'Action not allowed or rate limited.'});return;}
       json(res,200,rooms.snapshot(room,auth.user));return;
@@ -583,9 +636,11 @@ export function installListeningRoom(deps:LabDeps,jobs:LabJobs){
   }catch(error){logFailure('lab','Optional private video storage unavailable',error);}
   const shareBase='https://t.me/'+botHandles[0]+(cfg.app?'/'+cfg.app:'');
   const apiPlayer=new ApiPlayer({now:Date.now});
-  const server=makeRoomServer({rooms,botToken,origin:cfg.origin,player,privatePlayer,privateSources,apiPlayer,shareBase,updating,member:async(chat,user)=>{
+  const moviebox=new MovieBox();
+  const server=makeRoomServer({rooms,botToken,origin:cfg.origin,player,privatePlayer,privateSources,apiPlayer,moviebox,shareBase,updating,member:async(chat,user)=>{
     const m=await tg.getChatMember({chatId:chat,userId:user}).catch(()=>null);return isVerifiedGroupMember(m);
   }});
+  server.on('close',()=>moviebox.close());
   let available=false;
   server.on('error',error=>{available=false;logFailure('lab','Listening Room loopback server unavailable',error);});
   server.listen(cfg.port,'127.0.0.1',()=>{available=true;});
