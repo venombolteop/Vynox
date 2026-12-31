@@ -4,6 +4,7 @@ dist/
 .env.*
 !.env.example
 state/
+models/
 *.session*
 *.sqlite*
 *.pcm

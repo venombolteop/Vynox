@@ -29,7 +29,7 @@
  let roomToken=null,roomState=null,roomError=null,roomInfo={own:null,shareBase:null},roomPoll=null,roomBusy=false,roomEnabled=false,roomLoaded=null,roomLoading=false,roomBlob=null,roomReactionId=0,roomDrag=false,roomSample=0,roomChatSerial=-1,roomQueueSignature='',roomMemberSignature='';
   const personalAudio=$('audio'),personalVideo=$('personalVideo'),roomAudio=$('roomAudio'),view=$('view');let audio=personalAudio;
   let bufferTimer=null,lastVolume=.85,lyricCache=new Map(),lyricTimer=null,lyricAbort=null,recentSearches=[],backHandler=null;
-  let aiStatus=null,aiMessages=[],aiImageJob=null,aiImageUrl='',aiImagePrompt='',aiMode='chat',aiBusy=false,aiPollTimer=null;
+  let aiStatus=null,aiMessages=[],aiImageJob=null,aiImageUrl='',aiImagePrompt='',aiImageModel='',aiImageRatio='1:1',aiMode='chat',aiBusy=false,aiPollTimer=null;
   function toast(text){const n=$('toast');n.textContent=text;n.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>n.hidden=true,3600)}
   function haptic(style='light'){try{webapp?.HapticFeedback?.impactOccurred?.(style)}catch{}}
   function mediaStatus(text,busy=false){const pill=$('connection');if(!pill)return;const label=pill.querySelectorAll('span')[1];if(label)label.textContent=text||'Connected';pill.classList.toggle('busy',!!busy)}
@@ -832,10 +832,14 @@
       aiImageUrl=URL.createObjectURL(await res.blob());}catch{}
   }
   async function refreshAiStatus(){
-    try{aiStatus=await json('/api/ai/status')}catch{aiStatus={chat:false,vision:false,asr:false,tts:false,image:false,model:'',imageModel:''}}
+    try{aiStatus=await json('/api/ai/status')}catch{aiStatus={chat:false,vision:false,asr:false,tts:false,image:false,model:'',imageModel:'',imageModels:[],imageRatios:[]}}
+    const models=aiStatus.imageModels||[];
+    if(models.length&&!models.some(m=>m.id===aiImageModel))aiImageModel=models[0].id;
+    const ratios=aiStatus.imageRatios||[];
+    if(ratios.length&&!ratios.some(r=>r.id===aiImageRatio))aiImageRatio=ratios[0].id;
     if(aiStatus.image){try{
       const job=await json('/api/ai/image/current',{});
-      if(job&&job.status&&job.status!=='idle'){aiImageJob=job;aiImagePrompt=job.prompt||aiImagePrompt;if(job.status==='done')await aiLoadPreview();}
+      if(job&&job.status&&job.status!=='idle'){aiImageJob=job;aiImagePrompt=job.prompt||aiImagePrompt;aiImageModel=job.model||aiImageModel;if(job.status==='done')await aiLoadPreview();}
     }catch{}}
     if(page==='ai')render();
   }
@@ -857,14 +861,14 @@
       }catch{}
       if(page==='ai')render();
       if(aiActiveJob())void aiSchedulePoll();
-    },2000);
+    },1000);
   }
   async function aiGenerateImage(prompt){
     prompt=String(prompt||'').trim();if(!prompt||aiActiveJob())return;
     try{
-      aiImagePrompt=prompt;aiImageJob={status:'queued',percent:3,stage:'loading',detail:'Loading local Z-Image Turbo'};
+      aiImagePrompt=prompt;aiImageJob={status:'queued',percent:3,stage:'loading',model:aiImageModel,detail:'Loading image model'};
       if(aiImageUrl.startsWith('blob:'))URL.revokeObjectURL(aiImageUrl);aiImageUrl='';render();
-      const job=await json('/api/ai/image/start',{prompt});aiImageJob=job;render();void aiSchedulePoll();
+      const job=await json('/api/ai/image/start',{prompt,model:aiImageModel,ratio:aiImageRatio});aiImageJob=job;render();void aiSchedulePoll();
     }catch(e){aiImageJob={status:'failed',error:e.message||'Could not start image generation.'};toast(e.message||'Image generation failed.');if(page==='ai')render()}
   }
   async function aiCancelImage(){
@@ -950,14 +954,32 @@
         card.append(add(el('div','ai-attach'),icon('image'),fileInput));}
       card.append(aiComposer(aiMode==='vision'?'What is in this image?':'Ask anything…','AI message',input=>aiMode==='vision'?aiAnalyze(fileInput?.files?.[0],input.value):aiAsk(input.value),'Send','ai'));
     }else if(aiMode==='image'){
+      const models=status.imageModels||[],ratios=status.imageRatios||[];
+      if(models.length||ratios.length){
+        const row=el('div','ai-options');
+        if(models.length){
+          const wrap=el('label','ai-option');wrap.append(el('span','ai-option-label','Model'));
+          const sel=el('select','ai-select');sel.setAttribute('aria-label','Image model');
+          for(const m of models){const o=el('option','',m.label);o.value=m.id;sel.append(o);}
+          sel.value=aiImageModel;sel.onchange=()=>{aiImageModel=sel.value;render()};wrap.append(sel);row.append(wrap);
+        }
+        if(ratios.length){
+          const wrap=el('label','ai-option');wrap.append(el('span','ai-option-label','Size'));
+          const sel=el('select','ai-select');sel.setAttribute('aria-label','Image size');
+          for(const r of ratios){const o=el('option','',r.label);o.value=r.id;sel.append(o);}
+          sel.value=aiImageRatio;sel.onchange=()=>{aiImageRatio=sel.value;render()};wrap.append(sel);row.append(wrap);
+        }
+        card.append(row);
+      }
       card.append(aiComposer('Describe the scene, lighting and style…','Image prompt',input=>aiGenerateImage(input.value),'Generate','image'));
       if(aiImageJob&&aiImageJob.status!=='idle'){
         const job=aiImageJob,running=aiActiveJob(),done=job.status==='done';
-        const title=done?'Ready':job.status==='failed'?'Could not generate':job.status==='cancelled'?'Cancelled':job.detail||'Sketching it out…';
+        const title=done?'Ready':job.status==='failed'?'Could not generate':job.status==='cancelled'?'Cancelled':`${job.detail||'Sketching it out…'} · ${job.percent??0}%`;
         const pill=done?(job.resolution||'100%'):job.status==='failed'?'Error':String(job.percent??0)+'%';
         const jobCard=add(el('div','ai-job'),el('div','ai-job-prompt',aiImagePrompt||job.prompt||''));
         jobCard.append(el('h2','ai-job-title',title));
         const canvas=el('div','ai-canvas'+(done||!running?' still':''));canvas.append(el('span','ai-pill',pill));
+        if(running){const bar=el('div','ai-progress');const fill=el('div','ai-progress-fill');fill.style.width=Math.max(2,Math.min(100,Number(job.percent)||0))+'%';bar.append(fill);canvas.append(bar);}
         if(aiImageUrl?.startsWith('blob:')){const img=el('img','ai-reveal');img.src=aiImageUrl;img.alt='Generated image';canvas.append(img);}
         jobCard.append(canvas);
         const actions=el('div','ai-job-actions');

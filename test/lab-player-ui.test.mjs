@@ -21,7 +21,7 @@ const signed=()=>{
 class Element {
   constructor(tag,doc,content=''){
     this.tagName=tag.toUpperCase();this.doc=doc;this.parentNode=null;this.childNodes=[];this.attributes={};
-    this.dataset={};this.className='';this._text=content;this.hidden=false;this.disabled=false;
+    this.dataset={};this.className='';this.style={};this._text=content;this.hidden=false;this.disabled=false;
     this.events=new Map();this.paused=true;this.readyState=0;this.duration=60;this.currentTime=0;this.volume=1;this.playbackRate=1;this.controls=false;this.value='';
     const classes=()=>new Set(this.className.split(/\s+/).filter(Boolean));
     this.classList={
@@ -194,7 +194,7 @@ function createApp(initData='',options={}){
       assert.equal(opts.headers['x-vynox-private-session'],privateSession);
       if(parsed.pathname==='/api/private-player/library')return response({tracks:[privateFixture]});
     }
-    if(parsed.pathname==='/api/ai/status')return response({chat:true,vision:true,asr:true,tts:true,image:true,model:'glm-5.3-flash',imageModel:'Z-Image-Turbo (local)'});
+    if(parsed.pathname==='/api/ai/status')return response({chat:true,vision:true,asr:true,tts:true,image:true,model:'glm-5.3-flash',imageModel:'Z-Image-Turbo (local)',imageModels:[{id:'z-image-turbo',label:'Z-Image Turbo',description:'Fast local model'},{id:'dreamshaper-8',label:'DreamShaper 8',description:'Painterly art'}],imageRatios:[{id:'1:1',label:'1:1 Square'},{id:'16:9',label:'16:9 Wide'},{id:'4:1',label:'4:1 Banner'}]});
     if(parsed.pathname==='/api/ai/chat')return response({reply:'Namaste from fixture'});
     if(parsed.pathname==='/api/ai/image/current')return response({status:'idle'});
     if(parsed.pathname==='/api/ai/image/start')return response({status:'running',percent:18,stage:'base',detail:'Refining image 2/9',prompt:body.prompt});
@@ -212,7 +212,7 @@ function createApp(initData='',options={}){
     tick=end;await turn();
   }
   const win={Telegram:initData?{WebApp:{initData,ready(){ready=true},expand(){},openLink(url){opened.push(url)}}}:undefined,scrollTo(){},addEventListener(){},open(url){opened.push(url)}};
-   runInNewContext(script,{window:win,document:doc,location:{origin:'https://fixture.invalid'},navigator:{},URL:MockURL,URLSearchParams,Blob,AbortController,performance:{now:()=>tick},fetch,
+    runInNewContext(script,{window:win,document:doc,location:{origin:'https://fixture.invalid'},navigator:{},URL:MockURL,URLSearchParams,Blob,AbortController,performance:{now:()=>tick},fetch,
     setTimeout:(fn,ms)=>delay(timers,fn,ms),clearTimeout:id=>timers.delete(id),setInterval:(fn,ms)=>delay(intervals,fn,ms),clearInterval:id=>intervals.delete(id)},
     {filename:'web/listening-room/app.js'});
   const id=id=>doc.getElementById(id);
@@ -586,6 +586,7 @@ test('Mini App shows six one-line navigation items, an all-sections menu and AI 
   assert.equal(app.id('sectionMenu').hidden,true);
   assert.equal(app.id('headerTitle').textContent,'Settings');
   await app.navigate('ai');
+  await app.advance(50);
   assert.equal(app.requests.some(r=>r.path==='/api/ai/status'),true);
   assert.match(app.id('view').textContent,/What do you want to create today|Chat|Image|Vision|Voice|File/);
   const input=[...app.id('view').querySelectorAll('textarea'),...app.id('view').querySelectorAll('input')].find(i=>i.getAttribute('aria-label')==='AI message');
@@ -594,12 +595,22 @@ test('Mini App shows six one-line navigation items, an all-sections menu and AI 
   assert.equal(app.requests.some(r=>r.path==='/api/ai/chat'),true);
   assert.match(app.id('view').textContent,/Namaste from fixture/);
   await app.click(app.named('Image',app.id('view')));
+  const modelSelect=app.id('view').querySelector('select[aria-label="Image model"]');
+  const ratioSelect=app.id('view').querySelector('select[aria-label="Image size"]');
+  assert.ok(modelSelect,'image model selector');assert.ok(ratioSelect,'image size selector');
+  assert.equal(modelSelect.value,'z-image-turbo');assert.equal(ratioSelect.value,'1:1');
+  modelSelect.value='dreamshaper-8';modelSelect.onchange();await turn();
+  const freshRatio=app.id('view').querySelector('select[aria-label="Image size"]');
+  freshRatio.value='4:1';freshRatio.onchange();await turn();
   const prompt=[...app.id('view').querySelectorAll('textarea'),...app.id('view').querySelectorAll('input')].find(i=>i.getAttribute('aria-label')==='Image prompt');
   assert.ok(prompt,'Image prompt input');prompt.value='a neon cat';
   await app.click(app.named('Generate',app.id('view')));
-  assert.equal(app.requests.some(r=>r.path==='/api/ai/image/start'),true);
+  await app.advance(10);
+  const start=app.requests.find(r=>r.path==='/api/ai/image/start');
+  assert.equal(start.body.model,'dreamshaper-8');assert.equal(start.body.ratio,'4:1');
   assert.ok(app.id('view').querySelector('.ai-canvas'),'dotted animation canvas');
   assert.ok(app.id('view').querySelector('.ai-pill'),'status pill');
+  assert.ok(app.id('view').querySelector('.ai-progress-fill'),'progress bar');
   assert.match(app.id('view').textContent,/64%|Refining image/);
   await app.click(app.named('Cancel',app.id('view')));
   assert.equal(app.requests.some(r=>r.path==='/api/ai/image/cancel'),true);

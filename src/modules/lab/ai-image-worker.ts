@@ -3,12 +3,15 @@ import { randomInt, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { LabError } from './jobs.js';
 
+export type ImageModelOption = { id: string; label: string; description: string };
 export type ImageJob = {
   id: string;
   prompt: string;
+  model: string;
+  modelLabel: string;
   status: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
   stage: string;
   percent: number;
@@ -17,6 +20,25 @@ export type ImageJob = {
   seconds?: number;
   error?: string;
 };
+
+export const imageModels: ReadonlyArray<ImageModelOption & { repo: string; zimage?: boolean; size: number; steps: number }> = [
+  { id: 'z-image-turbo', label: 'Z-Image Turbo', description: 'Fast 9-step local model · 768px', repo: 'tongyi-mai/z-image-turbo', zimage: true, size: 768, steps: 9 },
+  { id: 'realistic-v6', label: 'Realistic Vision V6', description: 'Photoreal portraits and scenes', repo: 'SG161222/Realistic_Vision_V6.0_B1_noVAE', size: 512, steps: 28 },
+  { id: 'dreamshaper-8', label: 'DreamShaper 8', description: 'Painterly and stylized art', repo: 'Lykon/dreamshaper-8', size: 512, steps: 28 },
+  { id: 'anything-v5', label: 'Anything V5', description: 'Anime and illustration', repo: 'stablediffusionapi/anything-v5', size: 512, steps: 28 },
+];
+export type ImageRatioOption = { id: string; label: string; long: number; short: number };
+export const imageRatios: ReadonlyArray<ImageRatioOption> = [
+  { id: '1:1', label: '1:1 Square', long: 768, short: 768 },
+  { id: '16:9', label: '16:9 Wide', long: 1024, short: 576 },
+  { id: '9:16', label: '9:16 Story', long: 1024, short: 576 },
+  { id: '4:3', label: '4:3 Classic', long: 896, short: 672 },
+  { id: '3:4', label: '3:4 Portrait', long: 896, short: 672 },
+  { id: '3:2', label: '3:2 Photo', long: 960, short: 640 },
+  { id: '2:3', label: '2:3 Portrait', long: 960, short: 640 },
+  { id: '4:1', label: '4:1 Banner', long: 1024, short: 256 },
+  { id: '21:9', label: '21:9 Cinema', long: 1024, short: 448 },
+];
 type ChildLike = {
   kill: (signal?: NodeJS.Signals | number) => boolean;
   stdout?: NodeJS.ReadableStream | null;
@@ -25,9 +47,11 @@ type ChildLike = {
 };
 type SpawnFn = (cmd: string, args: string[], opts: { env: NodeJS.ProcessEnv; cwd: string; stdio: ['ignore', 'pipe', 'pipe'] }) => ChildLike;
 
-const defaultPython = '/home/ubuntu/Venom-Userbot/.venomx-vcai/image-venv/bin/python';
-const defaultScript = '/home/ubuntu/Venom-Userbot/image_worker.py';
-const defaultModelDir = '/home/ubuntu/Venom-Userbot/.venomx-vcai/zimage';
+const repoRoot = resolve(dirname(import.meta.dirname), '../..');
+const defaultPython = join(repoRoot, 'models', 'cpython', 'bin', 'python3.14');
+const defaultScript = join(repoRoot, 'scripts', 'image_worker.py');
+const defaultModelDir = join(repoRoot, 'models', 'zimage');
+const defaultHfHome = join(repoRoot, 'models', 'hf');
 const activeStates = new Set(['queued', 'running']);
 
 export class LocalImageWorker {
@@ -35,6 +59,7 @@ export class LocalImageWorker {
   readonly script: string;
   readonly modelDir: string;
   readonly workDir: string;
+  private readonly env: Record<string, string | undefined>;
   private readonly spawnFn: SpawnFn;
   private child: ChildLike | null = null;
   private job: ImageJob | null = null;
@@ -49,12 +74,19 @@ export class LocalImageWorker {
     this.script = (env.VM_AI_IMAGE_SCRIPT ?? '').trim() || defaultScript;
     this.modelDir = (env.VM_AI_IMAGE_MODEL_DIR ?? '').trim() || defaultModelDir;
     this.workDir = options.workDir ?? ((env.VM_AI_IMAGE_WORK_DIR ?? '').trim() || join(tmpdir(), 'vynox-ai-image'));
+    this.env = env;
     this.spawnFn = options.spawnFn ?? ((cmd, args, opts) => spawn(cmd, args, opts) as unknown as ChildLike);
   }
   get available() {
     return existsSync(this.python) && existsSync(this.script) && existsSync(join(this.modelDir, 'model_index.json'));
   }
   get modelName() { return 'Z-Image-Turbo'; }
+  availableModels(): ImageModelOption[] {
+    const hfHub = join((this.env.HF_HOME ?? '').trim() || defaultHfHome, 'hub');
+    return imageModels.filter(model => model.zimage
+      ? existsSync(join(this.modelDir, 'model_index.json'))
+      : existsSync(join(hfHub, 'models--' + model.repo.replace('/', '--'), 'snapshots'))).map(({ id, label, description }) => ({ id, label, description }));
+  }
   private async prune() {
     try {
       const files = await readdir(this.workDir);
@@ -71,13 +103,17 @@ export class LocalImageWorker {
   }
   private readEvents() {
     if (!this.job || !activeStates.has(this.job.status)) return;
-    let lines: string[] = [];
-    try { lines = readFileSync(this.events, 'utf8').split('\n'); } catch { return; }
-    for (const line of lines.slice(this.seen)) {
-      this.seen++;
+    let text = '';
+    try { text = readFileSync(this.events, 'utf8'); } catch { return; }
+    const end = text.lastIndexOf('\n');
+    if (end < this.seen) return;
+    const chunk = text.slice(this.seen, end + 1);
+    this.seen = end + 1;
+    for (const line of chunk.split('\n')) {
       if (!line.trim()) continue;
       let info: Record<string, unknown>;
       try { info = JSON.parse(line); } catch { continue; }
+      if (this.job.status === 'queued') this.job.status = 'running';
       if (typeof info.stage === 'string') this.job.stage = info.stage;
       if (typeof info.percent === 'number') this.job.percent = Math.max(0, Math.min(100, Math.round(info.percent)));
       if (typeof info.detail === 'string') this.job.detail = info.detail.slice(0, 240);
@@ -117,9 +153,15 @@ export class LocalImageWorker {
     });
     child.on('close', (code: number | null) => this.finish(code));
   }
-  async start(prompt: string) {
+  async start(prompt: string, modelId?: string, ratio?: string) {
     if (!this.available) throw new LabError('Local image model is not installed.');
     if (this.job && activeStates.has(this.job.status)) throw new LabError('An image is already generating. Cancel it first.');
+    const selected = imageModels.find(m => m.id === (modelId || imageModels[0]?.id));
+    if (!selected) throw new LabError('Unknown image model.');
+    const models = this.availableModels().map(m => m.id);
+    if (!models.includes(selected.id)) throw new LabError('Selected image model is not installed.');
+    const chosenRatio = imageRatios.find(r => r.id === (ratio || '1:1'));
+    if (!chosenRatio) throw new LabError('Unknown image ratio.');
     await this.prune();
     await mkdir(this.workDir, { recursive: true });
     const id = randomBytes(12).toString('hex');
@@ -127,17 +169,22 @@ export class LocalImageWorker {
     this.events = this.output + '.events';
     this.seen = 0;
     this.stderr = '';
-    this.job = { id, prompt, status: 'queued', stage: 'loading', percent: 3, detail: 'Loading local Z-Image Turbo' };
-    const child = this.spawnFn(this.python, [
+    this.job = { id, prompt, model: selected.id, modelLabel: selected.label, status: 'queued', stage: 'loading', percent: 3, detail: 'Loading ' + selected.label };
+    const args = [
       this.script, '--prompt', prompt, '--output', this.output, '--events', this.events,
-      '--model', 'tongyi-mai/z-image-turbo', '--size', '768', '--seed', String(randomInt(1, 2_147_483_647)),
-    ], {
+      '--model', selected.repo, '--ratio', chosenRatio.id, '--size', String(selected.size),
+      '--steps', String(selected.steps), '--seed', String(randomInt(1, 2_147_483_647)),
+    ];
+    if (!selected.zimage) args.push('--no-hires');
+    const child = this.spawnFn(this.python, args, {
       env: {
         ...process.env,
-        ZIMAGE_MODEL_DIR: this.modelDir,
+        ...(selected.zimage ? { ZIMAGE_MODEL_DIR: this.modelDir } : {}),
         IMAGE_THREADS: process.env.IMAGE_THREADS || '16',
         HF_HUB_DISABLE_PROGRESS_BARS: '1',
-        HF_HOME: join(this.modelDir, '..', '.imgcache'),
+        HF_HOME: (this.env.HF_HOME ?? '').trim() || defaultHfHome,
+        PYTHONHOME: (this.env.PYTHONHOME ?? '').trim() || join(repoRoot, 'models', 'cpython'),
+        PYTHONPATH: (this.env.PYTHONPATH ?? '').trim() || join(repoRoot, 'models', 'image-venv', 'lib', 'python3.14', 'site-packages'),
       },
       cwd: this.workDir,
       stdio: ['ignore', 'pipe', 'pipe'],

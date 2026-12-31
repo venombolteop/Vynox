@@ -135,7 +135,7 @@ test('Local Z-Image worker reports progress, serves preview and supports cancell
   assert.equal(ai.status.image, true);
   assert.match(ai.status.imageModel, /Z-Image-Turbo \(local\)/);
   const start = JSON.parse((await ai.image(10, 'start', { prompt: 'a red cube' })).body.toString());
-  assert.equal(start.status, 'queued');
+  assert.equal(start.status, 'running');
   await new Promise(r => setTimeout(r, 30));
   const status = JSON.parse((await ai.image(10, 'status', {})).body.toString());
   assert.equal(status.status, 'done');
@@ -146,5 +146,64 @@ test('Local Z-Image worker reports progress, serves preview and supports cancell
   assert.equal(preview.body.toString(), 'PNG_PREVIEW_BYTES');
   const cancel = JSON.parse((await ai.image(10, 'cancel', {})).body.toString());
   assert.equal(cancel.status, 'idle');
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('Local image worker streams incremental progress and supports model and aspect-ratio selection', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vynox-img-options-'));
+  const script = join(dir, 'image_worker.py');
+  const modelDir = join(dir, 'zimage');
+  const hfHome = join(dir, 'hf');
+  mkdirSync(modelDir, { recursive: true });
+  mkdirSync(join(hfHome, 'hub', 'models--Lykon--dreamshaper-8', 'snapshots'), { recursive: true });
+  writeFileSync(script, '# local worker\n');
+  writeFileSync(join(modelDir, 'model_index.json'), '{}');
+  const calls = [];
+  const child = new EventEmitter();
+  child.stdout = null; child.stderr = null;
+  child.kill = () => { child.emit('close', null); return true; };
+  let appendEvent;
+  const worker = new LocalImageWorker({
+    VM_AI_IMAGE_PYTHON: process.execPath,
+    VM_AI_IMAGE_SCRIPT: script,
+    VM_AI_IMAGE_MODEL_DIR: modelDir,
+    VM_AI_IMAGE_WORK_DIR: dir,
+    HF_HOME: hfHome,
+  }, {
+    workDir: dir,
+    spawnFn: (_cmd, args) => {
+      calls.push(args);
+      const events = args[args.indexOf('--events') + 1];
+      const output = args[args.indexOf('--output') + 1];
+      appendEvent = data => writeFileSync(events, JSON.stringify(data) + '\n', { flag: 'a' });
+      appendEvent({ stage: 'loading', percent: 3, detail: 'Loading' });
+      writeFileSync(events, '\n', { flag: 'a' });
+      child.finish = () => { writeFileSync(output, Buffer.from('PNG_PREVIEW_BYTES')); child.emit('close', 0); };
+      return child;
+    },
+  });
+  const ai = new AiAssistant({}, { localImage: worker });
+  assert.deepEqual(ai.status.imageModels.map(m => m.id), ['z-image-turbo', 'dreamshaper-8']);
+  assert.ok(ai.status.imageRatios.some(r => r.id === '4:1'));
+  await assert.rejects(() => ai.image(10, 'start', { prompt: 'x', model: 'unknown' }), /Unknown image model/);
+  await assert.rejects(() => ai.image(10, 'start', { prompt: 'x', ratio: '9:9' }), /Unknown image ratio/);
+  await assert.rejects(() => ai.image(10, 'start', { prompt: 'x', model: 'realistic-v6' }), /not installed/);
+  const start = JSON.parse((await ai.image(10, 'start', { prompt: 'a red cube', model: 'dreamshaper-8', ratio: '16:9' })).body.toString());
+  assert.equal(start.model, 'dreamshaper-8');
+  assert.equal(start.modelLabel, 'DreamShaper 8');
+  assert.equal(calls[0][calls[0].indexOf('--model') + 1], 'Lykon/dreamshaper-8');
+  assert.equal(calls[0][calls[0].indexOf('--ratio') + 1], '16:9');
+  assert.equal(calls[0][calls[0].indexOf('--steps') + 1], '28');
+  appendEvent({ stage: 'base', percent: 42, detail: 'Refining image 4/9' });
+  let status = JSON.parse((await ai.image(10, 'status', {})).body.toString());
+  assert.equal(status.status, 'running');
+  assert.equal(status.percent, 42);
+  appendEvent({ stage: 'base', percent: 78, detail: 'Refining image 7/9' });
+  status = JSON.parse((await ai.image(10, 'status', {})).body.toString());
+  assert.equal(status.percent, 78);
+  child.finish();
+  status = JSON.parse((await ai.image(10, 'status', {})).body.toString());
+  assert.equal(status.status, 'done');
+  assert.equal(status.percent, 100);
   await rm(dir, { recursive: true, force: true });
 });

@@ -1,11 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import { LabError } from './jobs.js';
-import { LocalImageWorker } from './ai-image-worker.js';
+import { LocalImageWorker, imageRatios } from './ai-image-worker.js';
 
 type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string | unknown[] };
 export type AiStatus = {
   chat: boolean; vision: boolean; asr: boolean; tts: boolean;
   image: boolean; imageModel: string; model: string;
+  imageModels: { id: string; label: string; description: string }[];
+  imageRatios: { id: string; label: string }[];
 };
 
 const minute = 60_000;
@@ -79,6 +81,8 @@ export class AiAssistant {
       chat: !!this.chatUrl, vision: !!this.chatUrl, asr: !!this.asrUrl, tts: !!this.ttsUrl,
       image: !!(this.imageUrl && this.imageToken) || !!this.localImage?.available,
       imageModel: this.imageModel, model: this.model,
+      imageModels: this.localImage?.availableModels() ?? [],
+      imageRatios: imageRatios.map(({ id, label }) => ({ id, label })),
     };
   }
   private permit(user: number) {
@@ -200,7 +204,9 @@ export class AiAssistant {
         if (action === 'start') {
           const prompt = cleanText(data.prompt, maxImagePrompt);
           if (!prompt) throw new LabError('Enter an image description.');
-          return { status: 200, type: 'application/json', body: Buffer.from(JSON.stringify(await worker.start(prompt))) };
+          const model = cleanText(data.model, 40);
+          const ratio = cleanText(data.ratio, 12);
+          return { status: 200, type: 'application/json', body: Buffer.from(JSON.stringify(await worker.start(prompt, model, ratio))) };
         }
         if (action === 'preview' || action === 'download') {
           const image = worker.preview();
