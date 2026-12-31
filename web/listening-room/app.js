@@ -719,7 +719,7 @@
        if(r.section==='moviebox'&&r.moviebox?.format==='DASH'){
         const dash=await ensureDash();
         if(roomVideo.dataset.dash){try{roomVideo.dataset.dash.reset()}catch{}delete roomVideo.dataset.dash}
-        const dashPlayer=dash.MediaPlayer().create();dashPlayer.on('error',(e)=>console.error('DASH ERROR',e));dashPlayer.initialize(roomVideo,src,false);roomVideo.dataset.dash=dashPlayer;
+        const dashPlayer=dash.MediaPlayer().create();dashPlayer.on('error',(e)=>toast('DASH: '+JSON.stringify(e?.error&&(e.error.message||e.error.code||e.error))));dashPlayer.initialize(roomVideo,src,false);roomVideo.dataset.dash=dashPlayer;
        }else{media.src=src}
        media.dataset.version=version;media.dataset.external='1';roomLoaded=version;media.volume=player.volume;
        await new Promise(resolve=>{if(media.readyState>=1)resolve();else{media.addEventListener('loadedmetadata',resolve,{once:true});media.addEventListener('error',resolve,{once:true});setTimeout(resolve,6000)}});
