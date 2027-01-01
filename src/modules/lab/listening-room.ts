@@ -9,7 +9,7 @@ import { readBotCommand } from '../../bot/command-input.js';
 import { commandContext } from '../../config/scope.js';
 import { bounded } from '../../bot/time.js';
 import { isVerifiedGroupMember } from '../music/access.js';
-import { logFailure } from '../../log.js';
+import { log, logFailure } from '../../log.js';
 import { LabError, ffmpegBase, localMediaInput, runTool, type LabJobs } from './jobs.js';
 import { materialize, ownUpload } from './source.js';
 import type { LabDeps } from './install.js';
@@ -347,8 +347,13 @@ export function makeRoomServer(options:ServerOptions) {
     const time=now();
     if(!throttle(auth.user)){res.setHeader('Retry-After','60');json(res,429,{error:'Slow down'});return;}
     if(moviebox.configured&&path.startsWith('/api/moviebox/')){
-      const fail=(error:unknown)=>json(res,error instanceof MovieBoxVipRequired?403:error instanceof MovieBoxError?400:502,{error:error instanceof Error?error.message:'MovieBox unavailable.'});
+      const fail=(error:unknown)=>{
+        const status=error instanceof MovieBoxVipRequired?403:error instanceof MovieBoxError?400:502;
+        log('warn','moviebox-api',`${req.method} ${path.split('?')[0]} failed status=${status}`,undefined,error);
+        json(res,status,{error:error instanceof Error?error.message:'MovieBox unavailable.'});
+      };
       try{
+        log('debug','moviebox-api',`${req.method} ${path.split('?')[0]} public=${path.startsWith('/api/moviebox/p/')}`);
         if(req.method==='GET'&&path==='/api/moviebox/home'){json(res,200,await moviebox.home(auth.user));return;}
         if(req.method==='GET'&&path==='/api/moviebox/tabs'){json(res,200,{tabs:await moviebox.tabs(auth.user)});return;}
         if(req.method==='GET'&&path==='/api/moviebox/trending'){json(res,200,await moviebox.trending(auth.user,url.searchParams.get('tabId'),url.searchParams.get('page')));return;}
@@ -356,14 +361,22 @@ export function makeRoomServer(options:ServerOptions) {
         if(req.method==='GET'&&path==='/api/moviebox/recs'){json(res,200,{items:await moviebox.recommendations(auth.user,url.searchParams.get('subjectId'),url.searchParams.get('page'))});return;}
         if(req.method==='POST'&&(path==='/api/moviebox/search'||path==='/api/moviebox/browse'||path==='/api/moviebox/play')){
           const payload=await body(req).catch(()=>undefined);
-          if(!payload){json(res,400,{error:'Invalid JSON'});return;}
+          if(!payload){log('warn','moviebox-api',`${path} invalid json`);json(res,400,{error:'Invalid JSON'});return;}
           if(path==='/api/moviebox/search'){json(res,200,await moviebox.search(auth.user,payload.keyword,payload.subjectType,payload.page));return;}
           if(path==='/api/moviebox/browse'){json(res,200,await moviebox.browse(auth.user,payload.channelId,payload.page,payload));return;}
-          json(res,200,await moviebox.play(auth.user,payload));return;
+          const played=await moviebox.play(auth.user,payload);
+          log('info','moviebox-api',`play ok format=${played.format} duration=${played.duration ?? ''} dash=${played.dash}`);
+          json(res,200,played);return;
         }
         if((req.method==='GET'||req.method==='HEAD')&&path==='/api/moviebox/stream'){await moviebox.stream(req,res,auth.user,url.searchParams.get('t'));return;}
         if((req.method==='GET'||req.method==='HEAD')&&path==='/api/moviebox/manifest'){await moviebox.manifest(req,res,auth.user,url.searchParams.get('t'));return;}
-        if((req.method==='GET'||req.method==='HEAD')&&path==='/api/moviebox/segment'){await moviebox.segment(req,res,auth.user,url.searchParams.get('t'),url.searchParams.get('f'));return;}
+        if((req.method==='GET'||req.method==='HEAD')&&path==='/api/moviebox/segment'){await moviebox.segment(req,res,auth.user,url.searchParams.get('t'),url.searchParams.get('f'),url.searchParams.get('p')==='1');return;}
+        if((req.method==='GET'||req.method==='HEAD')&&(path.startsWith('/api/moviebox/s/')||path.startsWith('/api/moviebox/p/'))){
+          const publicSegment=path.startsWith('/api/moviebox/p/');
+          const parts=path.slice((publicSegment?'/api/moviebox/p/':'/api/moviebox/s/').length).split('/');
+          await moviebox.segment(req,res,auth.user,parts.shift(),parts.join('/'),publicSegment);return;
+        }
+        log('warn','moviebox-api',`${req.method} ${path.split('?')[0]} not found`);
         json(res,404,{error:'Not found'});return;
       }catch(error){fail(error);return;}
     }
@@ -520,6 +533,7 @@ export function makeRoomServer(options:ServerOptions) {
       const version=url.searchParams.get('track');if(version&&version!==room.current.id){json(res,409,{error:'Track changed.'});return;}
       const current=room.current;
       if(current.section==='moviebox'&&moviebox.configured&&current.moviebox){
+        log('debug','moviebox-api',`room media format=${current.moviebox.format} title=${current.title.slice(0,80)}`);
         if(current.moviebox.format==='DASH')await moviebox.manifest(req,res,auth.user,current.moviebox.streamToken,true);
         else await moviebox.stream(req,res,auth.user,current.moviebox.streamToken,true);
         return;
@@ -583,7 +597,7 @@ export function makeRoomServer(options:ServerOptions) {
             for(const row of list){const input=await resolve(row);if(!input)throw new LabError('Item unavailable in your library or search.');inputs.push(input);}
             if(inputs.length){rooms.enqueue(room,auth.user,inputs);accepted=true;}
           }
-        }catch(e){json(res,400,{error:e instanceof LabError||e instanceof MovieBoxError?e.message:'Could not queue tracks.'});return;}
+        }catch(e){log('warn','room-http',`queue failed path=${path}`,undefined,e);json(res,400,{error:e instanceof LabError||e instanceof MovieBoxError?e.message:'Could not queue tracks.'});return;}
       }
       if(!accepted){json(res,403,{error:'Action not allowed or rate limited.'});return;}
       json(res,200,rooms.snapshot(room,auth.user));return;
@@ -592,10 +606,10 @@ export function makeRoomServer(options:ServerOptions) {
   };
   const server=createServer((req,res)=>{
     const path=new URL(req.url??'/',origin).pathname;
-    const stream=path==='/api/player/media'||path==='/api/private-player/media'||path==='/api/media'||path.startsWith('/api/stream/t/');
+    const stream=path==='/api/player/media'||path==='/api/private-player/media'||path==='/api/media'||path.startsWith('/api/stream/t/')||path.startsWith('/api/moviebox/stream')||path.startsWith('/api/moviebox/s/')||path.startsWith('/api/moviebox/p/')||path==='/api/moviebox/segment'||path==='/api/moviebox/manifest';
     if(stream?streaming>=128:concurrent>=48){json(res,503,{error:'Busy'});return;}
     if(stream)streaming++;else concurrent++;
-    void request(req,res).catch(()=>{if(!res.headersSent)json(res,500,{error:'Room unavailable'});else res.destroy();}).finally(()=>{if(stream)streaming--;else concurrent--});
+    void request(req,res).catch(error=>{log('error','room-http',`${req.method} ${path} failed`,undefined,error);if(!res.headersSent)json(res,500,{error:'Room unavailable'});else res.destroy();}).finally(()=>{if(stream)streaming--;else concurrent--});
   });
   server.headersTimeout=10000;server.requestTimeout=125000;server.keepAliveTimeout=5000;
   server.maxHeadersCount=32;server.setTimeout(125000,socket=>socket.destroy());

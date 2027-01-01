@@ -36,6 +36,17 @@
   const mb={tab:'home',home:null,detail:null,query:'',type:0,page:1,genre:'',sort:'',serial:0,banner:0,se:0,ep:1,available:true,loading:false};
   let dashReady=null;
   function toast(text){const n=$('toast');n.textContent=text;n.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>n.hidden=true,3600)}
+  const clientLogs=[];
+  function logClient(level,scope,msg,error){
+   try{
+    const clean=String(msg).replace(/([?&](?:t|token|sig)=)[^&\s]+/gi,'$1[redacted]').replace(/https?:\/\/\S+/gi,'[url]').slice(0,600);
+    const entry={ts:new Date().toISOString(),level,scope,msg:clean};
+    if(error!==undefined)entry.error=String(error?.stack||error?.message||error).slice(0,800).replace(/https?:\/\/\S+/gi,'[url]');
+    clientLogs.push(entry);if(clientLogs.length>200)clientLogs.shift();
+    window.__vynoxLogs=clientLogs;
+    (console[level]||console.log)('[vynox:'+scope+']',clean,error===undefined?'':error);
+   }catch{}
+  }
   function haptic(style='light'){try{webapp?.HapticFeedback?.impactOccurred?.(style)}catch{}}
   function mediaStatus(text,busy=false){const pill=$('connection');if(!pill)return;const label=pill.querySelectorAll('span')[1];if(label)label.textContent=text||'Connected';pill.classList.toggle('busy',!!busy)}
   function delayBuffer(text){clearTimeout(bufferTimer);bufferTimer=setTimeout(()=>{bufferTimer=null;if(audio&&!audio.paused&&audio.readyState<3)mediaStatus(text,true)},400)}
@@ -61,7 +72,8 @@
      }catch{}
     }
     if(path.startsWith('/api/player/')&&(res.status===401||res.status===409)){gate('Access denied — open in Telegram',error.error||'Your session expired.',true);session='';}
-    const e=new Error(error.error||'Action failed');e.status=res.status;e.data=error;throw e;}
+     logClient('warn','api',`${path.split('?')[0]} status=${res.status} ${error.error||''}`);
+     const e=new Error(error.error||'Action failed');e.status=res.status;e.data=error;throw e;}
    return res;
   }
   async function keepAlive(){if(!session)return;try{const data=await json('/api/player/bootstrap');session=data.session;apply(data);if(page==='adult')void refreshAdultAccess()}catch{}}
@@ -716,14 +728,18 @@
      if(r.external){
       if(roomBlob)URL.revokeObjectURL(roomBlob);roomBlob=null;
        const src=roomPath('/api/media','&track='+encodeURIComponent(version));
-       if(r.section==='moviebox'&&r.moviebox?.format==='DASH'){
-        const dash=await ensureDash();
-        if(roomVideo.dataset.dash){try{roomVideo.dataset.dash.reset()}catch{}delete roomVideo.dataset.dash}
-        const dashPlayer=dash.MediaPlayer().create();dashPlayer.on('error',(e)=>toast('DASH: '+JSON.stringify(e?.error&&(e.error.message||e.error.code||e.error))));dashPlayer.initialize(roomVideo,src,false);roomVideo.dataset.dash=dashPlayer;
+        if(r.section==='moviebox'&&r.moviebox?.format==='DASH'){
+         logClient('info','moviebox-room',`dash init section=${r.section} format=${r.moviebox?.format}`);
+         const dash=await ensureDash();
+         if(roomVideo.dataset.dash){try{roomVideo.dataset.dash.reset()}catch{}delete roomVideo.dataset.dash}
+          const dashPlayer=dash.MediaPlayer().create();const events=dash.MediaPlayer.events||{};
+          dashPlayer.on(events.ERROR||'error',(e)=>{logClient('error','moviebox-room','dash error',e?.error||e);toast('MovieBox stream failed: '+(e?.error?.message||'try another title'))});
+         dashPlayer.on(events.STREAM_INITIALIZED||'streamInitialized',()=>{if(token===roomToken&&roomEnabled&&roomState?.playing){const s=roomState,pos=Math.min(s.duration,s.position+(s.playing?(performance.now()-roomSample)/1000:0));if(Number.isFinite(roomVideo.duration)&&roomVideo.duration>0&&Math.abs(roomVideo.currentTime-pos)>.65)roomVideo.currentTime=pos;void roomVideo.play().catch(()=>{})}});
+         dashPlayer.initialize(roomVideo,src,false);roomVideo.dataset.dash=dashPlayer;
        }else{media.src=src}
        media.dataset.version=version;media.dataset.external='1';roomLoaded=version;media.volume=player.volume;
        await new Promise(resolve=>{if(media.readyState>=1)resolve();else{media.addEventListener('loadedmetadata',resolve,{once:true});media.addEventListener('error',resolve,{once:true});setTimeout(resolve,6000)}});
-      if(media.error){roomLoaded=null;if(r.section==='adult'){roomAdultNeeded=true;toast('Confirm 18+ access to watch this room video')}else toast('This room stream is unavailable');updateRoom();return}
+       if(media.error){logClient('error','moviebox-room',`media error code=${media.error.code||''} message=${media.error.message||''}`);roomLoaded=null;if(r.section==='adult'){roomAdultNeeded=true;toast('Confirm 18+ access to watch this room video')}else toast('This room stream is unavailable');updateRoom();return}
      }else{
       if(roomBlob)URL.revokeObjectURL(roomBlob);
       const response=await api(roomPath('/api/media','&track='+encodeURIComponent(version)));const blob=await response.blob();
@@ -731,7 +747,7 @@
       roomBlob=URL.createObjectURL(blob);media.src=roomBlob;media.dataset.version=version;delete media.dataset.external;roomLoaded=version;media.volume=player.volume;
       await new Promise(resolve=>{if(media.readyState>=1)resolve();else{media.addEventListener('loadedmetadata',resolve,{once:true});media.addEventListener('error',resolve,{once:true});setTimeout(resolve,4000)}});
      }
-    }catch(e){if(token===roomToken)toast(e.message);return}finally{roomLoading=false;updateRoom()}
+     }catch(e){logClient('error','moviebox-room','sync failed',e);if(token===roomToken)toast(e.message);return}finally{roomLoading=false;updateRoom()}
    }
    if(token!==roomToken||!roomState||roomLoaded!==roomState.track||roomAdultNeeded)return;
    const s=roomState,position=Math.min(s.duration,s.position+(s.playing?(performance.now()-roomSample)/1000:0));
@@ -1082,7 +1098,7 @@
     view.append(hero,tabs,card);
   }
   const mbCover=url=>url&&/^https:\/\//.test(url)?'/api/moviebox/cover?u='+encodeURIComponent(url):null;
-  function ensureDash(){if(dashReady)return dashReady;dashReady=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='/dash.min.js';s.onload=()=>resolve(window.dashjs);s.onerror=()=>reject(new Error('Adaptive player unavailable'));document.head.append(s)});return dashReady}
+  function ensureDash(){if(dashReady)return dashReady;dashReady=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='/dash.min.js';s.onload=()=>{logClient('info','moviebox','dash.js loaded',window.dashjs?'':'empty');resolve(window.dashjs)};s.onerror=()=>{logClient('error','moviebox','dash.js load failed');reject(new Error('Adaptive player unavailable'))};document.head.append(s)});return dashReady}
   function mbImg(url,alt,cls=''){const wrap=el('div','mb-img '+cls);if(url){const img=document.createElement('img');img.src=mbCover(url)||'';img.alt=alt||'';img.loading='lazy';img.onerror=()=>img.remove();wrap.append(img)}else wrap.append(el('span','mb-img-fallback',(alt||'M').slice(0,1).toUpperCase()));return wrap}
   function mbCard(card,wide=false){
     const b=el('button',wide?'mb-banner':'mb-card');
@@ -1099,8 +1115,9 @@
     return add(el('section','mb-section'),line(title,action||null),rail);
   }
   function mbGrid(items){const g=el('div','mb-grid');for(const c of items)g.append(mbCard(c));return g}
-  function mbStopVideo(){const v=$('moviePlayer');if(v){v.pause();v.removeAttribute('src');if(window.dashjs&&v.dataset.dash){try{v.dataset.dash.reset()}catch{}delete v.dataset.dash}v.load()}}
+  function mbStopVideo(){const v=$('moviePlayer');logClient('debug','moviebox','video stopped');if(v){v.pause();v.removeAttribute('src');if(window.dashjs&&v.dataset.dash){try{v.dataset.dash.reset()}catch{}delete v.dataset.dash}v.load()}}
   async function mbLoad(tab,extra={}){
+    logClient('info','moviebox',`load tab=${tab} page=${extra.page||mb.page}`);
     const serial=++mb.serial;mb.loading=true;mb.tab=tab;if(extra.page)mb.page=extra.page;render();
     try{
       let data;
@@ -1112,42 +1129,56 @@
       if(tab==='home')mb.home=data;
       else{mb.results=data.items||[];mb.hasMore=!!data.hasMore;mb.counts=data.counts||null}
       mb.detail=null;
-    }catch(e){if(serial===mb.serial&&page==='moviebox'){mb.error=e.message;if(e.status===404)mb.available=false;toast(e.message)}}
+    }catch(e){logClient('error','moviebox',`load failed tab=${tab} status=${e.status||''}`,e);if(serial===mb.serial&&page==='moviebox'){mb.error=e.message;if(e.status===404)mb.available=false;toast(e.message)}}
     finally{if(serial===mb.serial){mb.loading=false;render()}}
   }
   mb.channelFor=tab=>({movies:1,series:2,anime:1006,short:7})[tab]||1;
   async function mbDetail(path){
     if(!path)return;
+    logClient('info','moviebox',`detail path=${path}`);
     const serial=++mb.serial;mb.loading=true;mb.detail=null;render();
     try{
       const data=await json('/api/moviebox/detail?detailPath='+encodeURIComponent(path));
       if(serial!==mb.serial||page!=='moviebox')return;
       mb.detail=data;mb.se=data.seasons.find(s=>s.maxEp>0)?.se||0;mb.ep=1;
-    }catch(e){if(serial===mb.serial)toast(e.message)}
+      logClient('debug','moviebox',`detail ok seasons=${data.seasons?.length||0} resolutions=${data.resolutions?.join(',')||''}`);
+    }catch(e){logClient('error','moviebox',`detail failed path=${path} status=${e.status||''}`,e);if(serial===mb.serial)toast(e.message)}
     finally{if(serial===mb.serial){mb.loading=false;render()}}
   }
   async function mbPlay(meta){
+    logClient('info','moviebox',`play requested detailPath=${meta?.detailPath||''} subjectId=${meta?.subjectId||''} se=${meta?.se||0} ep=${meta?.ep||1}`);
     try{
       mediaStatus('Loading stream…',true);const data=await json('/api/moviebox/play',meta);
+      logClient('info','moviebox',`play response format=${data.format||''} duration=${data.duration??''} dash=${!!data.dash}`);
       if(page!=='moviebox')return;
       mbStopVideo();const v=$('moviePlayer');v.dataset.title=data.card.title;
       const body=el('div','stack mb-player-wrap');
       const host=el('div','mb-video-host');host.append(v);
       const title=add(el('div','mb-player-head'),el('strong','',data.card.title),el('span','pill',(data.resolution?data.resolution+'p':'HD')+(data.dash?' · DASH':' · MP4')));
       const actions=add(el('div','button-row'),
-        click('Play in room',()=>mbRoom(meta,false),'primary','rooms'),
+        click('Play video',()=>{const player=$('moviePlayer');if(player)void player.play().catch(e=>{logClient('warn','moviebox','manual play failed',e);toast('Tap the video to play')})},'primary','play'),
+        click('Watch in room',()=>mbRoom(meta,false),'secondary','rooms'),
         click('Add to room queue',()=>mbRoom(meta,true),'secondary','queue'));
       body.append(title,host,actions);
       modal('MovieBox · '+data.card.title,body,mbStopVideo);
       if(data.dash){
-        try{await ensureDash();const player=window.dashjs.MediaPlayer().create();player.updateSettings({streaming:{lowLatencyEnabled:false}});player.initialize(v,data.stream,false);v.dataset.dash=player;}
-        catch(e){toast('Adaptive stream failed to load');}
-      }else{v.src=data.stream;v.load();void v.play().catch(()=>{});}
-      clearBuffer();
-    }catch(e){clearBuffer();toast(e.message)}
-  }
-  async function mbRoom(meta,queue){
-    if(!roomToken||!roomState?.host)return toast('Create a room first to watch together.');
+        try{
+          await ensureDash();const dash=window.dashjs;const player=dash.MediaPlayer().create();
+          player.updateSettings({streaming:{lowLatencyEnabled:false}});
+          const events=dash.MediaPlayer.events||{};
+           player.on(events.ERROR||'error',e=>{logClient('error','moviebox','dash stream error',e?.error||e);clearBuffer();toast('MovieBox stream failed: '+(e?.error?.message||'try another title'))});
+           player.on(events.PLAYBACK_ERROR||'playbackError',e=>{logClient('error','moviebox','dash playback error',e?.error||e);clearBuffer();toast('MovieBox playback failed: '+(e?.error?.message||'try another title'))});
+           player.on(events.STREAM_INITIALIZED||'streamInitialized',()=>{logClient('info','moviebox','dash stream initialized');void v.play().catch(e=>{logClient('warn','moviebox','dash autoplay blocked',e);toast('Tap play on the video to start')})});
+           player.initialize(v,data.stream,true);v.dataset.dash=player;
+           logClient('info','moviebox','dash player initialized');
+         }catch(e){logClient('error','moviebox','dash setup failed',e);clearBuffer();toast('Adaptive stream failed to load: '+e?.message);}
+       }else{v.src=data.stream;v.load();void v.play().catch(e=>{logClient('warn','moviebox','mp4 autoplay blocked',e);toast('Tap play on the video to start')});}
+       clearBuffer();
+     }catch(e){logClient('error','moviebox',`play failed status=${e.status||''}`,e);clearBuffer();toast(e.message)}
+   }
+   async function mbRoom(meta,queue){
+     logClient('info','moviebox',`room requested queue=${!!queue} detailPath=${meta?.detailPath||''} subjectId=${meta?.subjectId||''}`);
+     if(!roomToken||!roomState?.host){logClient('warn','moviebox','room rejected: no host room');return toast('Create a room first to watch together.')};
     const item={kind:'moviebox',detailPath:meta.detailPath,subjectId:meta.subjectId,se:meta.se||0,ep:meta.ep||1,rights:true};
     if(queue)await roomAction('/api/room/queue',{items:[item],rights:true});
     else{await roomAction('/api/room/play',item);await enableRoom();}
@@ -1168,7 +1199,7 @@
         el('p','mb-detail-meta',[c.rating?'★ '+c.rating:null,c.year,c.genre,c.duration?time(c.duration):null,c.season?c.season+' season'+(c.season>1?'s':''):null].filter(Boolean).join(' · ')),
         el('p','mb-detail-desc',d.description||c.description||'No description available.'),
         add(el('div','button-row'),click('Play',()=>void mbPlay({detailPath:c.detailPath,subjectId:c.id,se:mb.se,ep:mb.ep}),'primary full','play'),
-          click('Watch together',()=>mbRoom({detailPath:c.detailPath,subjectId:c.id,se:mb.se,ep:mb.ep},false),'secondary','rooms'),
+           click('Watch in room',()=>mbRoom({detailPath:c.detailPath,subjectId:c.id,se:mb.se,ep:mb.ep},false),'secondary','rooms'),
           click('Back',()=>{mb.detail=null;render()},'secondary','back')));
       hero.append(info);view.append(hero);
       const season=d.seasons.find(s=>s.se===mb.se)||{maxEp:0};

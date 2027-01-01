@@ -39,7 +39,7 @@ class Element {
   set textContent(v){this.replaceChildren();this._text=String(v??'')}
   set innerHTML(v){this.replaceChildren();for(const n of parseDocument(v).children)this.append(this.doc.convert(n))}
   get isConnected(){let p=this;while(p){if(p===this.doc.root)return true;p=p.parentNode}return false}
-  append(...nodes){for(let n of nodes){if(n==null)continue;if(typeof n==='string')n=this.doc.createTextNode(n);n.remove();n.parentNode=this;this.childNodes.push(n)}}
+  append(...nodes){for(let n of nodes){if(n==null)continue;if(typeof n==='string')n=this.doc.createTextNode(n);n.remove();n.parentNode=this;this.childNodes.push(n);if(n.tagName==='SCRIPT'&&n.onload)n.onload()}}
   replaceChildren(...nodes){for(const n of this.childNodes)n.parentNode=null;this.childNodes=[];this._text='';this.append(...nodes)}
   remove(){if(this.parentNode){this.parentNode.childNodes=this.parentNode.childNodes.filter(n=>n!==this);this.parentNode=null}}
   setAttribute(name,value){
@@ -73,7 +73,7 @@ class Element {
   pause(){if(!this.paused){this.paused=true;this.dispatch('pause')}}
 }
 class MockDocument {
-  constructor(){this.sources=[];this.root=new Element('#document',this);for(const child of parseDocument(html).children)this.root.append(this.convert(child));this.documentElement=this.root.querySelector('html')}
+  constructor(){this.sources=[];this.root=new Element('#document',this);for(const child of parseDocument(html).children)this.root.append(this.convert(child));this.documentElement=this.root.querySelector('html');this.head=this.root.querySelector('head')||this.createElement('head');if(!this.head.parentNode)this.root.append(this.head)}
   convert(n){if(n.type==='text')return this.createTextNode(n.data);const el=this.createElement(n.name||'comment');for(const [k,v] of Object.entries(n.attribs||{}))el.setAttribute(k,v);for(const c of n.children||[])el.append(this.convert(c));return el}
   createElement(tag){return new Element(tag,this)}
   createTextNode(s){return new Element('#text',this,String(s))}
@@ -130,6 +130,9 @@ function createApp(initData='',options={}){
     if(!verified)return response({error:'No session'},401);
     if(parsed.pathname==='/api/player/bootstrap')return response(snapshot());
     assert.equal(opts.headers['x-vynox-session'],'fixture-session');
+    if(parsed.pathname==='/api/moviebox/home')return response({banners:[{id:'123456789',detailPath:'fixture-movie-abc',title:'Fixture Movie',type:1}],rows:[]});
+    if(parsed.pathname==='/api/moviebox/detail')return response({card:{id:'123456789',detailPath:'fixture-movie-abc',title:'Fixture Movie',type:1},description:'Fixture description',seasons:[{se:0,maxEp:0}],resolutions:[1080],stars:[],recs:[]});
+    if(parsed.pathname==='/api/moviebox/play')return response(options.movieboxPlay||{card:{id:'123456789',detailPath:'fixture-movie-abc',title:'Fixture Movie'},duration:900,dash:true,stream:'/api/moviebox/manifest?t='+'a'.repeat(32)});
     if(parsed.pathname==='/api/room/list')return response({own:null,shareBase:null,public:options.roomList||[],launch:options.roomLaunch||null});
     if(parsed.pathname==='/api/room/create')return response(options.createdRoom||{token:'c'.repeat(32),title:'New room',duration:42,position:0,playing:false,host:true,guests:1,kind:'private',open:!!body?.open,track:'t',repeat:'off',chatEnabled:true,slow:2,messages:[],members:[],requests:[],reactions:[],most:null,queue:[]},201);
     if(parsed.pathname==='/api/state'){
@@ -217,7 +220,7 @@ function createApp(initData='',options={}){
     }
     tick=end;await turn();
   }
-  const win={Telegram:initData?{WebApp:{initData,ready(){ready=true},expand(){},openLink(url){opened.push(url)}}}:undefined,scrollTo(){},addEventListener(){},open(url){opened.push(url)}};
+  const win={Telegram:initData?{WebApp:{initData,ready(){ready=true},expand(){},openLink(url){opened.push(url)}}}:undefined,scrollTo(){},addEventListener(){},open(url){opened.push(url)},dashjs:options.dashjs};
     runInNewContext(script,{window:win,document:doc,location:{origin:'https://fixture.invalid'},navigator:{clipboard:options.clipboard},URL:MockURL,URLSearchParams,Blob,AbortController,performance:{now:()=>tick},fetch,
     setTimeout:(fn,ms)=>delay(timers,fn,ms),clearTimeout:id=>timers.delete(id),setInterval:(fn,ms)=>delay(intervals,fn,ms),clearInterval:id=>intervals.delete(id)},
     {filename:'web/listening-room/app.js'});
@@ -679,4 +682,27 @@ test('Mini App shows six one-line navigation items, an all-sections menu and AI 
   assert.match(app.id('view').textContent,/64%|Refining image/);
   await app.click(app.named('Cancel',app.id('view')));
   assert.equal(app.requests.some(r=>r.path==='/api/ai/image/cancel'),true);
+});
+
+test('MovieBox plays DASH directly without creating a room and keeps template tokens in the manifest URL',async()=>{
+  const players=[];
+  const MediaPlayer=()=>({create:()=>{
+    const handlers={},player={handlers,on:(name,fn)=>{handlers[name]=fn},updateSettings(){},initialize:(video,src,autoplay)=>{players.push({video,src,autoplay});if(autoplay)handlers[MediaPlayer.events.STREAM_INITIALIZED]?.()},reset(){}};
+    return player;
+  }});
+  MediaPlayer.events={ERROR:'error',PLAYBACK_ERROR:'playbackError',STREAM_INITIALIZED:'streamInitialized'};
+  const dashjs={MediaPlayer};
+  const app=createApp(signed(),{dashjs});await turn();await app.navigate('moviebox');await app.advance(10);
+  assert.ok(app.requests.some(r=>r.path==='/api/moviebox/home'));
+  await app.click(app.named('Watch now',app.id('view')));
+  assert.equal(app.requests.some(r=>r.path==='/api/moviebox/play'),true);
+  assert.equal(players.length,1);
+  assert.equal(players[0].video.id,'moviePlayer');
+  assert.equal(players[0].src,'/api/moviebox/manifest?t='+'a'.repeat(32));
+  assert.equal(players[0].autoplay,true);
+  assert.equal(app.id('moviePlayer').parentNode.className,'mb-video-host');
+  assert.equal(app.id('moviePlayer').paused,false);
+  assert.equal(app.requests.some(r=>/^\/api\/room\/(?:create|play|queue)/.test(r.path)),false);
+  assert.ok(app.named('Play video',app.id('modalBody')));
+  assert.ok(app.named('Watch in room',app.id('modalBody')));
 });

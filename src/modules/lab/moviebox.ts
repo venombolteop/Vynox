@@ -5,6 +5,7 @@ import { inflateRawSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { LabError } from './jobs.js';
+import { log } from '../../log.js';
 
 export type MovieBoxCard = {
   id: string; detailPath: string; title: string; type: number;
@@ -36,7 +37,7 @@ const PROFILES = ['ADDRESS_WITHHELD', 'NL', 'DE', 'ES'] as const;
 const COUNTRY_NETS: Record<string, string> = { NL: '145.112.0', DE: '53.128.0', ES: '83.48.0', BD: '114.130.128', PH: '49.148.0', KH: '36.37.192' };
 const STREAM_HOSTS = ['aoneroom.com', 'hakunaymatata.com', 'vegamovies.pet', 'bcdn6.hakunaymatata.com'];
 const tokenPattern = /^[a-f0-9]{32}$/;
-const segmentPattern = /^[a-zA-Z0-9_.$-]{1,120}$/;
+const segmentPattern = /^[a-zA-Z0-9_.$/%?=&;+-]{1,400}$/;
 const detailPattern = /^[a-zA-Z0-9_-]{4,120}$/;
 
 export class MovieBoxError extends Error {}
@@ -73,6 +74,15 @@ function canonicalPath(path: string) {
   const pairs = decodeURIComponent(query).split('&').filter(Boolean)
     .sort((a, b) => (a.split('=', 1)[0] ?? '') < (b.split('=', 1)[0] ?? '') ? -1 : 1);
   return head + '?' + pairs.join('&');
+}
+function mpdDuration(mpd: string): number | undefined {
+  const match = /mediaPresentationDuration="PT(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?"/i.exec(mpd);
+  if (!match) return;
+  const seconds = Number(match[1] ?? 0) * 3600 + Number(match[2] ?? 0) * 60 + Number(match[3] ?? 0);
+  return Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : undefined;
+}
+function escapeXml(value: string) {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 }
 function axmlStrings(data: Buffer): string[] {
   let pos = 8;
@@ -228,9 +238,15 @@ export class MovieBox {
     this.secret = options.secret ?? loadSecret(options.env);
     this.fetcher = options.fetcher ?? fetch;
     this.now = options.now ?? Date.now;
+    this.trace('info', 'init', { configured: !!this.secret });
   }
   get configured() { return !!this.secret; }
   close() { this.webCache.clear(); this.playCache.clear(); this.sessions.clear(); this.tokens.clear(); this.mobileTokens.clear(); }
+  private trace(level: 'debug' | 'info' | 'warn' | 'error', event: string, fields: Record<string, string | number | boolean | undefined> = {}, error?: unknown) {
+    const detail = Object.entries(fields).filter(([, value]) => value !== undefined)
+      .map(([key, value]) => `${key}=${String(value)}`).join(' ');
+    log(level, 'moviebox', `${event}${detail ? ' ' + detail : ''}`, undefined, error);
+  }
 
   private permit(user: number) {
     const now = this.now();
@@ -263,16 +279,24 @@ export class MovieBox {
       if (typeof parsed.token === 'string') { this.webToken = parsed.token; this.webTokenExpires = this.now() + 5 * 3600_000; }
     } catch {}
     if (!res.ok && !init.retry && (res.status === 401 || res.status === 400)) {
+      this.trace('info', 'web token refresh', { status: res.status, path: path.split('?')[0] });
       this.webToken = ''; this.webTokenExpires = 0;
       return this.webJson(path, { ...init, retry: true });
     }
+    if (!res.ok) this.trace('warn', 'web http error', { status: res.status, method: init.method ?? 'GET', path: path.split('?')[0], retry: !!init.retry });
     const raw = await res.text().catch(() => '');
     if (raw.length > 2 * 1024 * 1024) throw new MovieBoxError('MovieBox response too large.');
     let data: Record<string, unknown>;
-    try { data = object(JSON.parse(raw)); } catch { throw new MovieBoxError('MovieBox is unavailable right now.'); }
-    if (data.code !== 0 && data.code !== '0' && data.code !== 'success') {
-      throw new MovieBoxError(text(data.message, 160) || 'MovieBox is unavailable right now.');
+    try { data = object(JSON.parse(raw)); } catch (error) {
+      this.trace('error', 'web invalid json', { status: res.status, bytes: raw.length, path: path.split('?')[0] }, error);
+      throw new MovieBoxError('MovieBox is unavailable right now.');
     }
+    if (data.code !== 0 && data.code !== '0' && data.code !== 'success') {
+      const message = text(data.message, 160) || 'MovieBox is unavailable right now.';
+      this.trace('warn', 'web api error', { status: res.status, code: String(data.code).slice(0, 40), path: path.split('?')[0], message });
+      throw new MovieBoxError(message);
+    }
+    this.trace('debug', 'web ok', { status: res.status, path: path.split('?')[0], bytes: raw.length });
     return data as T;
   }
   private async cached<T>(key: string, ttl: number, fn: () => Promise<T>): Promise<T> {
@@ -325,14 +349,25 @@ export class MovieBox {
       headers: this.gatewayHeaders(method, path, body, entry?.token, profile, forwardedFor, carrier),
       ...(body !== undefined ? { body } : {}),
     });
-    if (!res.ok) throw new MovieBoxError(`MovieBox API returned HTTP ${res.status}.`);
+    if (!res.ok) {
+      this.trace('warn', 'mobile http error', { host, status: res.status, method, path: path.split('?')[0], profile, retry });
+      throw new MovieBoxError(`MovieBox API returned HTTP ${res.status}.`);
+    }
     let data: Record<string, unknown>;
-    try { data = object(JSON.parse(await res.text())); } catch { throw new MovieBoxError('MovieBox API returned invalid data.'); }
+    try { data = object(JSON.parse(await res.text())); } catch (error) {
+      this.trace('error', 'mobile invalid json', { host, status: res.status, path: path.split('?')[0], profile }, error);
+      throw new MovieBoxError('MovieBox API returned invalid data.');
+    }
     if (res.status === 401 || data.code === 401 || data.code === 407) {
-      if (retry || path.includes('visitor-login')) throw new MovieBoxError('MovieBox visitor login was rejected.');
+      if (retry || path.includes('visitor-login')) {
+        this.trace('warn', 'mobile login rejected', { host, code: String(data.code), path: path.split('?')[0], profile });
+        throw new MovieBoxError('MovieBox visitor login was rejected.');
+      }
+      this.trace('info', 'mobile login refresh', { host, code: String(data.code), path: path.split('?')[0] });
       this.mobileTokens.delete(host);
       return this.mobileRequest(host, method, path, body, profile, forwardedFor, carrier, true);
     }
+    this.trace('debug', 'mobile ok', { host, status: res.status, path: path.split('?')[0], profile, code: String(data.code) });
     return data;
   }
   private async mobileGet(path: string, playInfo = false): Promise<Record<string, unknown>> {
@@ -340,22 +375,37 @@ export class MovieBox {
     const carrier = path.includes('resource-position') ? DIRECT_FILE_CARRIER : '';
     const order = [PROFILES[this.preferredProfile] ?? PROFILES[0]!, ...PROFILES.filter((_, i) => i !== this.preferredProfile)];
     let first: Record<string, unknown> | undefined, last: Record<string, unknown> = {};
+    this.trace('debug', 'mobile profile loop', { path: path.split('?')[0], host, profiles: order.join(','), playInfo });
     for (let i = 0; i < order.length; i++) {
       const profile = order[i]!;
       try {
         let data = await this.mobileRequest(host, 'GET', path, undefined, profile, 'unknown', carrier);
         last = data; if (!first) first = data;
         const body = object(data.data);
-        if (playInfo && this.signedResources(body.streams).length) { this.preferredProfile = PROFILES.indexOf(profile as typeof PROFILES[number]); return data; }
+        const signed = playInfo ? this.signedResources(body.streams).length : 0;
+        if (playInfo && signed) {
+          this.preferredProfile = PROFILES.indexOf(profile as typeof PROFILES[number]);
+          this.trace('info', 'mobile signed streams found', { path: path.split('?')[0], profile, count: signed });
+          return data;
+        }
         if (i === 0 && playInfo && Number(body.cdnThrottleLevel) > 0) {
+          this.trace('info', 'mobile cdn throttle retry', { path: path.split('?')[0], profile, level: Number(body.cdnThrottleLevel) });
           const bd = `${COUNTRY_NETS.BD}.${1 + Math.floor(Math.random() * 254)}`;
           const retry = await this.mobileRequest(host, 'GET', path, undefined, profile, bd, carrier);
           if (Number(object(retry.data).cdnThrottleLevel) === 0) { data = retry; last = retry; }
         }
         const good = Number(object(data.data).cdnThrottleLevel) === 0
           && (path.includes('resource-position') ? Array.isArray(object(data.data).list) && (object(data.data).list as unknown[]).length > 0 : true);
-        if (good) { this.preferredProfile = PROFILES.indexOf(profile as typeof PROFILES[number]); return data; }
-      } catch (error) { if (!first) first = {}; last = {}; if (i === order.length - 1 && !first) throw error; }
+        if (good) {
+          this.preferredProfile = PROFILES.indexOf(profile as typeof PROFILES[number]);
+          this.trace('debug', 'mobile profile ok', { path: path.split('?')[0], profile });
+          return data;
+        }
+        this.trace('debug', 'mobile profile skipped', { path: path.split('?')[0], profile, throttle: Number(object(data.data).cdnThrottleLevel), good });
+      } catch (error) {
+        this.trace('warn', 'mobile profile error', { path: path.split('?')[0], profile, attempt: i + 1, total: order.length }, error);
+        if (!first) first = {}; last = {}; if (i === order.length - 1 && !first) throw error;
+      }
     }
     return first ?? last ?? {};
   }
@@ -482,7 +532,11 @@ export class MovieBox {
   private async resolveMobile(subjectId: string, subjectType: number, se: number, ep: number): Promise<MovieBoxStream> {
     const key = `${subjectId}:${se}:${ep}`;
     const hit = this.playCache.get(key);
-    if (hit && hit.expires > this.now()) return hit.value;
+    if (hit && hit.expires > this.now()) {
+      this.trace('debug', 'play cache hit', { subjectId, se, ep, format: hit.value.format, duration: hit.value.duration });
+      return hit.value;
+    }
+    this.trace('info', 'resolve start', { subjectId, subjectType, se, ep });
     const candidates: MovieBoxStream[] = [];
     const listing = async (resolution: number) => this.mobileGet(
       `/wefeed-mobile-bff/subject-api/resource/v2?subjectId=${subjectId}&page=1&perPage=8&all=0`
@@ -494,10 +548,13 @@ export class MovieBox {
         .filter(r => Number(r.se ?? r.episode ?? 0) === se && Number(r.ep ?? r.episode ?? 0) === ep);
       const resolutions = (Array.isArray(body.collectionResolutions) ? body.collectionResolutions : [])
         .map(r => Number(object(r).resolution) || 0).filter(Boolean);
+      this.trace('debug', 'resource listing', { subjectId, se, ep, rows: rows.length, resolutions: resolutions.join(',') });
       for (const resolution of resolutions.slice(0, 4)) {
         if (rows.some(r => Number(r.resolution) === resolution)) continue;
-        const extra = object((await listing(resolution)).data);
-        rows = [...rows, ...(Array.isArray(extra.list) ? extra.list : []).map(object)];
+        try {
+          const extra = object((await listing(resolution)).data);
+          rows = [...rows, ...(Array.isArray(extra.list) ? extra.list : []).map(object)];
+        } catch (error) { this.trace('warn', 'resolution listing failed', { subjectId, se, ep, resolution }, error); }
       }
       const seen = new Set<string>();
       for (const row of rows) {
@@ -517,6 +574,7 @@ export class MovieBox {
           try {
             const pos = object((await this.mobileGet(endpoint + '?' + q)).data);
             const list = Array.isArray(pos.list) ? pos.list : [];
+            this.trace('debug', 'resource position', { subjectId, se, ep, endpoint: endpoint.split('/').pop(), count: list.length });
             for (const item of list) {
               const url = safeStreamUrl(object(item).resourceLink, new URL(WEB_API));
               if (url && !url.href.includes(PREVIEW_PATH) && !seen.has(url.href)) {
@@ -527,36 +585,55 @@ export class MovieBox {
               }
             }
             if (list.length) break;
-          } catch {}
+          } catch (error) { this.trace('warn', 'resource position failed', { subjectId, se, ep, endpoint: endpoint.split('/').pop() }, error); }
         }
       }
-    } catch {}
-    const mp4 = candidates.find(c => c.url.split('?')[0]!.toLowerCase().endsWith('.mp4'));
-    if (mp4) {
-      const result: MovieBoxStream = { ...mp4, format: 'MP4', title: '' };
+    } catch (error) { this.trace('warn', 'resource listing failed', { subjectId, se, ep }, error); }
+    const mp4s = candidates.filter(c => {
+      const path = c.url.split('?')[0]!.toLowerCase();
+      if (!path.endsWith('.mp4') || path.includes('/vone/')) return false;
+      if (c.duration !== undefined && c.duration <= 30) return false;
+      return true;
+    }).sort((a, b) => (b.duration ?? 0) - (a.duration ?? 0) || (b.resolution ?? 0) - (a.resolution ?? 0));
+    this.trace('debug', 'mp4 candidates', { subjectId, se, ep, raw: candidates.length, playable: mp4s.length });
+    if (mp4s.length) {
+      const result: MovieBoxStream = { ...mp4s[0]!, format: 'MP4', title: '' };
       this.playCache.set(key, { value: result, expires: this.now() + 10 * 60_000 });
+      this.trace('info', 'resolve selected mp4', { subjectId, se, ep, duration: result.duration, resolution: result.resolution });
       return result;
     }
     try {
       const path = `/wefeed-mobile-bff/subject-api/play-info/v2?subjectId=${subjectId}&se=${subjectType === 1 ? 0 : se}&ep=${subjectType === 1 ? 0 : ep}&isVip=true`;
       const play = object((await this.mobileGet(path, true)).data);
       const signed = this.signedResources(play.streams);
+      this.trace('debug', 'play-info streams', { subjectId, se, ep, signed: signed.length });
       if (signed.length) {
         const chosen = signed.find(s => !s.unpaced) ?? signed[0]!;
         const result: MovieBoxStream = { url: chosen.url, cookie: chosen.cookie, format: 'DASH', title: '', subjectId, se, ep };
+        try {
+          const upstream = await this.fetchUpstream(result.url, result.cookie);
+          if (upstream.ok) {
+            const duration = mpdDuration(await upstream.text());
+            if (duration) result.duration = duration;
+          } else this.trace('warn', 'mpd duration fetch failed', { subjectId, se, ep, status: upstream.status });
+        } catch (error) { this.trace('warn', 'mpd duration fetch error', { subjectId, se, ep }, error); }
         this.playCache.set(key, { value: result, expires: this.now() + 10 * 60_000 });
+        this.trace('info', 'resolve selected dash', { subjectId, se, ep, duration: result.duration, unpaced: !!chosen.unpaced, signed: signed.length });
         return result;
       }
-    } catch {}
+    } catch (error) { this.trace('warn', 'play-info failed', { subjectId, se, ep }, error); }
+    this.trace('warn', 'resolve vip locked', { subjectId, subjectType, se, ep, candidates: candidates.length, mp4s: mp4s.length });
     throw new MovieBoxVipRequired('This MovieBox title is VIP-locked or has no free full stream right now.');
   }
   async resolve(user: number, input: { detailPath?: unknown; subjectId?: unknown; subjectType?: unknown; se?: unknown; ep?: unknown }): Promise<MovieBoxDetail & { stream: MovieBoxStream }> {
     this.permit(user);
+    this.trace('debug', 'resolve requested', { subjectId: input.subjectId ? String(input.subjectId).slice(0, 24) : undefined, detailPath: input.detailPath ? String(input.detailPath).slice(0, 80) : undefined, se: input.se === undefined ? undefined : String(input.se).slice(0, 8), ep: input.ep === undefined ? undefined : String(input.ep).slice(0, 8) });
     const detail = input.detailPath ? await this.detail(user, input.detailPath)
       : await this.detailBySubject(user, input.subjectId);
     const se = Math.max(0, Math.min(99, Math.floor(Number(input.se) || 1)));
     const ep = Math.max(0, Math.min(999, Math.floor(Number(input.ep) || 1)));
     const stream = await this.resolveMobile(detail.card.id, detail.card.type, detail.card.type === 1 ? 0 : se, detail.card.type === 1 ? 0 : ep);
+    this.trace('info', 'resolve complete', { subjectId: detail.card.id, se, ep, format: stream.format, duration: stream.duration });
     return { ...detail, stream: { ...stream, title: detail.card.title, ...(detail.card.cover ? { thumbnail: detail.card.cover } : {}) } };
   }
   private async detailBySubject(user: number, subjectId: unknown): Promise<MovieBoxDetail> {
@@ -570,19 +647,32 @@ export class MovieBox {
   issue(user: number, stream: MovieBoxStream, isPublic = false) {
     const token = randomBytes(16).toString('hex');
     this.sessions.set(token, { stream, user, public: isPublic, expires: this.now() + 60 * 60_000 });
+    this.trace('info', 'session issued', { format: stream.format, duration: stream.duration, public: isPublic });
     return token;
   }
   private session(user: number, token: unknown, allowPublic = false): StreamSession | undefined {
-    if (typeof token !== 'string' || !tokenPattern.test(token)) return;
+    if (typeof token !== 'string' || !tokenPattern.test(token)) {
+      this.trace('warn', 'session rejected', { reason: 'invalid-token', allowPublic });
+      return;
+    }
     const entry = this.sessions.get(token);
-    if (!entry || (entry.user !== user && !(allowPublic && entry.public))) return;
-    if (entry.expires <= this.now()) { this.sessions.delete(token); return; }
+    if (!entry) { this.trace('warn', 'session rejected', { reason: 'missing', allowPublic }); return; }
+    if (entry.user !== user && !(allowPublic && entry.public)) {
+      this.trace('warn', 'session rejected', { reason: 'owner-or-public', allowPublic, entryPublic: entry.public });
+      return;
+    }
+    if (entry.expires <= this.now()) {
+      this.trace('warn', 'session rejected', { reason: 'expired', allowPublic });
+      this.sessions.delete(token); return;
+    }
     entry.expires = this.now() + 60 * 60_000;
+    this.trace('debug', 'session ok', { format: entry.stream.format, allowPublic, public: entry.public });
     return entry;
   }
   async play(user: number, input: { detailPath?: unknown; subjectId?: unknown; subjectType?: unknown; se?: unknown; ep?: unknown }) {
     const resolved = await this.resolve(user, input);
     const token = this.issue(user, resolved.stream);
+    this.trace('info', 'play ready', { format: resolved.stream.format, duration: resolved.stream.duration });
     return {
       card: resolved.card, description: resolved.description, seasons: resolved.seasons, resolutions: resolved.resolutions,
       format: resolved.stream.format, duration: resolved.stream.duration, resolution: resolved.stream.resolution,
@@ -601,11 +691,12 @@ export class MovieBox {
         signal: AbortSignal.timeout(180_000),
         headers: { ...(cookie ? { Cookie: cookie } : {}), ...(range ? { Range: range } : {}) },
       });
+      this.trace('debug', 'upstream response', { status: upstream.status, hop, method: currentMethod, host: target.hostname });
       if (upstream.status < 300 || upstream.status >= 400 || hop === 3) break;
       const location = upstream.headers.get('location'), status = upstream.status;
       await upstream.body?.cancel().catch(() => {});
       const next = safeStreamUrl(location, target);
-      if (!next) break;
+      if (!next) { this.trace('warn', 'upstream redirect blocked', { status, host: target.hostname }); break; }
       if (status === 303) currentMethod = 'GET';
       target = next;
     }
@@ -636,47 +727,85 @@ export class MovieBox {
   }
   async stream(req: IncomingMessage, res: ServerResponse, user: number, rawToken: unknown, allowPublic = false) {
     const session = this.session(user, rawToken, allowPublic);
-    if (!session || session.stream.format === 'DASH') { res.writeHead(403, { 'Cache-Control': 'no-store' }); res.end(); return; }
+    if (!session || session.stream.format === 'DASH') {
+      this.trace('warn', 'mp4 stream denied', { reason: session ? 'dash-format' : 'no-session', allowPublic });
+      res.writeHead(403, { 'Cache-Control': 'no-store' }); res.end(); return;
+    }
     const range = typeof req.headers.range === 'string' && /^bytes=\d*-\d*$/.test(req.headers.range) ? req.headers.range : undefined;
     try {
       const upstream = await this.fetchUpstream(session.stream.url, session.stream.cookie, range, req.method === 'HEAD' ? 'HEAD' : 'GET');
+      this.trace('info', 'mp4 stream', { status: upstream.status, range: !!range, type: upstream.headers.get('content-type') ?? 'video/mp4' });
       await this.pipe(req, res, upstream);
-    } catch { if (!res.headersSent) { res.writeHead(502, { 'Cache-Control': 'no-store' }); res.end(); } else res.destroy(); }
+    } catch (error) {
+      this.trace('error', 'mp4 stream failed', { allowPublic, range: !!range }, error);
+      if (!res.headersSent) { res.writeHead(502, { 'Cache-Control': 'no-store' }); res.end(); } else res.destroy();
+    }
+  }
+  private segmentPrefix(token: unknown, allowPublic: boolean) {
+    return `/api/moviebox/${allowPublic ? 'p' : 's'}/${encodeURIComponent(String(token))}/`;
   }
   async manifest(req: IncomingMessage, res: ServerResponse, user: number, rawToken: unknown, allowPublic = false) {
     const session = this.session(user, rawToken, allowPublic);
     if (!session || session.stream.format !== 'DASH' || !session.stream.cookie) {
-      console.error('MB_MANIFEST_403', { hasSession: !!session, format: session?.stream.format, hasCookie: !!session?.stream.cookie });
+      this.trace('warn', 'manifest denied', { reason: !session ? 'no-session' : session.stream.format !== 'DASH' ? 'not-dash' : 'no-cookie', allowPublic });
       res.writeHead(403, { 'Cache-Control': 'no-store' }); res.end(); return;
     }
     try {
       const upstream = await this.fetchUpstream(session.stream.url, session.stream.cookie, undefined, 'GET');
-      console.error('MB_MANIFEST_UPSTREAM_STATUS', upstream.status);
       const mpd = await upstream.text();
-      const out = mpd.replace(/(initialization|media)="([^"]+)"/g, (_all, attr: string, file: string) => {
-        const clean = file.split('/').pop() ?? file;
-        return `${attr}="/api/moviebox/segment?t=${rawToken}&f=${encodeURIComponent(clean)}"`;
-      });
+      const prefix = this.segmentPrefix(rawToken, allowPublic);
+      const mpdBase = new URL(session.stream.url);
+      const baseDir = mpdBase.href.slice(0, mpdBase.href.lastIndexOf('/') + 1);
+      let baseUrls = 0, templates = 0;
+      const out = mpd
+        .replace(/<BaseURL>([^<]+)<\/BaseURL>/gi, (all, raw: string) => {
+          let resolved: URL | undefined;
+          try { resolved = safeStreamUrl(raw.trim(), mpdBase); } catch {}
+          if (!resolved) return all;
+          const relative = resolved.href.startsWith(baseDir) ? resolved.href.slice(baseDir.length) : '';
+          baseUrls++;
+          return `<BaseURL>${prefix}${escapeXml(relative)}</BaseURL>`;
+        })
+        .replace(/(initialization|media)="([^"]+)"/g, (_all, attr: string, file: string) => {
+          const [path, query] = file.replace(/&amp;/g, '&').split('?', 2);
+          const clean = (path ?? '').split('/').pop() ?? '';
+          templates++;
+          return `${attr}="${prefix}${escapeXml(clean)}${query ? '?' + escapeXml(query) : ''}"`;
+        });
+      this.trace('info', 'manifest served', { status: upstream.status, bytes: mpd.length, outBytes: out.length,
+        duration: mpdDuration(mpd), baseUrls, templates, prefix: allowPublic ? 'public' : 'private' });
       res.writeHead(200, { 'Content-Type': 'application/dash+xml', 'Cache-Control': 'private, no-store' });
       res.end(out);
-    } catch (e) {
-      console.error('MB_MANIFEST_CATCH', e);
+    } catch (error) {
+      this.trace('error', 'manifest failed', { allowPublic }, error);
       if (!res.headersSent) { res.writeHead(502, { 'Cache-Control': 'no-store' }); res.end(); }
     }
   }
-  async segment(req: IncomingMessage, res: ServerResponse, user: number, rawToken: unknown, file: unknown) {
-    const session = this.session(user, rawToken);
-    if (!session || session.stream.format !== 'DASH' || !session.stream.cookie || typeof file !== 'string' || !segmentPattern.test(file)) {
+  async segment(req: IncomingMessage, res: ServerResponse, user: number, rawToken: unknown, file: unknown, allowPublic = false) {
+    const session = this.session(user, rawToken, allowPublic);
+    const reason = !session ? 'no-session' : session.stream.format !== 'DASH' ? 'not-dash' : !session.stream.cookie ? 'no-cookie'
+      : typeof file !== 'string' ? 'bad-file-type' : file.length > 400 || !segmentPattern.test(file) ? 'bad-file-pattern'
+      : /(^|\/)\.\.(\/|$)/.test(file) ? 'traversal' : undefined;
+    if (reason) {
+      this.trace('warn', 'segment denied', { reason, allowPublic, file: typeof file === 'string' ? file.slice(0, 120) : undefined });
       res.writeHead(403, { 'Cache-Control': 'no-store' }); res.end(); return;
     }
-    const base = session.stream.url.slice(0, session.stream.url.lastIndexOf('/') + 1);
-    const target = safeStreamUrl(base + file, new URL(WEB_API));
-    if (!target) { res.writeHead(403, { 'Cache-Control': 'no-store' }); res.end(); return; }
+    let target: URL | undefined;
+    try { target = safeStreamUrl(new URL((file as string).replace(/^\/+/, ''), session!.stream.url), new URL(WEB_API)); } catch {}
+    if (!target) {
+      this.trace('warn', 'segment host denied', { allowPublic, file: (file as string).slice(0, 120) });
+      res.writeHead(403, { 'Cache-Control': 'no-store' }); res.end(); return;
+    }
     const range = typeof req.headers.range === 'string' && /^bytes=\d*-\d*$/.test(req.headers.range) ? req.headers.range : undefined;
     try {
-      const upstream = await this.fetchUpstream(target.href, session.stream.cookie, range, req.method === 'HEAD' ? 'HEAD' : 'GET');
+      const upstream = await this.fetchUpstream(target.href, session!.stream.cookie, range, req.method === 'HEAD' ? 'HEAD' : 'GET');
+      this.trace('debug', 'segment served', { status: upstream.status, file: (file as string).slice(0, 120), range: range ?? '',
+        bytes: upstream.headers.get('content-length') ?? '', host: target.hostname, allowPublic });
       await this.pipe(req, res, upstream);
-    } catch { if (!res.headersSent) { res.writeHead(502, { 'Cache-Control': 'no-store' }); res.end(); } else res.destroy(); }
+    } catch (error) {
+      this.trace('error', 'segment failed', { allowPublic, file: (file as string).slice(0, 120), range: range ?? '' }, error);
+      if (!res.headersSent) { res.writeHead(502, { 'Cache-Control': 'no-store' }); res.end(); } else res.destroy();
+    }
   }
   async cover(res: ServerResponse, rawUrl: unknown) {
     const url = imageUrl(rawUrl);
@@ -685,6 +814,7 @@ export class MovieBox {
       const upstream = await this.fetcher(url, { method: 'GET', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8000) });
       const type = upstream.headers.get('content-type') ?? '';
       if (!upstream.ok || !upstream.body || !/^image\/(?:jpeg|png|webp|gif)$/.test(type) || Number(upstream.headers.get('content-length') ?? 0) > 1024 * 1024) {
+        this.trace('warn', 'cover rejected', { status: upstream.status, type: type.slice(0, 60), bytes: upstream.headers.get('content-length') ?? '' });
         await upstream.body?.cancel().catch(() => {});
         res.writeHead(404); res.end(); return;
       }
@@ -701,13 +831,15 @@ export class MovieBox {
         }
       } finally { reader.releaseLock(); }
       res.end();
-    } catch { if (!res.headersSent) { res.writeHead(404); res.end(); } }
+    } catch (error) { this.trace('warn', 'cover failed', {}, error); if (!res.headersSent) { res.writeHead(404); res.end(); } }
   }
   async roomItem(user: number, input: { detailPath?: string; subjectId?: string; se?: number; ep?: number }) {
     const resolved = await this.resolve(user, input);
     const token = this.issue(user, resolved.stream, true);
+    this.trace('info', 'room item ready', { subjectId: resolved.card.id, format: resolved.stream.format,
+      seconds: resolved.stream.duration ?? resolved.card.duration ?? 600 });
     return {
-      title: resolved.card.title, seconds: resolved.stream.duration ?? 600,
+      title: resolved.card.title, seconds: resolved.stream.duration ?? resolved.card.duration ?? 600,
       mode: 'video' as const, section: 'moviebox' as const, thumbnail: resolved.card.cover,
       moviebox: {
         detailPath: resolved.card.detailPath, subjectId: resolved.card.id,
