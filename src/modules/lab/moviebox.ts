@@ -182,6 +182,22 @@ function loadSecret(env = process.env): Buffer | undefined {
   }
   return;
 }
+function hasMorePages(raw: unknown, page: number): boolean {
+  const p = object(raw);
+  for (const key of ['hasMore', 'hasNext', 'hasNextPage']) {
+    const value = p[key];
+    if (value === true || value === 1 || value === '1' || value === 'true') return true;
+    if (value === false || value === 0 || value === '0' || value === 'false') return false;
+  }
+  for (const key of ['totalPage', 'totalPages']) {
+    const total = Number(p[key]);
+    if (Number.isFinite(total) && total > 0) return page < total;
+  }
+  const total = Number(p.total);
+  const size = Number(p.perPage ?? p.pageSize ?? 24);
+  if (Number.isFinite(total) && total > 0 && Number.isFinite(size) && size > 0) return page * size < total;
+  return false;
+}
 function normalizeCard(raw: unknown): MovieBoxCard | undefined {
   const row = object(raw);
   const id = String(row.subjectId ?? row.id ?? '').trim();
@@ -203,7 +219,7 @@ function normalizeCard(raw: unknown): MovieBoxCard | undefined {
     ...(text(row.description, 600) ? { description: text(row.description, 600) } : {}),
     ...(Number(update.maxSe) > 0 ? { season: Number(update.maxSe) } : {}),
     ...(Number(update.maxEp) > 0 ? { maxEp: Number(update.maxEp) } : {}),
-    ...(row.hasResource === true ? { hasResource: true } : {}),
+    ...(row.hasResource === true || row.hasResource === 1 || row.hasResource === '1' ? { hasResource: true } : {}),
   };
 }
 function normalizeList(raw: unknown, limit = 40): MovieBoxCard[] {
@@ -452,10 +468,10 @@ export class MovieBox {
       }
       const platforms = Array.isArray(data.platformList) ? data.platformList.map(p => text(object(p).name, 40)).filter(Boolean) : [];
       const seen = new Set<string>();
-      return {
-        banners: banners.filter(c => !seen.has(c.id) && seen.add(c.id)).slice(0, 8),
-        rows: rows.slice(0, 24), platforms: platforms.slice(0, 12),
-      };
+      const uniqueBanners = banners.filter(c => !seen.has(c.id) && seen.add(c.id)).slice(0, 8);
+      const uniqueRows = rows.map(row => ({ ...row, items: row.items.filter(c => !seen.has(c.id) && seen.add(c.id)) }))
+        .filter(row => row.items.length).slice(0, 24);
+      return { banners: uniqueBanners, rows: uniqueRows, platforms: platforms.slice(0, 12) };
     });
   }
   async tabs(user: number): Promise<{ name: string; code: string; url?: string }[]> {
@@ -478,7 +494,7 @@ export class MovieBox {
       method: 'POST', body: { keyword: query, page: p, perPage: 24, subjectType: type },
     })).data);
     const counts = Array.isArray(data.counts) ? data.counts.map(c => ({ name: text(object(c).name, 30), subjectType: Number(object(c).subjectType) || 0 })).filter(c => c.name) : [];
-    return { items: normalizeList(data.items, 24), hasMore: !!object(data.pager).hasMore, counts };
+    return { items: normalizeList(data.items, 24), hasMore: hasMorePages(data.pager, p), counts };
   }
   async browse(user: number, channel: unknown, page: unknown = 1, extra: Record<string, unknown> = {}): Promise<{ items: MovieBoxCard[]; hasMore: boolean }> {
     this.permit(user);
@@ -487,7 +503,7 @@ export class MovieBox {
     const data = object((await this.webJson<{ data?: unknown }>('/wefeed-h5api-bff/subject/filter', {
       method: 'POST', body: { page: p, perPage: 24, channelId: ch, ...extra },
     })).data);
-    return { items: normalizeList(data.items, 24), hasMore: !!object(data.pager).hasMore };
+    return { items: normalizeList(data.items, 24), hasMore: hasMorePages(data.pager, p) };
   }
   async trending(user: number, tabId: unknown = 0, page: unknown = 1): Promise<{ items: MovieBoxCard[]; hasMore: boolean }> {
     this.permit(user);
@@ -497,7 +513,7 @@ export class MovieBox {
     const data = object((await this.webJson<{ data?: unknown }>(path)).data);
     const list = Array.isArray(data.subjectList) ? data.subjectList : data.items;
     const pager = object(data.pager);
-    return { items: normalizeList(list, 24), hasMore: !!pager.hasMore };
+    return { items: normalizeList(list, 24), hasMore: hasMorePages(pager, p) };
   }
   async detail(user: number, detailPath: unknown): Promise<MovieBoxDetail> {
     this.permit(user);
@@ -509,7 +525,10 @@ export class MovieBox {
       if (!card) throw new MovieBoxError('MovieBox title not found.');
       const resource = object(data.resource);
       const seasonRows = (Array.isArray(resource.seasons) ? resource.seasons : []).map(object);
-      const seasons = seasonRows.map(s => ({ se: Number(s.se) || 0, maxEp: Math.max(0, Number(s.maxEp) || 0) }));
+      const seasons = seasonRows.map(s => ({
+        se: Number(s.se ?? s.season) || 0,
+        maxEp: Math.max(0, Number(s.maxEp ?? s.maxEpisode ?? s.episodeCount) || 0),
+      }));
       const resolutions = [...new Set(seasonRows.flatMap(s =>
         (Array.isArray(s.resolutions) ? s.resolutions : []).map(r => Number(object(r).resolution) || 0).filter(Boolean)))].sort((a, b) => a - b);
       const stars = Array.isArray(data.stars) ? data.stars.map(s => text(object(s).name, 60)).filter(Boolean).slice(0, 12) : [];
@@ -517,7 +536,7 @@ export class MovieBox {
       let recs = normalizeList(data.postList ? object(data.postList).items : undefined, 12);
       if (!recs.length) recs = await this.recommendations(user, card.id, 1).catch(() => []);
       return {
-        card, description: text(object(data.subject).description ?? object(data.metadata).description, 1200),
+        card, description: text(object(data.subject).description, 1200) || text(object(data.metadata).description, 1200),
         seasons, resolutions, ...(text(resource.source, 80) ? { source: text(resource.source, 80) } : {}),
         ...(trailer ? { trailer } : {}), stars, recs,
       };
