@@ -1240,7 +1240,8 @@
       }
       modal('MovieBox · '+data.card.title,body,()=>{mbPlaySerial++;mbStopVideo()});
       if(data.dash&&data.transcoding){
-        await mbWaitTranscode(data.stream,statusLabel,serial);
+        const transcodeToken=new URL(data.stream,location.origin).searchParams.get('t');
+        await mbWaitTranscode(transcodeToken,statusLabel,serial);
         if(serial!==mbPlaySerial)return;
         if(statusLabel)statusLabel.textContent=(data.resolution?data.resolution+'p':'HD')+' · H.264';
         logClient('info','moviebox','transcode ready, starting player');

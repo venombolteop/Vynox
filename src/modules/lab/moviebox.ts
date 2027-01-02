@@ -703,7 +703,11 @@ export class MovieBox {
     }
   }
   status(user: number, rawToken: unknown, allowPublic = false) {
-    const session = this.session(user, rawToken, allowPublic);
+    let token = rawToken;
+    if (typeof token === 'string' && token.includes('?')) {
+      try { token = new URL(token, 'http://localhost').searchParams.get('t') || token; } catch {}
+    }
+    const session = this.session(user, token, allowPublic);
     if (!session || session.stream.format !== 'DASH') return;
     return this.transcoder.status(this.transcoder.key(session.stream.url));
   }
