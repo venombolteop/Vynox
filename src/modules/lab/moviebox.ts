@@ -240,7 +240,7 @@ export class MovieBox {
     this.secret = options.secret ?? loadSecret(options.env);
     this.fetcher = options.fetcher ?? fetch;
     this.now = options.now ?? Date.now;
-    this.transcoder = options.transcoder ?? new MovieBoxTranscoder({ stateDir: options.env?.VM_STATE_DIR, ffmpeg: options.env?.VM_FFMPEG, fetcher: this.fetcher });
+    this.transcoder = options.transcoder ?? new MovieBoxTranscoder({ stateDir: options.env?.VM_STATE_DIR, ffmpeg: options.env?.VM_FFMPEG });
     this.trace('info', 'init', { configured: !!this.secret });
   }
   get configured() { return !!this.secret; }
@@ -807,7 +807,7 @@ export class MovieBox {
         return;
       }
     }
-    if (state && (state.state === 'queued' || state.state === 'downloading' || state.state === 'encoding')) {
+    if (state && (state.state === 'queued' || state.state === 'downloading' || state.state === 'encoding' || (state.state === 'ready' && state.partial && !this.transcoder.localManifest(state.key)))) {
       this.trace('info', 'manifest preparing', { key: state.key, state: state.state, progress: state.progress, total: state.total });
       res.writeHead(503, { 'Retry-After': '2', 'Cache-Control': 'no-store', 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ preparing: true, state: state.state, progress: state.progress, total: state.total, duration: state.duration }));
@@ -861,7 +861,9 @@ export class MovieBox {
     const range = typeof req.headers.range === 'string' && /^bytes=\d*-\d*$/.test(req.headers.range) ? req.headers.range : undefined;
     const state = this.transcoder.status(this.transcoder.key(session!.stream.url));
     if (state?.state === 'ready') {
-      const local = this.transcoder.localSegment(state.key, (file as string));
+      const local = state.partial
+        ? await this.transcoder.waitForSegment(state.key, file as string)
+        : this.transcoder.localSegment(state.key, file as string);
       if (local) {
         this.serveLocal(req, res, local, (file as string).endsWith('.m4s') ? 'video/iso.segment' : 'application/octet-stream');
         this.trace('debug', 'segment served local', { key: state.key, file: (file as string).slice(0, 120), bytes: local.length, range: range ?? '' });

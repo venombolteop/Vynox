@@ -8,7 +8,8 @@ import { log } from '../../log.js';
 export type TranscodeQuality = { id: number; height: number; bitrate: number; codecs: string; label: string };
 export type TranscodeState = {
   key: string; state: 'queued' | 'downloading' | 'encoding' | 'ready' | 'error';
-  progress: number; total: number; duration: number; qualities: TranscodeQuality[]; error?: string;
+  progress: number; total: number; duration: number; qualities: TranscodeQuality[];
+  partial?: boolean; error?: string;
 };
 type SegmentEntry = { file: string; duration: number };
 type Representation = {
@@ -18,7 +19,8 @@ type Representation = {
 };
 const STREAM_HOSTS = ['aoneroom.com', 'hakunaymatata.com', 'vegamovies.pet', 'bcdn6.hakunaymatata.com'];
 const MAX_SEGMENTS = 3600;
-const CONCURRENCY = 64;
+const CONCURRENCY = 96;
+const PREFIX_SEGMENTS = 30;
 const REQUEST_TIMEOUT = 60_000;
 
 function attr(tag: string, name: string): string {
@@ -130,7 +132,7 @@ export class MovieBoxTranscoder {
   private readonly ffmpeg: string;
   private readonly fetcher: typeof fetch;
   private readonly direct: boolean;
-  private readonly agent = new HttpsAgent({ keepAlive: true, maxSockets: 80, maxFreeSockets: 40, timeout: REQUEST_TIMEOUT });
+  private readonly agent = new HttpsAgent({ keepAlive: true, maxSockets: 128, maxFreeSockets: 64, timeout: REQUEST_TIMEOUT });
   constructor(options: { stateDir?: string; ffmpeg?: string; fetcher?: typeof fetch } = {}) {
     this.root = join(options.stateDir ?? process.env.VM_STATE_DIR ?? '.', 'moviebox-transcode');
     this.ffmpeg = options.ffmpeg ?? process.env.VM_FFMPEG ?? 'ffmpeg';
@@ -174,6 +176,15 @@ export class MovieBoxTranscoder {
       if (!existsSync(target) || !statSync(target).isFile()) return;
       return readFileSync(target);
     } catch { return; }
+  }
+  async waitForSegment(key: string, file: string, timeout = 8000): Promise<Buffer | undefined> {
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+      const data = this.localSegment(key, file);
+      if (data) return data;
+      await new Promise(r => setTimeout(r, 250));
+    }
+    return;
   }
   async fetchWithRedirects(url: string, cookie: string | undefined, method: 'GET' | 'HEAD' = 'GET'): Promise<Response> {
     let target = new URL(url), current = method;
@@ -253,7 +264,7 @@ export class MovieBoxTranscoder {
     const reps = parseRepresentations(mpd, new URL(url));
     const videos = reps.filter(r => /^(hev1|hvc1|avc1|avc3)/i.test(r.codecs)).sort((a, b) => a.width * a.height - b.width * b.height);
     const audio = reps.find(r => /^mp4a/i.test(r.codecs));
-    const source = videos.find(r => r.width >= 1280 && r.height >= 720) ?? videos[videos.length - 1];
+    const source = videos.find(r => r.height >= 480) ?? videos[videos.length - 1];
     if (!source || !audio) {
       const state: TranscodeState = { key, state: 'error', progress: 0, total: 0, duration: durationHint ?? 0, qualities: [], error: 'No compatible video/audio representation found.' };
       this.saveState(state);
@@ -284,9 +295,9 @@ export class MovieBoxTranscoder {
     return state;
   }
   private planProfiles(source: Representation) {
-    const high = source.height >= 720
-      ? { height: 720, bitrate: 1200, codecs: 'avc1.4d401f' }
-      : { height: Math.min(source.height, 480), bitrate: 600, codecs: 'avc1.4d401e' };
+    const high = source.height >= 480
+      ? { height: 480, bitrate: 600, codecs: 'avc1.4d401e' }
+      : { height: source.height, bitrate: 400, codecs: 'avc1.4d401e' };
     const low = { height: Math.min(360, high.height), bitrate: 350, codecs: 'avc1.4d401e' };
     return high.height === low.height ? [high] : [high, low];
   }
@@ -300,49 +311,86 @@ export class MovieBoxTranscoder {
       rmSync(join(dir, file), { recursive: true, force: true });
     }
     const base = new URL(url);
-    const files = [{ file: video.init, dest: video.init }, { file: audio.init, dest: audio.init },
-      ...video.segments.map(s => ({ file: s.file, dest: s.file })), ...audio.segments.map(s => ({ file: s.file, dest: s.file }))];
-    const state = this.status(key)!;
-    let done = 0;
-    this.saveState({ ...state, state: 'downloading', progress: 0 });
-    this.trace('info', 'download start', { key, segments: files.length, duration: durationSeconds });
-    const queue = [...files];
-    await Promise.all(Array.from({ length: CONCURRENCY }, async () => {
-      while (queue.length) {
-        const item = queue.shift()!;
-        const dest = join(srcDir, item.dest);
-        if (existsSync(dest) && statSync(dest).size > 0) { done++; continue; }
-        let lastError: unknown;
-        for (let attempt = 0; attempt < 3; attempt++) {
-          try {
-            const target = safeUrl(item.file, base);
-            if (!target) throw new Error('Disallowed segment path.');
-            await this.downloadToDisk(target.href, cookie, dest);
-            if (!statSync(dest).size) throw new Error('Empty segment.');
-            break;
-          } catch (error) {
-            lastError = error;
-            if (attempt < 2) await new Promise(r => setTimeout(r, 300 * (attempt + 1)));
+    const prefix = Math.min(PREFIX_SEGMENTS, Math.max(video.segments.length, audio.segments.length));
+    const asFile = (file: string) => ({ file, dest: file });
+    const prefixFiles = [asFile(video.init), asFile(audio.init),
+      ...video.segments.slice(0, prefix).map(s => asFile(s.file)), ...audio.segments.slice(0, prefix).map(s => asFile(s.file))];
+    const restFiles = [...video.segments.slice(prefix).map(s => asFile(s.file)), ...audio.segments.slice(prefix).map(s => asFile(s.file))];
+    const allFiles = [...prefixFiles, ...restFiles];
+    const download = async (list: typeof allFiles, offset: number) => {
+      const queue = [...list];
+      let done = offset;
+      await Promise.all(Array.from({ length: CONCURRENCY }, async () => {
+        while (queue.length) {
+          const item = queue.shift()!;
+          const dest = join(srcDir, item.dest);
+          if (existsSync(dest) && statSync(dest).size > 0) { done++; continue; }
+          let lastError: unknown;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+              const target = safeUrl(item.file, base);
+              if (!target) throw new Error('Disallowed segment path.');
+              await this.downloadToDisk(target.href, cookie, dest);
+              if (!statSync(dest).size) throw new Error('Empty segment.');
+              break;
+            } catch (error) {
+              lastError = error;
+              if (attempt < 2) await new Promise(r => setTimeout(r, 200 * (attempt + 1)));
+            }
+          }
+          if (!existsSync(dest)) throw lastError;
+          if (++done % 40 === 0 || done === allFiles.length) {
+            this.saveState({ ...this.status(key)!, progress: done });
           }
         }
-        if (!existsSync(dest)) throw lastError;
-        if (++done % 40 === 0 || done === files.length) {
-          this.saveState({ ...this.status(key)!, progress: done });
-        }
-      }
-    }));
-    const local = localMpd(video, audio, durationSeconds);
-    writeFileSync(join(srcDir, 'local.mpd'), local);
-    this.saveState({ ...this.status(key)!, state: 'encoding', progress: files.length });
-    this.trace('info', 'ffmpeg start', { key, profiles: profiles.length, duration: durationSeconds });
-    await this.encode(join(srcDir, 'local.mpd'), dir, profiles);
+      }));
+    };
+    this.saveState({ ...this.status(key)!, state: 'downloading', progress: 0, total: allFiles.length });
+    this.trace('info', 'download start', { key, segments: allFiles.length, prefix, duration: durationSeconds });
+    await download(prefixFiles, 0);
+    const prefixVideo = { ...video, segments: video.segments.slice(0, prefix) };
+    const prefixAudio = { ...audio, segments: audio.segments.slice(0, prefix) };
+    const prefixDuration = Math.round(prefixVideo.segments.reduce((sum, s) => sum + s.duration, 0) / video.timescale) || durationSeconds;
+    writeFileSync(join(srcDir, 'local-prefix.mpd'), localMpd(prefixVideo, prefixAudio, prefixDuration));
+    this.saveState({ ...this.status(key)!, state: 'encoding', progress: prefixFiles.length });
+    await this.encode(join(srcDir, 'local-prefix.mpd'), join(dir, 'out-prefix'), profiles);
+    await this.swapOutput(dir, join(dir, 'out-prefix'));
+    const prefixManifest = readFileSync(join(dir, 'manifest.mpd'), 'utf8');
+    this.saveState({ ...this.status(key)!, state: 'ready', partial: true, progress: prefixFiles.length,
+      qualities: parseQualities(prefixManifest) });
+    this.trace('info', 'prefix ready', { key, seconds: prefixDuration, segments: prefixFiles.length,
+      elapsedMs: Date.now() - this.startedAt(key) });
+    if (restFiles.length) {
+      this.saveState({ ...this.status(key)!, state: 'downloading', partial: true });
+      await download(restFiles, prefixFiles.length);
+    }
+    writeFileSync(join(srcDir, 'local.mpd'), localMpd(video, audio, durationSeconds));
+    this.saveState({ ...this.status(key)!, state: 'encoding', partial: true, progress: allFiles.length });
+    await this.encode(join(srcDir, 'local.mpd'), join(dir, 'out-full'), profiles);
+    await this.swapOutput(dir, join(dir, 'out-full'));
     const manifest = readFileSync(join(dir, 'manifest.mpd'), 'utf8');
-    this.saveState({ ...this.status(key)!, state: 'ready', progress: files.length + 1, qualities: parseQualities(manifest) });
+    this.saveState({ ...this.status(key)!, state: 'ready', partial: false, progress: allFiles.length,
+      qualities: parseQualities(manifest) });
     rmSync(srcDir, { recursive: true, force: true });
     this.trace('info', 'transcode ready', { key, duration: durationSeconds, qualities: this.status(key)!.qualities.length });
     this.cleanup();
   }
+  private readonly starts = new Map<string, number>();
+  private startedAt(key: string) {
+    if (!this.starts.has(key)) this.starts.set(key, Date.now());
+    return this.starts.get(key)!;
+  }
+  private async swapOutput(dir: string, outDir: string) {
+    const files = readdirSync(outDir).sort((a, b) => a === 'manifest.mpd' ? 1 : b === 'manifest.mpd' ? -1 : 0);
+    for (const name of files) {
+      const tmp = join(dir, `.swap.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`);
+      writeFileSync(tmp, readFileSync(join(outDir, name)));
+      renameSync(tmp, join(dir, name));
+    }
+    rmSync(outDir, { recursive: true, force: true });
+  }
   private encode(input: string, dir: string, profiles: ReturnType<MovieBoxTranscoder['planProfiles']>) {
+    mkdirSync(dir, { recursive: true });
     const args = ['-hide_banner', '-loglevel', 'warning', '-i', input];
     if (profiles.length > 1) {
       const split = `[0:v]split=${profiles.length}${profiles.map((_, i) => `[v${i}]`).join('')}`;
