@@ -617,13 +617,6 @@ export class MovieBox {
       if (c.duration !== undefined && c.duration <= 30) return false;
       return true;
     }).sort((a, b) => (b.duration ?? 0) - (a.duration ?? 0) || (b.resolution ?? 0) - (a.resolution ?? 0));
-    this.trace('debug', 'mp4 candidates', { subjectId, se, ep, raw: candidates.length, playable: mp4s.length });
-    if (mp4s.length) {
-      const result: MovieBoxStream = { ...mp4s[0]!, format: 'MP4', title: '' };
-      this.playCache.set(key, { value: result, expires: this.now() + 10 * 60_000 });
-      this.trace('info', 'resolve selected mp4', { subjectId, se, ep, duration: result.duration, resolution: result.resolution });
-      return result;
-    }
     try {
       const path = `/wefeed-mobile-bff/subject-api/play-info/v2?subjectId=${subjectId}&se=${subjectType === 1 ? 0 : se}&ep=${subjectType === 1 ? 0 : ep}&isVip=true`;
       const play = object((await this.mobileGet(path, true)).data);
@@ -644,6 +637,13 @@ export class MovieBox {
         return result;
       }
     } catch (error) { this.trace('warn', 'play-info failed', { subjectId, se, ep }, error); }
+    this.trace('debug', 'mp4 candidates', { subjectId, se, ep, raw: candidates.length, playable: mp4s.length });
+    if (mp4s.length) {
+      const result: MovieBoxStream = { ...mp4s[0]!, format: 'MP4', title: '' };
+      this.playCache.set(key, { value: result, expires: this.now() + 10 * 60_000 });
+      this.trace('info', 'resolve selected mp4', { subjectId, se, ep, duration: result.duration, resolution: result.resolution });
+      return result;
+    }
     this.trace('warn', 'resolve vip locked', { subjectId, subjectType, se, ep, candidates: candidates.length, mp4s: mp4s.length });
     throw new MovieBoxVipRequired('This MovieBox title is VIP-locked or has no free full stream right now.');
   }
