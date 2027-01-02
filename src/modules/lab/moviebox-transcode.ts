@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
+import { request as httpsRequest, Agent as HttpsAgent } from 'node:https';
 import { log } from '../../log.js';
 
 export type TranscodeQuality = { id: number; height: number; bitrate: number; codecs: string; label: string };
@@ -17,7 +18,7 @@ type Representation = {
 };
 const STREAM_HOSTS = ['aoneroom.com', 'hakunaymatata.com', 'vegamovies.pet', 'bcdn6.hakunaymatata.com'];
 const MAX_SEGMENTS = 3600;
-const CONCURRENCY = 16;
+const CONCURRENCY = 64;
 const REQUEST_TIMEOUT = 60_000;
 
 function attr(tag: string, name: string): string {
@@ -128,10 +129,13 @@ export class MovieBoxTranscoder {
   private readonly root: string;
   private readonly ffmpeg: string;
   private readonly fetcher: typeof fetch;
+  private readonly direct: boolean;
+  private readonly agent = new HttpsAgent({ keepAlive: true, maxSockets: 80, maxFreeSockets: 40, timeout: REQUEST_TIMEOUT });
   constructor(options: { stateDir?: string; ffmpeg?: string; fetcher?: typeof fetch } = {}) {
     this.root = join(options.stateDir ?? process.env.VM_STATE_DIR ?? '.', 'moviebox-transcode');
     this.ffmpeg = options.ffmpeg ?? process.env.VM_FFMPEG ?? 'ffmpeg';
     this.fetcher = options.fetcher ?? fetch;
+    this.direct = !options.fetcher;
   }
   private trace(level: 'debug' | 'info' | 'warn' | 'error', event: string, fields: Record<string, string | number | boolean | undefined> = {}, error?: unknown) {
     const detail = Object.entries(fields).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}=${String(v)}`).join(' ');
@@ -186,6 +190,61 @@ export class MovieBoxTranscoder {
       target = next;
     }
     throw new Error('Too many upstream redirects.');
+  }
+  private httpsGet(url: URL, cookie: string | undefined, tmp: string): Promise<{ status: number; location?: string; done?: Promise<void> }> {
+    return new Promise((resolve, reject) => {
+      const req = httpsRequest(url, {
+        method: 'GET', agent: this.agent, timeout: REQUEST_TIMEOUT,
+        headers: { 'Accept': '*/*', 'User-Agent': 'Mozilla/5.0', ...(cookie ? { Cookie: cookie } : {}) },
+      }, res => {
+        const status = res.statusCode ?? 0;
+        if (status >= 300 && status < 400) {
+          res.resume();
+          resolve({ status, location: res.headers.location });
+          return;
+        }
+        if (status !== 200) { res.resume(); resolve({ status }); return; }
+        const done = new Promise<void>((ok, fail) => {
+          const out = createWriteStream(tmp);
+          res.on('error', fail);
+          out.on('error', fail);
+          out.on('finish', ok);
+          res.pipe(out);
+        });
+        resolve({ status, done });
+      });
+      req.on('timeout', () => req.destroy(new Error('Download timed out.')));
+      req.on('error', reject);
+      req.end();
+    });
+  }
+  private async downloadToDisk(url: string, cookie: string | undefined, dest: string) {
+    if (!this.direct) {
+      const res = await this.fetchWithRedirects(url, cookie);
+      if (!res.ok || !res.body) throw new Error(`Segment HTTP ${res.status}`);
+      writeFileSync(dest, Buffer.from(await res.arrayBuffer()));
+      return;
+    }
+    let target = new URL(url);
+    const tmp = `${dest}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+    try {
+      for (let hop = 0; hop <= 3; hop++) {
+        const res = await this.httpsGet(target, cookie, tmp);
+        if (res.status >= 300 && res.status < 400) {
+          const next = safeUrl(res.location ?? '', target);
+          if (!next) throw new Error('Disallowed upstream redirect.');
+          target = next;
+          continue;
+        }
+        if (res.status !== 200 || !res.done) throw new Error(`Segment HTTP ${res.status}`);
+        await res.done;
+        renameSync(tmp, dest);
+        return;
+      }
+      throw new Error('Too many upstream redirects.');
+    } finally {
+      rmSync(tmp, { force: true });
+    }
   }
   ensure(url: string, mpd: string, cookie: string | undefined, durationHint?: number): TranscodeState {
     const key = this.key(url);
@@ -258,11 +317,8 @@ export class MovieBoxTranscoder {
           try {
             const target = safeUrl(item.file, base);
             if (!target) throw new Error('Disallowed segment path.');
-            const res = await this.fetchWithRedirects(target.href, cookie);
-            if (!res.ok || !res.body) throw new Error(`Segment HTTP ${res.status}`);
-            const buf = Buffer.from(await res.arrayBuffer());
-            if (!buf.length) throw new Error('Empty segment.');
-            writeFileSync(dest, buf);
+            await this.downloadToDisk(target.href, cookie, dest);
+            if (!statSync(dest).size) throw new Error('Empty segment.');
             break;
           } catch (error) {
             lastError = error;
