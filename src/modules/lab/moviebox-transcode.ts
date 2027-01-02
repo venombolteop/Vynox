@@ -20,7 +20,7 @@ type Representation = {
 const STREAM_HOSTS = ['aoneroom.com', 'hakunaymatata.com', 'vegamovies.pet', 'bcdn6.hakunaymatata.com'];
 const MAX_SEGMENTS = 3600;
 const CONCURRENCY = 96;
-const PREFIX_SEGMENTS = 30;
+const PREFIX_SEGMENTS = 10;
 const REQUEST_TIMEOUT = 60_000;
 
 function attr(tag: string, name: string): string {
@@ -92,6 +92,12 @@ function localMpd(video: Representation, audio: Representation | undefined, dura
     return `<AdaptationSet contentType="${type}" mimeType="${type}/mp4"><Representation ${attrs}>${template}</Representation></AdaptationSet>`;
   };
   return `<?xml version="1.0" encoding="utf-8"?>\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-live:2011" type="static" mediaPresentationDuration="PT${durationSeconds.toFixed(1)}S" minBufferTime="PT4S"><Period id="0" start="PT0S"><BaseURL>./</BaseURL>${rep(video, 'video')}${audio ? rep(audio, 'audio') : ''}</Period></MPD>`;
+}
+function expandManifest(mpd: string, durationSeconds: number) {
+  const count = Math.max(1, Math.ceil(durationSeconds / 4));
+  const out = mpd.replace(/mediaPresentationDuration="PT[^"]*"/, `mediaPresentationDuration="PT${durationSeconds}S"`);
+  return out.replace(/(<SegmentTemplate\b[^>]*timescale="(\d+)"[^>]*>\s*<SegmentTimeline>)[\s\S]*?(<\/SegmentTimeline>)/g,
+    (_all, head: string, ts: string, tail: string) => `${head}<S t="0" d="${4 * Number(ts)}" r="${count - 1}"/>${tail}`);
 }
 function escapeXml(value: string) {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
@@ -177,7 +183,7 @@ export class MovieBoxTranscoder {
       return readFileSync(target);
     } catch { return; }
   }
-  async waitForSegment(key: string, file: string, timeout = 8000): Promise<Buffer | undefined> {
+  async waitForSegment(key: string, file: string, timeout = 20_000): Promise<Buffer | undefined> {
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
       const data = this.localSegment(key, file);
@@ -354,18 +360,21 @@ export class MovieBoxTranscoder {
     writeFileSync(join(srcDir, 'local-prefix.mpd'), localMpd(prefixVideo, prefixAudio, prefixDuration));
     this.saveState({ ...this.status(key)!, state: 'encoding', progress: prefixFiles.length });
     await this.encode(join(srcDir, 'local-prefix.mpd'), join(dir, 'out-prefix'), profiles);
-    await this.swapOutput(dir, join(dir, 'out-prefix'));
+    const outPrefix = join(dir, 'out-prefix');
+    writeFileSync(join(outPrefix, 'manifest.mpd'),
+      expandManifest(readFileSync(join(outPrefix, 'manifest.mpd'), 'utf8'), durationSeconds));
+    await this.swapOutput(dir, outPrefix);
     const prefixManifest = readFileSync(join(dir, 'manifest.mpd'), 'utf8');
     this.saveState({ ...this.status(key)!, state: 'ready', partial: true, progress: prefixFiles.length,
       qualities: parseQualities(prefixManifest) });
     this.trace('info', 'prefix ready', { key, seconds: prefixDuration, segments: prefixFiles.length,
       elapsedMs: Date.now() - this.startedAt(key) });
     if (restFiles.length) {
-      this.saveState({ ...this.status(key)!, state: 'downloading', partial: true });
+      this.saveState({ ...this.status(key)!, state: 'ready', partial: true, progress: prefixFiles.length });
       await download(restFiles, prefixFiles.length);
     }
     writeFileSync(join(srcDir, 'local.mpd'), localMpd(video, audio, durationSeconds));
-    this.saveState({ ...this.status(key)!, state: 'encoding', partial: true, progress: allFiles.length });
+    this.saveState({ ...this.status(key)!, state: 'ready', partial: true, progress: allFiles.length });
     await this.encode(join(srcDir, 'local.mpd'), join(dir, 'out-full'), profiles);
     await this.swapOutput(dir, join(dir, 'out-full'));
     const manifest = readFileSync(join(dir, 'manifest.mpd'), 'utf8');
