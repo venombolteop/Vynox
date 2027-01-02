@@ -368,6 +368,22 @@ export function makeRoomServer(options:ServerOptions) {
           log('info','moviebox-api',`play ok format=${played.format} duration=${played.duration ?? ''} dash=${played.dash}`);
           json(res,200,played);return;
         }
+        if(req.method==='GET'&&path==='/api/moviebox/status'){
+          const state=moviebox.status(auth.user,url.searchParams.get('t'));
+          json(res,200,state??{state:'none'});return;
+        }
+        if(req.method==='POST'&&path==='/api/moviebox/log'){
+          const payload=await body(req).catch(()=>undefined);
+          const entries=Array.isArray(payload?.entries)?payload.entries.slice(-12):[];
+          for(const item of entries){
+            const row=item&&typeof item==='object'?item as Record<string,unknown>:{};
+            const level=row.level==='warn'||row.level==='error'?row.level:'info';
+            const scope=typeof row.scope==='string'?row.scope.replace(/[^a-zA-Z0-9_-]/g,'').slice(0,40):'client';
+            const msg=typeof row.msg==='string'?row.msg.replace(/[?&](?:t|token|sig)=[^\s&]+/gi,'?redacted').replace(/https?:\/\/\S+/g,'[url]').slice(0,400):'';
+            if(msg)log(level,'moviebox-client',`user=${auth.user} ${scope} ${msg}`);
+          }
+          json(res,200,{ok:true});return;
+        }
         if((req.method==='GET'||req.method==='HEAD')&&path==='/api/moviebox/stream'){await moviebox.stream(req,res,auth.user,url.searchParams.get('t'));return;}
         if((req.method==='GET'||req.method==='HEAD')&&path==='/api/moviebox/manifest'){await moviebox.manifest(req,res,auth.user,url.searchParams.get('t'));return;}
         if((req.method==='GET'||req.method==='HEAD')&&path==='/api/moviebox/segment'){await moviebox.segment(req,res,auth.user,url.searchParams.get('t'),url.searchParams.get('f'),url.searchParams.get('p')==='1');return;}

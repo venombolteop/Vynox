@@ -36,7 +36,18 @@
   const mb={tab:'home',home:null,detail:null,query:'',type:0,page:1,genre:'',sort:'',serial:0,banner:0,se:0,ep:1,available:true,loading:false};
   let dashReady=null;
   function toast(text){const n=$('toast');n.textContent=text;n.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>n.hidden=true,3600)}
-  const clientLogs=[];
+  const clientLogs=[],pendingLogs=[];
+  let logFlushBusy=false,logFlushAt=0,logFlushTimer=null;
+  function flushClientLogs(){
+   if(logFlushBusy||Date.now()-logFlushAt<1500||!initData)return;
+   if(!pendingLogs.length)return;
+   logFlushBusy=true;logFlushAt=Date.now();
+   const entries=pendingLogs.splice(0,12);
+   fetch('/api/moviebox/log',{method:'POST',cache:'no-store',
+    headers:{authorization:'TMA '+initData,'content-type':'application/json'},
+    body:JSON.stringify({entries})}).catch(()=>{}).finally(()=>{logFlushBusy=false;if(pendingLogs.length)scheduleLogFlush()});
+  }
+  function scheduleLogFlush(){if(logFlushTimer)return;logFlushTimer=setTimeout(()=>{logFlushTimer=null;flushClientLogs()},400)}
   function logClient(level,scope,msg,error){
    try{
     const clean=String(msg).replace(/([?&](?:t|token|sig)=)[^&\s]+/gi,'$1[redacted]').replace(/https?:\/\/\S+/gi,'[url]').slice(0,600);
@@ -45,6 +56,9 @@
     clientLogs.push(entry);if(clientLogs.length>200)clientLogs.shift();
     window.__vynoxLogs=clientLogs;
     (console[level]||console.log)('[vynox:'+scope+']',clean,error===undefined?'':error);
+    if((level==='warn'||level==='error')&&scope!=='api'){
+     pendingLogs.push(entry);if(pendingLogs.length>40)pendingLogs.shift();scheduleLogFlush();
+    }
    }catch{}
   }
   function haptic(style='light'){try{webapp?.HapticFeedback?.impactOccurred?.(style)}catch{}}
@@ -728,9 +742,22 @@
      if(r.external){
       if(roomBlob)URL.revokeObjectURL(roomBlob);roomBlob=null;
        const src=roomPath('/api/media','&track='+encodeURIComponent(version));
-        if(r.section==='moviebox'&&r.moviebox?.format==='DASH'){
-         logClient('info','moviebox-room',`dash init section=${r.section} format=${r.moviebox?.format}`);
-         const dash=await ensureDash();
+         if(r.section==='moviebox'&&r.moviebox?.format==='DASH'){
+          logClient('info','moviebox-room',`dash init section=${r.section} format=${r.moviebox?.format}`);
+          const st=await json('/api/moviebox/status?t='+encodeURIComponent(r.moviebox.streamToken)).catch(()=>null);
+          if(st&&(st.state==='queued'||st.state==='downloading'||st.state==='encoding')){
+           mediaStatus('Preparing room video…',true);
+           const deadline=Date.now()+7*60*1000;
+           while(Date.now()<deadline&&token===roomToken){
+            await new Promise(resolve=>setTimeout(resolve,1500));
+            const next=await json('/api/moviebox/status?t='+encodeURIComponent(r.moviebox.streamToken)).catch(()=>null);
+            if(!next||next.state==='ready'||next.state==='error'||next.state==='none')break;
+            const pct=next.total?Math.round((next.progress||0)/next.total*100):0;
+            mediaStatus(`Preparing room video… ${pct}%`,true);
+           }
+           clearBuffer();
+          }
+          const dash=await ensureDash();
          if(roomVideo.dataset.dash){try{roomVideo.dataset.dash.reset()}catch{}delete roomVideo.dataset.dash}
           const dashPlayer=dash.MediaPlayer().create();const events=dash.MediaPlayer.events||{};
           dashPlayer.on(events.ERROR||'error',(e)=>{logClient('error','moviebox-room','dash error',e?.error||e);toast('MovieBox stream failed: '+(e?.error?.message||'try another title'))});
@@ -1145,37 +1172,98 @@
     }catch(e){logClient('error','moviebox',`detail failed path=${path} status=${e.status||''}`,e);if(serial===mb.serial)toast(e.message)}
     finally{if(serial===mb.serial){mb.loading=false;render()}}
   }
+  let mbPlaySerial=0;
+  async function mbWaitTranscode(token,label,serial){
+    const deadline=Date.now()+7*60*1000,started=Date.now();
+    while(Date.now()<deadline){
+      if(serial!==mbPlaySerial)return null;
+      let state;
+      try{state=await json('/api/moviebox/status?t='+encodeURIComponent(token))}catch(e){logClient('warn','moviebox','status poll failed',e);await new Promise(r=>setTimeout(r,2000));continue}
+      if(serial!==mbPlaySerial)return null;
+      if(state.state==='ready')return state;
+      if(state.state==='error')throw new Error('Video preparation failed: '+(state.error||'try another title'));
+      const pct=state.total?Math.round((state.progress||0)/state.total*100):0;
+      const sec=Math.max(0,Math.round((Date.now()-started)/1000));
+      const labelText=state.state==='encoding'?'Encoding H.264 video…':`Preparing H.264 video… ${pct}% (${sec}s)`;
+      if(label)label.textContent=labelText;
+      mediaStatus(labelText,true);
+      await new Promise(r=>setTimeout(r,1500));
+    }
+    throw new Error('Video preparation is taking too long. Try again shortly.');
+  }
+  function mbApplyQuality(player,v,height){
+    const list=player.getBitrateInfoListFor?.('video')||[];
+    if(!list.length)return;
+    let idx=0,best=Infinity;
+    for(let i=0;i<list.length;i++){
+      const diff=Math.abs((list[i].height||0)-height);
+      if(diff<best){best=diff;idx=i}
+    }
+    player.updateSettings?.({streaming:{abr:{autoSwitchBitrate:{video:false}}}});
+    player.setQualityFor?.('video',idx);
+    logClient('info','moviebox',`quality selected height=${list[idx]?.height||''} bitrate=${list[idx]?.bitrate||''}`);
+  }
   async function mbPlay(meta){
+    const serial=++mbPlaySerial;
     logClient('info','moviebox',`play requested detailPath=${meta?.detailPath||''} subjectId=${meta?.subjectId||''} se=${meta?.se||0} ep=${meta?.ep||1}`);
     try{
       mediaStatus('Loading stream…',true);const data=await json('/api/moviebox/play',meta);
-      logClient('info','moviebox',`play response format=${data.format||''} duration=${data.duration??''} dash=${!!data.dash}`);
+      if(serial!==mbPlaySerial)return;
+      logClient('info','moviebox',`play response format=${data.format||''} duration=${data.duration??''} dash=${!!data.dash} transcoding=${!!data.transcoding} qualities=${data.qualities?.length||0}`);
       if(page!=='moviebox')return;
       mbStopVideo();const v=$('moviePlayer');v.dataset.title=data.card.title;
       const body=el('div','stack mb-player-wrap');
       const host=el('div','mb-video-host');host.append(v);
-      const title=add(el('div','mb-player-head'),el('strong','',data.card.title),el('span','pill',(data.resolution?data.resolution+'p':'HD')+(data.dash?' · DASH':' · MP4')));
+      const statusLabel=el('span','pill',(data.resolution?data.resolution+'p':'HD')+(data.dash?' · H.264':' · MP4'));
+      const title=add(el('div','mb-player-head'),el('strong','',data.card.title),statusLabel);
       const actions=add(el('div','button-row'),
         click('Play video',()=>{const player=$('moviePlayer');if(player)void player.play().catch(e=>{logClient('warn','moviebox','manual play failed',e);toast('Tap the video to play')})},'primary','play'),
         click('Watch in room',()=>mbRoom(meta,false),'secondary','rooms'),
         click('Add to room queue',()=>mbRoom(meta,true),'secondary','queue'));
       body.append(title,host,actions);
-      modal('MovieBox · '+data.card.title,body,mbStopVideo);
+      let qualitySelect=null;
+      if(data.qualities?.length>1){
+        const row=add(el('div','mb-quality-row'),el('span','','Quality'));
+        qualitySelect=el('select','mb-quality-select');
+        for(const q of data.qualities){
+          const option=el('option','',q.label);option.value=String(q.height);
+          if(q.codecs.startsWith('avc'))option.dataset.avc='1';
+          qualitySelect.append(option);
+        }
+        const saved=localStorage.getItem('vynox_mb_quality')||String(data.qualities[0].height);
+        qualitySelect.value=[...qualitySelect.options].some(o=>o.value===saved)?saved:String(data.qualities[0].height);
+        qualitySelect.addEventListener('change',()=>{
+          localStorage.setItem('vynox_mb_quality',qualitySelect.value);
+          const player=v.dataset.dash;if(player)mbApplyQuality(player,v,Number(qualitySelect.value));
+        });
+        row.append(qualitySelect);body.append(row);
+      }
+      modal('MovieBox · '+data.card.title,body,()=>{mbPlaySerial++;mbStopVideo()});
+      if(data.dash&&data.transcoding){
+        await mbWaitTranscode(data.stream,statusLabel,serial);
+        if(serial!==mbPlaySerial)return;
+        if(statusLabel)statusLabel.textContent=(data.resolution?data.resolution+'p':'HD')+' · H.264';
+        logClient('info','moviebox','transcode ready, starting player');
+      }
       if(data.dash){
         try{
-          await ensureDash();const dash=window.dashjs;const player=dash.MediaPlayer().create();
-          player.updateSettings({streaming:{lowLatencyEnabled:false}});
+          await ensureDash();if(serial!==mbPlaySerial)return;
+          const dash=window.dashjs;const player=dash.MediaPlayer().create();
           const events=dash.MediaPlayer.events||{};
-           player.on(events.ERROR||'error',e=>{logClient('error','moviebox','dash stream error',e?.error||e);clearBuffer();toast('MovieBox stream failed: '+(e?.error?.message||'try another title'))});
-           player.on(events.PLAYBACK_ERROR||'playbackError',e=>{logClient('error','moviebox','dash playback error',e?.error||e);clearBuffer();toast('MovieBox playback failed: '+(e?.error?.message||'try another title'))});
-           player.on(events.STREAM_INITIALIZED||'streamInitialized',()=>{logClient('info','moviebox','dash stream initialized');void v.play().catch(e=>{logClient('warn','moviebox','dash autoplay blocked',e);toast('Tap play on the video to start')})});
-           player.initialize(v,data.stream,true);v.dataset.dash=player;
-           logClient('info','moviebox','dash player initialized');
-         }catch(e){logClient('error','moviebox','dash setup failed',e);clearBuffer();toast('Adaptive stream failed to load: '+e?.message);}
-       }else{v.src=data.stream;v.load();void v.play().catch(e=>{logClient('warn','moviebox','mp4 autoplay blocked',e);toast('Tap play on the video to start')});}
-       clearBuffer();
-     }catch(e){logClient('error','moviebox',`play failed status=${e.status||''}`,e);clearBuffer();toast(e.message)}
-   }
+          player.on(events.ERROR||'error',e=>{logClient('error','moviebox','dash stream error',e?.error||e);clearBuffer();toast('MovieBox stream failed: '+(e?.error?.message||'try another title'))});
+          player.on(events.PLAYBACK_ERROR||'playbackError',e=>{logClient('error','moviebox','dash playback error',e?.error||e);clearBuffer();toast('MovieBox playback failed: '+(e?.error?.message||'try another title'))});
+          player.on(events.STREAM_INITIALIZED||'streamInitialized',()=>{
+            logClient('info','moviebox','dash stream initialized');
+            if(qualitySelect)mbApplyQuality(player,v,Number(qualitySelect.value));
+            void v.play().catch(e=>{logClient('warn','moviebox','dash autoplay blocked',e);toast('Tap play on the video to start')});
+          });
+          player.initialize(v,data.stream,true);v.dataset.dash=player;
+          logClient('info','moviebox','dash player initialized');
+        }catch(e){logClient('error','moviebox','dash setup failed',e);clearBuffer();toast('Adaptive stream failed to load: '+e?.message);}
+      }else{v.src=data.stream;v.load();void v.play().catch(e=>{logClient('warn','moviebox','mp4 autoplay blocked',e);toast('Tap play on the video to start')});}
+      clearBuffer();
+    }catch(e){if(serial===mbPlaySerial){logClient('error','moviebox',`play failed status=${e.status||''}`,e);clearBuffer();toast(e.message)}}
+  }
    async function mbRoom(meta,queue){
      logClient('info','moviebox',`room requested queue=${!!queue} detailPath=${meta?.detailPath||''} subjectId=${meta?.subjectId||''}`);
      if(!roomToken||!roomState?.host){logClient('warn','moviebox','room rejected: no host room');return toast('Create a room first to watch together.')};

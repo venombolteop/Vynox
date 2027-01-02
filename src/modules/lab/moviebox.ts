@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { LabError } from './jobs.js';
 import { log } from '../../log.js';
+import { MovieBoxTranscoder, injectManifestPrefix } from './moviebox-transcode.js';
 
 export type MovieBoxCard = {
   id: string; detailPath: string; title: string; type: number;
@@ -233,11 +234,13 @@ export class MovieBox {
   private preferredProfile = 0;
   private answeringHost = MOBILE_HOSTS[0]!;
   private quota = new Map<number, { start: number; count: number }>();
+  readonly transcoder: MovieBoxTranscoder;
 
-  constructor(options: { secret?: Buffer; fetcher?: typeof fetch; now?: () => number; env?: NodeJS.ProcessEnv } = {}) {
+  constructor(options: { secret?: Buffer; fetcher?: typeof fetch; now?: () => number; env?: NodeJS.ProcessEnv; transcoder?: MovieBoxTranscoder } = {}) {
     this.secret = options.secret ?? loadSecret(options.env);
     this.fetcher = options.fetcher ?? fetch;
     this.now = options.now ?? Date.now;
+    this.transcoder = options.transcoder ?? new MovieBoxTranscoder({ stateDir: options.env?.VM_STATE_DIR, ffmpeg: options.env?.VM_FFMPEG, fetcher: this.fetcher });
     this.trace('info', 'init', { configured: !!this.secret });
   }
   get configured() { return !!this.secret; }
@@ -669,17 +672,40 @@ export class MovieBox {
     this.trace('debug', 'session ok', { format: entry.stream.format, allowPublic, public: entry.public });
     return entry;
   }
+  private async prepareDash(stream: MovieBoxStream) {
+    if (stream.format !== 'DASH' || !stream.cookie) return;
+    try {
+      const upstream = await this.fetchUpstream(stream.url, stream.cookie, undefined, 'GET');
+      const mpd = await upstream.text();
+      const state = this.transcoder.ensure(stream.url, mpd, stream.cookie, stream.duration);
+      this.trace('info', 'transcode prepare', { key: state.key, state: state.state, qualities: state.qualities.length, duration: state.duration });
+    } catch (error) {
+      this.trace('warn', 'transcode prepare failed', { url: stream.url.split('?')[0] }, error);
+    }
+  }
+  status(user: number, rawToken: unknown, allowPublic = false) {
+    const session = this.session(user, rawToken, allowPublic);
+    if (!session || session.stream.format !== 'DASH') return;
+    return this.transcoder.status(this.transcoder.key(session.stream.url));
+  }
   async play(user: number, input: { detailPath?: unknown; subjectId?: unknown; subjectType?: unknown; se?: unknown; ep?: unknown }) {
     const resolved = await this.resolve(user, input);
     const token = this.issue(user, resolved.stream);
-    this.trace('info', 'play ready', { format: resolved.stream.format, duration: resolved.stream.duration });
+    await this.prepareDash(resolved.stream);
+    const state = resolved.stream.format === 'DASH' ? this.transcoder.status(this.transcoder.key(resolved.stream.url)) : undefined;
+    this.trace('info', 'play ready', { format: resolved.stream.format, duration: resolved.stream.duration,
+      transcode: state?.state ?? 'none', qualities: state?.qualities.length ?? 0 });
     return {
       card: resolved.card, description: resolved.description, seasons: resolved.seasons, resolutions: resolved.resolutions,
-      format: resolved.stream.format, duration: resolved.stream.duration, resolution: resolved.stream.resolution,
+      format: resolved.stream.format, duration: resolved.stream.duration ?? state?.duration,
+      resolution: resolved.stream.resolution,
       stream: resolved.stream.format === 'DASH'
         ? `/api/moviebox/manifest?t=${token}`
         : `/api/moviebox/stream?t=${token}`,
       dash: resolved.stream.format === 'DASH',
+      transcoding: !!state && state.state !== 'ready',
+      transcodeKey: state?.key,
+      qualities: state?.qualities ?? [],
     };
   }
   private async fetchUpstream(url: string, cookie?: string, range?: string, method: 'GET' | 'HEAD' = 'GET'): Promise<Response> {
@@ -741,6 +767,24 @@ export class MovieBox {
       if (!res.headersSent) { res.writeHead(502, { 'Cache-Control': 'no-store' }); res.end(); } else res.destroy();
     }
   }
+  private serveLocal(req: IncomingMessage, res: ServerResponse, data: Buffer, type: string) {
+    const headers: Record<string, string> = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-store' };
+    const range = typeof req.headers.range === 'string' && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
+    if (range) {
+      const start = range[1] ? Number(range[1]) : 0;
+      const end = range[2] ? Math.min(Number(range[2]), data.length - 1) : data.length - 1;
+      if (start > end || start >= data.length) { res.writeHead(416, { 'Content-Range': `bytes */${data.length}` }); res.end(); return; }
+      const body = data.subarray(start, end + 1);
+      headers['Content-Range'] = `bytes ${start}-${end}/${data.length}`;
+      headers['Content-Length'] = String(body.length);
+      res.writeHead(206, headers);
+      if (req.method !== 'HEAD') res.end(body); else res.end();
+      return;
+    }
+    headers['Content-Length'] = String(data.length);
+    res.writeHead(200, headers);
+    if (req.method !== 'HEAD') res.end(data); else res.end();
+  }
   private segmentPrefix(token: unknown, allowPublic: boolean) {
     return `/api/moviebox/${allowPublic ? 'p' : 's'}/${encodeURIComponent(String(token))}/`;
   }
@@ -750,10 +794,28 @@ export class MovieBox {
       this.trace('warn', 'manifest denied', { reason: !session ? 'no-session' : session.stream.format !== 'DASH' ? 'not-dash' : 'no-cookie', allowPublic });
       res.writeHead(403, { 'Cache-Control': 'no-store' }); res.end(); return;
     }
+    const state = this.transcoder.status(this.transcoder.key(session.stream.url));
+    const prefix = this.segmentPrefix(rawToken, allowPublic);
+    if (state?.state === 'ready') {
+      const local = this.transcoder.localManifest(state.key);
+      if (local) {
+        const { out, templates } = injectManifestPrefix(local, prefix);
+        this.trace('info', 'manifest served local', { key: state.key, bytes: local.length, outBytes: out.length,
+          duration: state.duration, templates, qualities: state.qualities.length, prefix: allowPublic ? 'public' : 'private' });
+        res.writeHead(200, { 'Content-Type': 'application/dash+xml', 'Cache-Control': 'private, no-store' });
+        res.end(out);
+        return;
+      }
+    }
+    if (state && (state.state === 'queued' || state.state === 'downloading' || state.state === 'encoding')) {
+      this.trace('info', 'manifest preparing', { key: state.key, state: state.state, progress: state.progress, total: state.total });
+      res.writeHead(503, { 'Retry-After': '2', 'Cache-Control': 'no-store', 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ preparing: true, state: state.state, progress: state.progress, total: state.total, duration: state.duration }));
+      return;
+    }
     try {
       const upstream = await this.fetchUpstream(session.stream.url, session.stream.cookie, undefined, 'GET');
       const mpd = await upstream.text();
-      const prefix = this.segmentPrefix(rawToken, allowPublic);
       const mpdBase = new URL(session.stream.url);
       const baseDir = mpdBase.href.slice(0, mpdBase.href.lastIndexOf('/') + 1);
       let baseUrls = 0, templates = 0;
@@ -797,6 +859,15 @@ export class MovieBox {
       res.writeHead(403, { 'Cache-Control': 'no-store' }); res.end(); return;
     }
     const range = typeof req.headers.range === 'string' && /^bytes=\d*-\d*$/.test(req.headers.range) ? req.headers.range : undefined;
+    const state = this.transcoder.status(this.transcoder.key(session!.stream.url));
+    if (state?.state === 'ready') {
+      const local = this.transcoder.localSegment(state.key, (file as string));
+      if (local) {
+        this.serveLocal(req, res, local, (file as string).endsWith('.m4s') ? 'video/iso.segment' : 'application/octet-stream');
+        this.trace('debug', 'segment served local', { key: state.key, file: (file as string).slice(0, 120), bytes: local.length, range: range ?? '' });
+        return;
+      }
+    }
     try {
       const upstream = await this.fetchUpstream(target.href, session!.stream.cookie, range, req.method === 'HEAD' ? 'HEAD' : 'GET');
       this.trace('debug', 'segment served', { status: upstream.status, file: (file as string).slice(0, 120), range: range ?? '',
@@ -836,15 +907,19 @@ export class MovieBox {
   async roomItem(user: number, input: { detailPath?: string; subjectId?: string; se?: number; ep?: number }) {
     const resolved = await this.resolve(user, input);
     const token = this.issue(user, resolved.stream, true);
+    await this.prepareDash(resolved.stream);
+    const state = resolved.stream.format === 'DASH' ? this.transcoder.status(this.transcoder.key(resolved.stream.url)) : undefined;
+    const seconds = resolved.stream.duration ?? state?.duration ?? resolved.card.duration ?? 600;
     this.trace('info', 'room item ready', { subjectId: resolved.card.id, format: resolved.stream.format,
-      seconds: resolved.stream.duration ?? resolved.card.duration ?? 600 });
+      seconds, transcode: state?.state ?? 'none' });
     return {
-      title: resolved.card.title, seconds: resolved.stream.duration ?? resolved.card.duration ?? 600,
+      title: resolved.card.title, seconds,
       mode: 'video' as const, section: 'moviebox' as const, thumbnail: resolved.card.cover,
       moviebox: {
         detailPath: resolved.card.detailPath, subjectId: resolved.card.id,
         se: Number(input.se) || 0, ep: Math.max(1, Number(input.ep) || 1),
         streamToken: token, format: resolved.stream.format,
+        ...(state ? { transcodeKey: state.key } : {}),
       },
     };
   }
