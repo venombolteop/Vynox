@@ -161,7 +161,13 @@ export class MovieBoxTranscoder {
   }
   status(key: string): TranscodeState | undefined {
     const cached = this.states.get(key);
-    if (cached) return cached;
+    if (cached) {
+      if (cached.state === 'ready' && !existsSync(join(this.dir(key), 'manifest.mpd'))) {
+        this.states.delete(key);
+        return;
+      }
+      return cached;
+    }
     const file = join(this.dir(key), 'state.json');
     if (!existsSync(file)) return;
     try {
