@@ -1144,6 +1144,7 @@
     return add(el('section','mb-section'),line(title,action||null),rail);
   }
   function mbGrid(items){const g=el('div','mb-grid');for(const c of items)g.append(mbCard(c));return g}
+  function moviePlayer(){let v=$('moviePlayer');if(!v){v=document.createElement('video');v.id='moviePlayer';v.preload='metadata';v.playsInline=true;v.setAttribute('webkit-playsinline','');v.controls=true;($('mediaParking')||document.body).append(v)}return v}
   function mbStopVideo(){const v=$('moviePlayer');logClient('debug','moviebox','video stopped');if(v){v.pause();v.removeAttribute('src');if(window.dashjs&&v.dataset.dash){try{v.dataset.dash.reset()}catch{}delete v.dataset.dash}v.load()}}
   async function mbLoad(tab,extra={}){
     logClient('info','moviebox',`load tab=${tab} page=${extra.page||mb.page}`);
@@ -1213,7 +1214,7 @@
       if(serial!==mbPlaySerial)return;
       logClient('info','moviebox',`play response format=${data.format||''} duration=${data.duration??''} dash=${!!data.dash} transcoding=${!!data.transcoding} qualities=${data.qualities?.length||0}`);
       if(page!=='moviebox')return;
-      mbStopVideo();const v=$('moviePlayer');if(!v)throw new Error('Video player element missing');v.dataset.title=data.card.title;
+      mbStopVideo();const v=moviePlayer();v.dataset.title=data.card.title;
       const body=el('div','stack mb-player-wrap');
       const host=el('div','mb-video-host');host.append(v);
       const statusLabel=el('span','pill',(data.resolution?data.resolution+'p':'HD')+(data.dash?' · H.264':' · MP4'));

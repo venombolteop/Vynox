@@ -380,7 +380,8 @@ export function makeRoomServer(options:ServerOptions) {
             const level=row.level==='warn'||row.level==='error'?row.level:'info';
             const scope=typeof row.scope==='string'?row.scope.replace(/[^a-zA-Z0-9_-]/g,'').slice(0,40):'client';
             const msg=typeof row.msg==='string'?row.msg.replace(/[?&](?:t|token|sig)=[^\s&]+/gi,'?redacted').replace(/https?:\/\/\S+/g,'[url]').slice(0,400):'';
-            if(msg)log(level,'moviebox-client',`user=${auth.user} ${scope} ${msg}`);
+            const error=typeof row.error==='string'?row.error.replace(/[?&](?:t|token|sig)=[^\s&]+/gi,'?redacted').replace(/https?:\/\/\S+/g,'[url]').slice(0,700):'';
+            if(msg)log(level,'moviebox-client',`user=${auth.user} ${scope} ${msg}${error?' | '+error:''}`);
           }
           json(res,200,{ok:true});return;
         }
