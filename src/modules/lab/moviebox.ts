@@ -892,6 +892,9 @@ export class MovieBox {
         this.trace('debug', 'segment served local', { key: state.key, file: (file as string).slice(0, 120), bytes: local.length, range: range ?? '' });
         return;
       }
+      this.trace('warn', 'segment not ready', { key: state.key, file: (file as string).slice(0, 120), partial: !!state.partial });
+      res.writeHead(503, { 'Retry-After': '2', 'Cache-Control': 'no-store' });
+      res.end(); return;
     }
     try {
       const upstream = await this.fetchUpstream(target.href, session!.stream.cookie, range, req.method === 'HEAD' ? 'HEAD' : 'GET');

@@ -20,7 +20,7 @@ type Representation = {
 const STREAM_HOSTS = ['aoneroom.com', 'hakunaymatata.com', 'vegamovies.pet', 'bcdn6.hakunaymatata.com'];
 const MAX_SEGMENTS = 3600;
 const CONCURRENCY = 96;
-const PREFIX_SEGMENTS = 10;
+const PREFIX_SEGMENTS = 20;
 const REQUEST_TIMEOUT = 60_000;
 
 function attr(tag: string, name: string): string {
@@ -95,7 +95,9 @@ function localMpd(video: Representation, audio: Representation | undefined, dura
 }
 function expandManifest(mpd: string, durationSeconds: number) {
   const count = Math.max(1, Math.ceil(durationSeconds / 4));
-  const out = mpd.replace(/mediaPresentationDuration="PT[^"]*"/, `mediaPresentationDuration="PT${durationSeconds}S"`);
+  const out = mpd
+    .replace(/mediaPresentationDuration="PT[^"]*"/, `mediaPresentationDuration="PT${durationSeconds}S"`)
+    .replace(/<MPD\b/, '<MPD minimumUpdatePeriod="PT4S"');
   return out.replace(/(<SegmentTemplate\b[^>]*timescale="(\d+)"[^>]*>\s*<SegmentTimeline>)[\s\S]*?(<\/SegmentTimeline>)/g,
     (_all, head: string, ts: string, tail: string) => `${head}<S t="0" d="${4 * Number(ts)}" r="${count - 1}"/>${tail}`);
 }
@@ -189,7 +191,7 @@ export class MovieBoxTranscoder {
       return readFileSync(target);
     } catch { return; }
   }
-  async waitForSegment(key: string, file: string, timeout = 20_000): Promise<Buffer | undefined> {
+  async waitForSegment(key: string, file: string, timeout = 60_000): Promise<Buffer | undefined> {
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
       const data = this.localSegment(key, file);
@@ -271,6 +273,7 @@ export class MovieBoxTranscoder {
   }
   ensure(url: string, mpd: string, cookie: string | undefined, durationHint?: number): TranscodeState {
     const key = this.key(url);
+    this.startedAt(key);
     const existing = this.status(key);
     if (existing && (existing.state === 'ready' || existing.state === 'queued' || existing.state === 'downloading' || existing.state === 'encoding')) return existing;
     const reps = parseRepresentations(mpd, new URL(url));
