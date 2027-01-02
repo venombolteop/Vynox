@@ -61,8 +61,8 @@
     }
    }catch{}
   }
-  addEventListener('error',e=>logClient('error','client',`${e.message||'error'} @ ${e.filename||''}:${e.lineno||0}`,e.error));
-  addEventListener('unhandledrejection',e=>logClient('error','client','unhandled rejection',e.reason));
+  window.addEventListener?.('error',e=>logClient('error','client',`${e.message||'error'} @ ${e.filename||''}:${e.lineno||0}`,e.error));
+  window.addEventListener?.('unhandledrejection',e=>logClient('error','client','unhandled rejection',e.reason));
   function haptic(style='light'){try{webapp?.HapticFeedback?.impactOccurred?.(style)}catch{}}
   function mediaStatus(text,busy=false){const pill=$('connection');if(!pill)return;const label=pill.querySelectorAll('span')[1];if(label)label.textContent=text||'Connected';pill.classList.toggle('busy',!!busy)}
   function delayBuffer(text){clearTimeout(bufferTimer);bufferTimer=setTimeout(()=>{bufferTimer=null;if(audio&&!audio.paused&&audio.readyState<3)mediaStatus(text,true)},400)}
